@@ -159,6 +159,54 @@ class EmailAuthProof(Base):
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class AccountLink(Base):
+    """Audit record joining two existing owners. Their resources stay with them."""
+
+    __tablename__ = "account_links"
+    __table_args__ = (
+        CheckConstraint("email_user_id <> telegram_user_id", name="ck_account_link_distinct_owners"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    email_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    telegram_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActiveAccountLink(Base):
+    """An owner can participate in only one active link, regardless of channel."""
+
+    __tablename__ = "active_account_links"
+    __table_args__ = (Index("ix_active_account_links_link", "link_id"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True, autoincrement=False)
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id"))
+
+
+class AccountLinkChallenge(Base):
+    __tablename__ = "account_link_challenges"
+    __table_args__ = (
+        CheckConstraint("direction IN ('email', 'telegram')", name="ck_link_challenge_direction"),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '10 minutes'",
+                        name="ck_link_challenge_ttl"),
+        CheckConstraint("(email_user_id IS NULL) = (email_session_id IS NULL) "
+                        "AND (email_user_id IS NULL) = (password_at IS NULL)", name="ck_link_challenge_email_proof"),
+        Index("ix_account_link_challenges_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(8))
+    email_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    telegram_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    email_session_id: Mapped[int | None] = mapped_column(ForeignKey("web_sessions.id", ondelete="CASCADE"))
+    password_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    previewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class OwnedProductSnapshotRecord(Base):
     """Immutable server-generated evidence awaiting explicit caller confirmation."""
     __tablename__ = "owned_product_snapshots"
