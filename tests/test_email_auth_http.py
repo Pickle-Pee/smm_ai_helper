@@ -360,6 +360,7 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
     monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
     api = "/v2/account-links"
     proof_path = "/internal/identity/account-link-prove"
+    brands = "/internal/identity/linked-web-brands"
     archive = "/v2/me/telegram-history"
     bot_headers = {"Authorization": f"Bearer {bot_token}", "X-Telegram-User-ID": str(actor)}
 
@@ -370,6 +371,15 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
             assert saved.telegram_id == actor and saved.revoked_at is None
             await web_auth.issue(db, actor)
             return (await web_auth.rotate_session(db, owner_id, None, "telegram")).secret
+
+    async def ready_brand(owner_id):
+        async with mvp_database.begin() as db:
+            project_id = await db.scalar(select(Project.id).where(Project.default_for_user == owner_id))
+            profile = await db.get(ProjectBrand, project_id)
+            profile.product_description = "Product"
+            profile.audience = "Audience"
+            profile.goals = ["Goal"]
+            return str(project_id), profile.version
 
     async def verify_revocation(owner_id, telegram_cookie):
         async with mvp_database.begin() as db:
@@ -402,8 +412,17 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
         assert browser.get(f"{api}/status").json()["kind"] == "telegram_attachment"
         assert browser.get(archive).status_code == 200
         assert browser.get("/v2/me").json()["user"]["id"] == owner_id
+        monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
+        project_id, version = asyncio.run(ready_brand(owner_id))
+        listing = browser.get(brands, headers=bot_headers).json()
+        assert [project["project_id"] for project in listing["items"]] == [project_id]
+        assert browser.put("/internal/identity/linked-web-brand-selection", headers=bot_headers, json={
+            "project_id": project_id, "brand_version": version, "confirm": True,
+        }).status_code == 200
+        assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] == project_id
         telegram_cookie = asyncio.run(telegram_session(owner_id))
         assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
+        assert browser.get(brands, headers=bot_headers).status_code == 404
         asyncio.run(verify_revocation(owner_id, telegram_cookie))
         result = browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD})
         assert result.json()["me"]["user"]["id"] == owner_id
@@ -414,3 +433,4 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
         assert browser.post(f"{api}/preview", headers=csrf, json={"token": token}).status_code == 200
         assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
         assert browser.get(archive).status_code == 200
+        assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None
