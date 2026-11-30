@@ -66,13 +66,14 @@ async def _serialize_address(db, email):
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(email, 15742))))
 
 
-async def _make_proof(db, kind, email, *, browser=None, display_name=None, credential_at=None):
+async def _make_proof(db, kind, email, *, browser=None, display_name=None, credential_at=None,
+                      telegram_session_id=None, ttl=TTL):
     secret = token_urlsafe(32)
     now = await _now(db)
     db.add(EmailAuthProof(
-        token_hash=web_auth._hash(secret), kind=kind, email=email, created_at=now, expires_at=now + TTL,
+        token_hash=web_auth._hash(secret), kind=kind, email=email, created_at=now, expires_at=now + ttl,
         browser_hash=web_auth._hash(browser) if browser else None,
-        display_name=display_name, credential_at=credential_at,
+        display_name=display_name, credential_at=credential_at, telegram_session_id=telegram_session_id,
     ))
     return EmailDelivery(email, secret, kind)
 

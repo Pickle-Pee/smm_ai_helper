@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, StringConstraints, field_validator
 
@@ -36,6 +36,14 @@ class FinishProof(DTO):
 class ChangePassword(DTO):
     current_password: Password
     new_password: NewPassword
+
+
+class ConfirmAttachment(FinishProof):
+    confirm: Literal[True]
+
+
+class UnlinkAttachment(DTO):
+    password: Password
 
 
 class Accepted(Versioned):

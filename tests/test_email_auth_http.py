@@ -15,7 +15,7 @@ from app.models import (
     AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity,
     LinkedTelegramBrandSelection, Message, Project, ProjectBrand, User,
 )
-from app.services import email_delivery, project_onboarding
+from app.services import email_delivery, project_onboarding, web_auth
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
 
@@ -245,6 +245,63 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 await db.execute(delete(AccountLink).where(AccountLink.telegram_user_id == owner_id))
                 await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
+                await db.execute(delete(User).where(User.id == owner_id))
+
+        asyncio.run(cleanup())
+
+
+def test_telegram_owner_adds_and_removes_email_without_creating_another_user(email_api, mvp_database, monkeypatch):
+    email, sent = email_api
+    actor = uuid.uuid4().int >> 80
+    path = f"{URL}/attachment"
+
+    async def seed():
+        async with mvp_database.begin() as db:
+            owner = User(telegram_id=actor, first_name="Original owner")
+            db.add(owner)
+            await db.flush()
+            await project_onboarding.initialize(db, owner.id)
+            grant = await web_auth.rotate_session(db, owner.id, None, "telegram")
+            alternate = await web_auth.rotate_session(db, owner.id, None, "telegram")
+            return owner.id, grant.secret, alternate.secret
+
+    owner_id, cookie, alternate_cookie = asyncio.run(seed())
+    try:
+        with (
+            closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser,
+            closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as alternate,
+        ):
+            browser.cookies.set(SESSION, cookie, domain="cabinet.test")
+            alternate.cookies.set(SESSION, alternate_cookie, domain="cabinet.test")
+            csrf_path = "/v2/auth/csrf"
+            csrf = {"X-CSRF-Token": browser.get(csrf_path).json()["csrf_token"]}
+            alternate_csrf = {"X-CSRF-Token": alternate.get(csrf_path).json()["csrf_token"]}
+            assert browser.post(f"{path}/start", headers=csrf, json={"email": email}).json()["code"] == "feature_disabled"
+            for flag in ("WEB_ACCOUNT_LINKING_ENABLED", "WEB_TELEGRAM_LOGIN_ENABLED", "WEB_EMAIL_ATTACHMENT_ENABLED"):
+                monkeypatch.setattr(settings, flag, True)
+            assert browser.post(f"{path}/start", json={"email": email}).json()["code"] == "csrf_failed"
+            assert browser.post(f"{path}/start", headers=csrf, json={"email": email}).status_code == 202
+            assert sent[-1].kind == "attach"
+            token = sent[-1].token
+            body = {"token": token, "password": PASSWORD, "confirm": True}
+            assert alternate.post(f"{path}/confirm", headers=alternate_csrf, json=body).status_code == 403
+            response = browser.post(f"{path}/confirm", headers=csrf, json=body)
+            assert response.status_code == 200
+            assert response.json()["me"]["user"]["id"] == owner_id
+            assert {item["provider"] for item in response.json()["me"]["identities"]} == {"telegram", "email"}
+            assert alternate.post(f"{path}/confirm", headers=alternate_csrf, json=body).status_code == 403
+            assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).json()["me"]["user"]["id"] == owner_id
+            assert browser.get("/v2/me/telegram-history").status_code == 200
+            assert alternate.post(f"{path}/unlink", headers=alternate_csrf, json={"password": "invalid"}).status_code == 403
+            assert alternate.post(f"{path}/unlink", headers=alternate_csrf, json={"password": PASSWORD}).status_code == 204
+            assert browser.get("/v2/me").status_code == 401
+            assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 401
+            remaining = alternate.get("/v2/me").json()
+            assert remaining["user"]["id"] == owner_id
+            assert [item["provider"] for item in remaining["identities"]] == ["telegram"]
+    finally:
+        async def cleanup():
+            async with mvp_database.begin() as db:
                 await db.execute(delete(User).where(User.id == owner_id))
 
         asyncio.run(cleanup())
