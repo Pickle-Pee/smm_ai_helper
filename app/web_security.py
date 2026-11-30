@@ -133,7 +133,8 @@ class WebBoundary(BaseHTTPMiddleware):
                 return error(403, "feature_disabled")
             if path.startswith("/v2/auth/email/") and not settings.WEB_EMAIL_AUTH_ENABLED:
                 return error(403, "feature_disabled")
-            if path.startswith("/v2/account-links/") and not (settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
+            link_route = path.startswith(("/v2/account-links/", "/v2/me/telegram-history"))
+            if link_route and not (settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
                 return error(403, "feature_disabled")
             response = await call_next(request)
             # FastAPI validation details can contain the raw rejected input. Never
