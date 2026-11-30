@@ -21,14 +21,18 @@ def configured() -> bool:
 
 
 def send(delivery: EmailDelivery) -> None:
-    path = "/verify-email" if delivery.kind == "verify" else "/reset-password"
+    path, subject, minutes = {
+        "verify": ("/verify-email", "Подтверждение почты", 30),
+        "reset": ("/reset-password", "Сброс пароля", 30),
+        "attach": ("/attach-email/confirm", "Добавление почты к аккаунту Telegram", 10),
+    }[delivery.kind]
     url = f"{settings.WEB_APP_ORIGIN}{path}#t={delivery.token}"
     message = EmailMessage()
     message["From"] = settings.WEB_EMAIL_SENDER
     message["To"] = delivery.email
-    message["Subject"] = "Brenvio · Подтверждение почты" if delivery.kind == "verify" else "Brenvio · Сброс пароля"
+    message["Subject"] = f"Brenvio · {subject}"
     message.set_content(
-        f"Одноразовая ссылка действует 30 минут:\n\n{url}\n\n"
+        f"Одноразовая ссылка действует {minutes} минут:\n\n{url}\n\n"
         "Если вы не запрашивали это письмо, его можно проигнорировать."
     )
     try:

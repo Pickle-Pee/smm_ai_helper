@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import web_email_dto as dto
 from app.db import get_session
 from app.routers.web_sessions import COOKIE
-from app.services import email_auth, email_auth_rate, email_delivery, web_auth, web_me
+from app.services import email_attachment, email_auth, email_auth_rate, email_delivery, web_auth, web_me
 from app.web_security import SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
 from app.web_session_dto import AuthSession
 
@@ -128,3 +128,49 @@ async def change_password(body: dto.ChangePassword, request: Request, response: 
         raise WebFailure(401, "unauthenticated") from None
     except email_auth.InvalidPassword:
         raise WebFailure(403, "forbidden") from None
+
+
+@router.post("/attachment/start", status_code=202, response_model=dto.Accepted, responses=AUTH_ERRORS)
+async def start_attachment(body: dto.EmailRequest, request: Request, background: BackgroundTasks,
+                           principal: WebPrincipal = Depends(require_web_session), db: AsyncSession = Depends(get_session)):
+    require_mail()
+    if limited := await throttle(request, "email-attachment-start", str(principal.user_id)):
+        return limited
+    try:
+        delivery = await email_attachment.start(db, principal.session.id, body.email)
+        await db.commit()
+    except email_auth.InvalidEmailProof:
+        raise WebFailure(403, "forbidden") from None
+    queue_delivery(background, delivery)
+    return dto.Accepted()
+
+
+@router.post("/attachment/confirm", response_model=AuthSession, responses=AUTH_ERRORS)
+async def confirm_attachment(body: dto.ConfirmAttachment, request: Request, response: Response,
+                             principal: WebPrincipal = Depends(require_web_session), db: AsyncSession = Depends(get_session)):
+    user_id, session_id = principal.user_id, principal.session.id
+    await db.commit()
+    if limited := await throttle(request, "email-attachment-confirm", str(user_id)):
+        return limited
+    try:
+        async with db.begin():
+            grant = await email_attachment.confirm(db, session_id, request.cookies[SESSION], body.token,
+                                                   body.password.get_secret_value())
+            return await session_response(db, response, grant)
+    except (email_auth.InvalidEmailProof, web_auth.InvalidLogin):
+        raise WebFailure(403, "forbidden") from None
+
+
+@router.post("/attachment/unlink", status_code=204, responses=AUTH_ERRORS)
+async def unlink_attachment(body: dto.UnlinkAttachment, request: Request,
+                            principal: WebPrincipal = Depends(require_web_session), db: AsyncSession = Depends(get_session)):
+    user_id, session_id = principal.user_id, principal.session.id
+    await db.commit()
+    if limited := await throttle(request, "email-attachment-unlink", str(user_id)):
+        return limited
+    try:
+        async with db.begin():
+            await email_attachment.unlink(db, session_id, user_id, body.password.get_secret_value())
+    except (email_auth.InvalidEmailProof, email_auth.InvalidPassword):
+        raise WebFailure(403, "forbidden") from None
+    return Response(status_code=204)

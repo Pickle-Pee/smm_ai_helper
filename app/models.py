@@ -133,14 +133,19 @@ class EmailCredential(Base):
     identity_provider: Mapped[str] = mapped_column(String(64), server_default="email")
     password_hash: Mapped[str] = mapped_column(String(512))
     password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    telegram_attachment: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
 class EmailAuthProof(Base):
     __tablename__ = "email_auth_proofs"
     __table_args__ = (
         CheckConstraint(
-            "(kind = 'verify' AND browser_hash IS NOT NULL AND display_name IS NOT NULL AND credential_at IS NULL) "
-            "OR (kind = 'reset' AND browser_hash IS NULL AND display_name IS NULL AND credential_at IS NOT NULL)",
+            "(kind = 'verify' AND browser_hash IS NOT NULL AND display_name IS NOT NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'reset' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NOT NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'attach' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NOT NULL)",
             name="ck_email_proof_purpose",
         ),
         CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '30 minutes'",
@@ -154,6 +159,9 @@ class EmailAuthProof(Base):
     browser_hash: Mapped[str | None] = mapped_column(String(64))
     display_name: Mapped[str | None] = mapped_column(String(120))
     credential_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telegram_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_sessions.id", ondelete="CASCADE", name="fk_email_proof_telegram_session"), index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -14,7 +14,7 @@ from app.db import get_session
 from app.routers.web_email import throttle
 from app.routers.web_sessions import COOKIE
 from app.security import require_actor
-from app.services import account_linking, email_auth_rate, telegram_brand_selection
+from app.services import account_linking, email_attachment, email_auth_rate, telegram_brand_selection
 from app.telegram_brand_dto import ConfirmWebBrand, WebBrandChoice, WebBrandChoices
 from app.web_email_dto import Password, Token
 from app.web_security import SESSION, WebFailure, WebPrincipal, require_web_session, valid_config
@@ -83,6 +83,8 @@ async def status(principal: Principal, db: DB):
     if principal.session.proof_method != "email":
         raise WebFailure(403, "forbidden")
     linked = await account_linking.linked_telegram_source(db, principal.user_id) is not None
+    if not linked and settings.WEB_EMAIL_ATTACHMENT_ENABLED:
+        linked = await email_attachment.attached_email(db, principal.user_id) is not None
     await db.commit()
     return LinkState(linked=linked)
 

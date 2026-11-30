@@ -158,6 +158,10 @@ async def preview(db, secret, session_id):
 
 
 async def _matching_link(db, owners):
+    for owner in owners:
+        credential = await _credential(db, owner)
+        if credential is not None and credential.telegram_attachment:
+            raise LinkConflict()
     links = list((await db.scalars(select(ActiveAccountLink).where(ActiveAccountLink.user_id.in_(owners)))).all())
     if not links:
         return None
