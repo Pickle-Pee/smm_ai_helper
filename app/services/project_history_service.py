@@ -194,13 +194,24 @@ class ProjectHistoryService:
         return values
 
     async def recent(self, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
+        statement = self._recent_query(actor, limit, offset, source_type, status, query)
+        async with self.sessions() as session:
+            return await self._recent_page(session, statement, limit, offset)
+
+    @classmethod
+    async def recent_in_session(cls, session, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
+        statement = cls._recent_query(actor, limit, offset, source_type, status, query)
+        return await cls._recent_page(session, statement, limit, offset)
+
+    @classmethod
+    def _recent_query(cls, actor, limit, offset, source_type, status, query):
         if (type(actor) is not int or not 0 < actor < 2**63 or type(limit) is not int or not 1 <= limit <= 50
                 or type(offset) is not int or not 0 <= offset <= 10000
                 or source_type is not None and source_type not in SOURCE_TYPES
                 or status is not None and (not isinstance(status, str) or not re.fullmatch(r"[a-z_]{1,40}", status))
                 or query is not None and (not isinstance(query, str) or len(query) > 100)):
             raise CopilotAPIError(422, "invalid_request")
-        view = self.projection(actor)
+        view = cls.projection(actor)
         stmt = select(view)
         if source_type:
             stmt = stmt.where(view.c.source_type == source_type)
@@ -215,11 +226,18 @@ class ProjectHistoryService:
             # Prefix search only, on already bounded scalar titles. Escape SQL wildcards.
             prefix = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             stmt = stmt.where(view.c.title.ilike(prefix + "%", escape="\\"))
-        stmt = stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
-        async with self.sessions() as session:
-            rows = (await session.execute(stmt)).mappings().all()
-        return {"items": [self.metadata(row) for row in rows[:limit]],
+        return stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
+
+    @classmethod
+    async def _recent_page(cls, session, statement, limit, offset):
+        rows = (await session.execute(statement)).mappings().all()
+        return {"items": [cls.metadata(row) for row in rows[:limit]],
                 "next_offset": offset + limit if len(rows) > limit and offset + limit <= 10000 else None}
+
+    @staticmethod
+    async def conversation_messages(db, conversation, *, limit=50):
+        return (await db.scalars(select(Message).where(Message.user_id == conversation.user_id)
+                .order_by(Message.created_at.desc(), Message.id.desc()).limit(limit))).all()
 
     async def _selected(self, session, actor, public_id, *, lock=False):
         kind, identity = parse_public_id(public_id)
@@ -342,8 +360,7 @@ class ProjectHistoryService:
                 except (ValidationError, KeyError, TypeError):
                     pass
             else:
-                rows = (await session.scalars(select(Message).where(Message.user_id == source.user_id)
-                    .order_by(Message.created_at.desc(), Message.id.desc()).limit(50))).all()
+                rows = await self.conversation_messages(session, source)
                 item["result"] = {"messages": [{"role": r.role, "text": r.text[:4000]} for r in reversed(rows)],
                                   "older_messages_omitted": len(rows) == 50}
             return item

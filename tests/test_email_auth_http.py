@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from app.config import settings
 from app.db import get_session
 from app.main import app
-from app.models import AccountLink, ActiveAccountLink, EmailAuthProof, ExternalIdentity, User
+from app.models import AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity, Message, User
 from app.services import email_delivery
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
@@ -138,12 +138,19 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
     actor = uuid.uuid4().int >> 80
     secret = "offline account link fixture"
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", secret)
+    archive = "/v2/me/telegram-history"
+    own_key, foreign_key = f"tg:{actor}", f"tg:{actor + 1}:new:1"
 
     async def seed():
         async with mvp_database.begin() as db:
             telegram = User(telegram_id=actor, first_name="Owned Telegram")
-            db.add(telegram)
+            db.add_all([telegram, Conversation(user_id=own_key), Conversation(user_id=foreign_key)])
             await db.flush()
+            db.add_all([
+                Message(user_id=own_key, role="user", text="Owned archive message"),
+                Message(user_id=own_key, role="system", text="Private system message"),
+                Message(user_id=foreign_key, role="user", text="Foreign archive message"),
+            ])
             return telegram.id
 
     owner_id = asyncio.run(seed())
@@ -153,6 +160,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
     try:
         with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
             assert browser.post(internal, headers=bot_headers).status_code == 403
+            assert browser.get(archive).json()["code"] == "feature_disabled"
             monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
             assert browser.post(internal, headers={"X-Telegram-User-ID": str(actor)}).status_code == 401
             invite = browser.post(internal, headers=bot_headers)
@@ -163,6 +171,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             result = browser.post(f"{URL}/verify", json={"token": sent[-1].token, "password": PASSWORD})
             assert result.status_code == 200
             assert browser.get(f"{api}/status").json()["linked"] is False
+            assert browser.get(archive).json()["code"] == "telegram_identity_required"
             csrf = {"X-CSRF-Token": result.json()["csrf_token"]}
             body = {"token": token, "password": PASSWORD}
             assert browser.post(f"{api}/prove-email", json=body).status_code == 403
@@ -175,14 +184,32 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert "telegram_id" not in preview.text
             assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
             assert browser.get(f"{api}/status").json()["linked"] is True
+            listing = browser.get(archive)
+            assert listing.status_code == 200
+            assert listing.headers["Cache-Control"] == "private, no-store"
+            assert [item["public_id"] for item in listing.json()["items"]] == ["l:chat"]
+            assert "source_id" not in listing.text and "capabilities" not in listing.text
+            assert browser.get(f"{archive}?source_type=conversation").json()["items"] == []
+            assert browser.get(f"{archive}?limit=51").status_code == 422
+            assert browser.get(f"{archive}/c:1/conversation").status_code == 404
+            assert browser.get(f"{archive}/invalid/conversation").status_code == 404
+            assert browser.get(f"{archive}/l:chat/conversation").json() == {
+                "schema_version": "web_api.v2", "older_messages_omitted": False,
+                "messages": [{"role": "user", "text": "Owned archive message"}],
+            }
             assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
             assert browser.get("/v2/me").status_code == 401
+            assert browser.get(archive).status_code == 401
+            assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 200
+            assert browser.get(f"{archive}/l:chat/conversation").json()["code"] == "telegram_identity_required"
     finally:
         async def cleanup():
             async with mvp_database.begin() as db:
                 records = select(AccountLink.id).where(AccountLink.telegram_user_id == owner_id)
                 await db.execute(delete(ActiveAccountLink).where(ActiveAccountLink.link_id.in_(records)))
                 await db.execute(delete(AccountLink).where(AccountLink.telegram_user_id == owner_id))
+                await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
+                await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(User).where(User.id == owner_id))
 
         asyncio.run(cleanup())
