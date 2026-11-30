@@ -9,7 +9,14 @@ PROJECT_COPILOT_IMPORTS = {
     "app/routers/projects.py": {
         "app.marketing_copilot.api_contracts.ErrorResponse", "app.marketing_copilot.api_contracts.StrictDTO"},
     "app/routers/chat_router.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
-    "app/services/web_telegram_archive.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
+    "app/services/web_telegram_archive.py": {
+        "app.marketing_copilot.api_errors.CopilotAPIError",
+        "app.marketing_copilot.api_contracts.DirectResponse",
+        "app.marketing_copilot.api_contracts.Findings",
+        "app.marketing_copilot.api_contracts.ModuleResponse",
+        "app.marketing_copilot.api_contracts.Post",
+        "app.marketing_copilot.execution_store.RESPONSE",
+    },
     "app/services/chat_memory_service.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/chat_execution_service.py": {
         "app.marketing_copilot.api_contracts.StrictDTO", "app.marketing_copilot.api_errors.CopilotAPIError",
