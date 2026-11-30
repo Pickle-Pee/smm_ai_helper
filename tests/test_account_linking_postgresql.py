@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import delete, select
 
-from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, Project, User
+from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, EmailAuthProof, Project, User
 from app.services import account_linking as links, email_auth, organizations, project_onboarding, web_auth
 from tests.postgresql_support import mvp_database
 
@@ -102,6 +102,7 @@ def test_two_existing_owners_link_and_unlink_without_moving_projects(mvp_databas
         finally:
             async with mvp_database.begin() as db:
                 audit = select(AccountLink.id).where(AccountLink.email_user_id == email_session.user_id)
+                await db.execute(delete(EmailAuthProof).where(EmailAuthProof.email == address))
                 await db.execute(delete(ActiveAccountLink).where(ActiveAccountLink.link_id.in_(audit)))
                 await db.execute(delete(AccountLink).where(AccountLink.id.in_(audit)))
                 await db.execute(delete(AccountLinkChallenge).where(AccountLinkChallenge.telegram_user_id.in_(owners)))
