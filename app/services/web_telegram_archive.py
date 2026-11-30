@@ -1,7 +1,7 @@
 """Cross-channel archive projections, fenced by the live account link."""
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.config import settings
-from app.services import account_linking, email_attachment
+from app.services import account_linking, email_attachment, telegram_attachment
 from app.services.project_history_service import ProjectHistoryService, parse_public_id
 from app.web_security import WebFailure
 from app.web_telegram_archive_dto import ArchiveConversation, ArchiveItem, ArchiveMessage, ArchivePage
@@ -10,6 +10,9 @@ from app.web_telegram_archive_dto import ArchiveConversation, ArchiveItem, Archi
 async def linked_actor(db, principal):
     if principal.session.proof_method != "email":
         raise WebFailure(409, "telegram_identity_required")
+    first_actor = await telegram_attachment.archive_actor(db, principal.user_id)
+    if first_actor is not None:
+        return first_actor
     if settings.WEB_EMAIL_ATTACHMENT_ENABLED and await email_attachment.attached_email(db, principal.user_id):
         actor = await email_attachment.telegram_actor(db, principal.user_id)
         if actor is not None:

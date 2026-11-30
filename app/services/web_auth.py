@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AccountLinkChallenge, BrowserAttempt, EmailAuthProof, LoginToken, User, WebSession
 from app.services.identity_service import IdentityService
+from app.services import telegram_attachment
 
 LINK_TTL = timedelta(minutes=10)
 IDLE_TTL = timedelta(days=7)
@@ -52,6 +53,8 @@ async def issue(db: AsyncSession, telegram_actor: int) -> Grant:
         raise InvalidLogin()
     await db.execute(select(User.id).where(User.id == owner).with_for_update())
     now = await _now(db)
+    if not await telegram_attachment.allowed_web_login(db, owner, now, lock="share"):
+        raise InvalidLogin()
     count = await db.scalar(select(func.count()).select_from(LoginToken).where(
         LoginToken.user_id == owner, LoginToken.created_at > now - LINK_TTL))
     if count >= ISSUE_LIMIT:
@@ -102,6 +105,8 @@ async def exchange(db: AsyncSession, secret: str, attempt_cookie: str, previous_
     token, _ = await _lock_live_token(db, select(LoginToken).join(BrowserAttempt).where(
         LoginToken.token_hash == _hash(secret), BrowserAttempt.cookie_hash == _hash(attempt_cookie),
         BrowserAttempt.confirmed_at.is_not(None)))
+    if not await telegram_attachment.allowed_web_login(db, token.user_id, token.created_at):
+        raise InvalidLogin()
     grant = await rotate_session(db, token.user_id, previous_cookie, "telegram", expires_by=token.expires_at)
     token.consumed_at = grant.expires_at - ABSOLUTE_TTL
     return grant
@@ -129,6 +134,8 @@ async def authenticate(db: AsyncSession, cookie: str) -> WebSession | None:
                           .with_for_update().execution_options(populate_existing=True))
     now = await _now(db)
     if row is None or row.revoked_at is not None or min(row.idle_expires_at, row.absolute_expires_at) <= now:
+        return None
+    if row.proof_method == "telegram" and not await telegram_attachment.allowed_web_login(db, row.user_id, row.created_at):
         return None
     row.idle_expires_at = min(now + IDLE_TTL, row.absolute_expires_at)
     await db.flush()

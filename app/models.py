@@ -200,6 +200,9 @@ class AccountLinkChallenge(Base):
                         name="ck_link_challenge_ttl"),
         CheckConstraint("(email_user_id IS NULL) = (email_session_id IS NULL) "
                         "AND (email_user_id IS NULL) = (password_at IS NULL)", name="ck_link_challenge_email_proof"),
+        CheckConstraint("first_telegram_actor IS NULL OR (direction = 'email' AND first_telegram_actor > 0 "
+                        "AND telegram_user_id IS NULL AND email_user_id IS NOT NULL)",
+                        name="ck_link_challenge_first_telegram"),
         Index("ix_account_link_challenges_expiry", "expires_at"),
     )
 
@@ -207,12 +210,29 @@ class AccountLinkChallenge(Base):
     direction: Mapped[str] = mapped_column(String(8))
     email_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     telegram_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    first_telegram_actor: Mapped[int | None] = mapped_column(BigInteger)
     email_session_id: Mapped[int | None] = mapped_column(ForeignKey("web_sessions.id", ondelete="CASCADE"))
     password_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     previewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FirstTelegramAttachment(Base):
+    __tablename__ = "first_telegram_attachments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "telegram_id"], ["users.id", "users.telegram_id"],
+            name="fk_first_telegram_attachment_owner", ondelete="CASCADE", deferrable=True, initially="DEFERRED",
+        ),
+        CheckConstraint("telegram_id > 0", name="ck_first_telegram_attachment_actor"),
+    )
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OwnedProductSnapshotRecord(Base):
