@@ -19,6 +19,7 @@ from app.marketing_copilot.execution_store import RESPONSE, RETENTION, WORKFLOW_
 from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService, context_packet, explanation
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE as GRAPH_TYPE
 from app.orchestration_runtime.errors import RuntimeContractError
+from app.services.telegram_brand_selection import require_generation_reference
 from app.workflows.schemas import RESULT_TYPES
 from app.workflows import quality as workflow_quality
 
@@ -282,6 +283,10 @@ class ProjectHistoryService:
     async def authorize(self, session, actor, public_id, *, lock=False):
         """Lightweight owner check; optional key lock fences source deletion."""
         return await self._selected(session, actor, public_id, lock=lock)
+
+    async def generation_source(self, session, actor, public_id):
+        kind, source = await self.authorize(session, actor, public_id)
+        return await require_generation_reference(session, actor, source_brand_reference(kind, source))
 
     async def _graph_case(self, session, source):
         graph = self.mentor.graph if self.mentor is not None else self.graph_reader.graph if self.graph_reader is not None else None

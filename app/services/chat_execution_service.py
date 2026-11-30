@@ -85,8 +85,14 @@ class ChatExecutionService:
             draft = await db.scalar(select(MarketingRun).where(
                 MarketingRun.user_id == owner, MarketingRun.workflow_type == "project_source_draft.v1",
                 MarketingRun.state_json["request_key"].astext == request_key))
-            if draft is not None and scope != f"tg:{actor}:new:{draft.input_json.get('context_version')}":
-                raise CopilotAPIError(409, "stale_context")
+            if draft is not None:
+                if scope != f"tg:{actor}:new:{draft.input_json.get('context_version')}":
+                    raise CopilotAPIError(409, "stale_context")
+                from app.services.project_history_service import ProjectHistoryService
+
+                selected = await ProjectHistoryService(None).generation_source(db, actor, draft.state_json["source"]["public_id"])
+                if (selected.reference if selected else None) != reference:
+                    raise SelectionUnavailable()
             used = await db.scalar(select(ProjectDiscussionTurn.turn_id).join(ProjectSession).where(
                 ProjectSession.owner_id == owner, ProjectDiscussionTurn.request_key == request_key).limit(1))
             if used is not None:

@@ -22,7 +22,7 @@ from app.services.chat_execution_service import ChatExecutionService
 from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion
 from app.marketing_copilot.provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
-from app.services.telegram_brand_selection import require_generation_reference, selected_brand_provider
+from app.services.telegram_brand_selection import selected_brand_provider
 
 
 class ProjectReply(StrictDTO):
@@ -69,13 +69,6 @@ class ProjectContextService:
             return None
         return await db.scalar(select(ProjectSession).where(
             ProjectSession.session_id == binding.session_id, ProjectSession.owner_id == binding.owner_id))
-
-    async def _generation_source(self, db, actor, public_id):
-        from app.services.project_history_service import source_brand_reference
-
-        kind, source = await self.history.authorize(db, actor, public_id)
-        reference = source_brand_reference(kind, source)
-        return await require_generation_reference(db, actor, reference)
 
     async def current(self, actor, chat_id):
         self._private(actor, chat_id)
@@ -132,7 +125,7 @@ class ProjectContextService:
             if draft is None:
                 raise CopilotAPIError(404, "not_found")
             state = dict(draft.state_json)
-            await self._generation_source(db, actor, state["source"]["public_id"])
+            await self.history.generation_source(db, actor, state["source"]["public_id"])
             if state.get("request_key") not in {None, request_key}:
                 raise CopilotAPIError(409, "request_conflict")
             if state.get("request_key") == request_key and state.get("text") != text:
@@ -237,7 +230,7 @@ class ProjectContextService:
                 # Delayed redelivery cannot turn a previous standalone update
                 # into a new paid question merely because selection changed.
                 raise CopilotAPIError(409, "request_conflict")
-            selected = await self._generation_source(db, actor, thread.public_id)
+            selected = await self.history.generation_source(db, actor, thread.public_id)
             # Across private chats there is one source thread per owner. Serialize
             # admissions on the thread independently of UI process locks.
             thread = await db.scalar(select(ProjectSession).where(
