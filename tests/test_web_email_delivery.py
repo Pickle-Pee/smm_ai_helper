@@ -1,6 +1,6 @@
 import smtplib
 import ssl
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from pydantic import SecretStr
@@ -46,10 +46,10 @@ def test_mail_has_the_right_fragment_and_uses_verified_tls(monkeypatch, mailbox_
     assert f"https://cabinet.test{path}#t={fixture_token}" in message.get_content()
 
 
-def test_provider_failure_logs_only_the_event(monkeypatch, mailbox_settings, caplog):
+def test_provider_failure_logs_only_the_event(monkeypatch, mailbox_settings):
     private_response = "mailbox details from a fixture provider reply"
+    logger = MagicMock()
+    monkeypatch.setattr(email_delivery, "log", logger)
     monkeypatch.setattr(smtplib, "SMTP_SSL", MagicMock(side_effect=smtplib.SMTPException(private_response)))
     email_delivery.send(EmailDelivery("recipient@example.test", "A" * 43, "verify"))
-    assert "web_email_delivery_failed" in caplog.text
-    assert private_response not in caplog.text
-    assert "recipient@example.test" not in caplog.text
+    assert logger.mock_calls == [call.warning("web_email_delivery_failed")]
