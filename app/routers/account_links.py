@@ -1,6 +1,6 @@
 """Protected Web drafts and private bot proofs for two existing accounts."""
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -14,7 +14,7 @@ from app.db import get_session
 from app.routers.web_email import throttle
 from app.routers.web_sessions import COOKIE
 from app.security import require_actor
-from app.services import account_linking, email_attachment, email_auth_rate, telegram_brand_selection
+from app.services import account_linking, email_attachment, email_auth_rate, telegram_attachment, telegram_brand_selection
 from app.telegram_brand_dto import ConfirmWebBrand, WebBrandChoice, WebBrandChoices
 from app.web_email_dto import Password, Token
 from app.web_security import SESSION, WebFailure, WebPrincipal, require_web_session, valid_config
@@ -58,6 +58,7 @@ class LinkPreview(Versioned):
 
 class LinkState(Versioned):
     linked: bool
+    kind: Literal["two_owners", "email_attachment", "telegram_attachment"] | None = None
 
 
 async def execute(db, fn, *args, **kwargs):
@@ -81,12 +82,20 @@ async def web_guard(request, principal, db):
 @router.get("/status", response_model=LinkState)
 async def status(principal: Principal, db: DB):
     if principal.session.proof_method != "email":
+        if (settings.WEB_EMAIL_ATTACHMENT_ENABLED
+                and await email_attachment.attached_email(db, principal.user_id) is not None):
+            await db.commit()
+            return LinkState(linked=True, kind="email_attachment")
         raise WebFailure(403, "forbidden")
-    linked = await account_linking.linked_telegram_source(db, principal.user_id) is not None
-    if not linked and settings.WEB_EMAIL_ATTACHMENT_ENABLED:
-        linked = await email_attachment.attached_email(db, principal.user_id) is not None
+    kind = None
+    if await account_linking.linked_telegram_source(db, principal.user_id) is not None:
+        kind = "two_owners"
+    elif await telegram_attachment.archive_actor(db, principal.user_id) is not None:
+        kind = "telegram_attachment"
+    elif settings.WEB_EMAIL_ATTACHMENT_ENABLED and await email_attachment.attached_email(db, principal.user_id) is not None:
+        kind = "email_attachment"
     await db.commit()
-    return LinkState(linked=linked)
+    return LinkState(linked=kind is not None, kind=kind)
 
 
 @router.post("/start", response_model=LinkIssue)

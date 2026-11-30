@@ -9,7 +9,7 @@ from app.models import (
     AccountLink, AccountLinkChallenge, ActiveAccountLink, BrandProfile, EmailCredential,
     ExternalIdentity, Organization, Project, User, WebSession,
 )
-from app.services import email_auth, organizations, web_auth
+from app.services import email_auth, organizations, telegram_attachment, web_auth
 from app.services.identity_service import IdentityService
 from app.services.project_history_service import ProjectHistoryService
 
@@ -88,7 +88,18 @@ async def _challenge(db, secret):
 async def prove_telegram(db, secret, actor):
     row = await _challenge(db, secret)
     owner = await IdentityService.resolve_telegram_user_id(db, actor)
-    if row.direction != "email" or owner is None or row.telegram_user_id not in (None, owner):
+    if row.direction != "email":
+        raise InvalidLink()
+    if telegram_attachment.enabled() and owner in (None, row.email_user_id):
+        if row.telegram_user_id is not None or row.first_telegram_actor not in (None, actor):
+            raise InvalidLink()
+        if owner is not None:
+            saved = await telegram_attachment.record(db, owner)
+            if saved is None or saved.telegram_id != actor:
+                raise InvalidLink()
+        row.first_telegram_actor = actor
+        return
+    if row.first_telegram_actor is not None or owner is None or row.telegram_user_id not in (None, owner):
         raise InvalidLink()
     row.telegram_user_id = owner
 
@@ -109,8 +120,10 @@ async def _lock_owners(db, *owners):
 
 
 async def _bound_pair(db, row, session_id):
-    if (row.email_session_id != session_id or row.email_user_id is None
-            or row.telegram_user_id is None or row.email_user_id == row.telegram_user_id):
+    first_actor = row.first_telegram_actor
+    if (row.email_session_id != session_id or row.email_user_id is None or (
+        first_actor is None and (row.telegram_user_id is None or row.email_user_id == row.telegram_user_id)
+    )):
         raise InvalidLink()
     credential = await _credential(db, row.email_user_id)
     if credential is None:
@@ -120,6 +133,10 @@ async def _bound_pair(db, row, session_id):
     await db.refresh(credential)
     if session.user_id != row.email_user_id or credential.password_changed_at != row.password_at:
         raise InvalidLink()
+    if first_actor is not None:
+        if not telegram_attachment.enabled() or credential.telegram_attachment:
+            raise InvalidLink()
+        return first_actor
     actor = await db.scalar(select(User.telegram_id).where(User.id == row.telegram_user_id))
     if actor is None or await IdentityService.resolve_telegram_user_id(db, actor) != row.telegram_user_id:
         raise InvalidLink()
@@ -129,9 +146,18 @@ async def _bound_pair(db, row, session_id):
 async def preview(db, secret, session_id):
     row = await _challenge(db, secret)
     actor = await _bound_pair(db, row, session_id)
-    owners = (row.email_user_id, row.telegram_user_id)
+    owners = (row.email_user_id, row.telegram_user_id) if row.first_telegram_actor is None else (row.email_user_id,)
     await _lock_owners(db, *owners)
-    await _matching_link(db, owners)
+    profile_owner = row.telegram_user_id
+    if row.first_telegram_actor is None:
+        await _matching_link(db, owners)
+    else:
+        try:
+            _, existing = await telegram_attachment.candidate(db, row.email_user_id, actor)
+        except telegram_attachment.ActorUnavailable:
+            raise LinkConflict() from None
+        if existing is not None:
+            profile_owner = row.email_user_id
     now = await email_auth._now(db)
     if row.expires_at <= now:
         raise InvalidLink()
@@ -143,7 +169,9 @@ async def preview(db, secret, session_id):
     web_projects = select(Project.id).where(Project.org_id.in_(personal_org)).limit(cap + 1)
     source_view = ProjectHistoryService.projection(actor)
     telegram_items = select(source_view.c.public_id).limit(cap + 1)
-    profile = select(BrandProfile.id).where(BrandProfile.user_id == row.telegram_user_id).exists()
+    profile = select(BrandProfile.id).where(BrandProfile.user_id == profile_owner).exists()
+    # A first attachment has no Telegram profile yet. Its Web display name
+    # represents the email owner and should not be presented as a Telegram name.
     telegram_name = await db.scalar(select(User.first_name).where(User.id == row.telegram_user_id))
     history_count = await db.scalar(select(func.count()).select_from(telegram_items.subquery()))
     project_count = await db.scalar(select(func.count()).select_from(web_projects.subquery()))
@@ -160,7 +188,8 @@ async def preview(db, secret, session_id):
 async def _matching_link(db, owners):
     for owner in owners:
         credential = await _credential(db, owner)
-        if credential is not None and credential.telegram_attachment:
+        if ((credential is not None and credential.telegram_attachment)
+                or await telegram_attachment.record(db, owner) is not None):
             raise LinkConflict()
     links = list((await db.scalars(select(ActiveAccountLink).where(ActiveAccountLink.user_id.in_(owners)))).all())
     if not links:
@@ -179,7 +208,19 @@ async def confirm(db, secret, session_id, *, confirmed):
     row = await _challenge(db, secret)
     if row.previewed_at is None:
         raise InvalidLink()
-    await _bound_pair(db, row, session_id)
+    actor = await _bound_pair(db, row, session_id)
+    if row.first_telegram_actor is not None:
+        await _lock_owners(db, row.email_user_id)
+        try:
+            owner, existing = await telegram_attachment.candidate(db, row.email_user_id, actor)
+            now = await email_auth._now(db)
+            if row.expires_at <= now:
+                raise InvalidLink()
+            await telegram_attachment.activate(db, owner, existing, actor, now)
+        except telegram_attachment.ActorUnavailable:
+            raise LinkConflict() from None
+        row.consumed_at = now
+        return None
     owners = (row.email_user_id, row.telegram_user_id)
     await _lock_owners(db, *owners)
     now = await email_auth._now(db)
@@ -237,6 +278,20 @@ async def linked_web_source(db, actor):
 
 async def unlink(db, session_id, password):
     session, _ = await _email_proof(db, session_id, password)
+    if telegram_attachment.enabled() and await telegram_attachment.record(db, session.user_id) is not None:
+        await _lock_owners(db, session.user_id)
+        attached = await telegram_attachment.record(db, session.user_id, lock="update")
+        if attached.revoked_at is not None:
+            raise InvalidLink()
+        now = await email_auth._now(db)
+        attached.revoked_at = now
+        await db.execute(update(WebSession).where(
+            WebSession.user_id == session.user_id,
+            WebSession.proof_method == "telegram", WebSession.revoked_at.is_(None),
+        ).values(revoked_at=now))
+        # Keep the original email method available, but rotate away the current UI session.
+        session.revoked_at = now
+        return
     membership = await db.get(ActiveAccountLink, session.user_id)
     initial = await db.get(AccountLink, membership.link_id) if membership is not None else None
     if initial is None or initial.email_user_id != session.user_id or initial.revoked_at is not None:

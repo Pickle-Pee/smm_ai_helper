@@ -6,14 +6,15 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.db import get_session
 from app.main import app
 from app.models import (
     AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity,
-    LinkedTelegramBrandSelection, Message, Project, ProjectBrand, User,
+    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, User,
 )
 from app.services import email_delivery, project_onboarding, web_auth
 from app.web_security import SESSION
@@ -305,3 +306,67 @@ def test_telegram_owner_adds_and_removes_email_without_creating_another_user(ema
                 await db.execute(delete(User).where(User.id == owner_id))
 
         asyncio.run(cleanup())
+
+
+def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email_api, mvp_database, monkeypatch):
+    email, sent = email_api
+    actor = uuid.uuid4().int >> 80
+    bot_token = "offline Telegram attachment fixture"
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", bot_token)
+    monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
+    api = "/v2/account-links"
+    proof_path = "/internal/identity/account-link-prove"
+    archive = "/v2/me/telegram-history"
+    bot_headers = {"Authorization": f"Bearer {bot_token}", "X-Telegram-User-ID": str(actor)}
+
+    async def telegram_session(owner_id):
+        async with mvp_database.begin() as db:
+            assert (await db.get(User, owner_id)).telegram_id == actor
+            saved = await db.get(FirstTelegramAttachment, owner_id)
+            assert saved.telegram_id == actor and saved.revoked_at is None
+            await web_auth.issue(db, actor)
+            return (await web_auth.rotate_session(db, owner_id, None, "telegram")).secret
+
+    async def verify_revocation(owner_id, telegram_cookie):
+        async with mvp_database.begin() as db:
+            assert (await db.get(User, owner_id)).telegram_id == actor
+            assert (await db.get(FirstTelegramAttachment, owner_id)).revoked_at is not None
+            assert await web_auth.authenticate(db, telegram_cookie) is None
+            with pytest.raises(web_auth.InvalidLogin):
+                await web_auth.issue(db, actor)
+            with pytest.raises(IntegrityError):
+                async with db.begin_nested():
+                    await db.execute(update(User).where(User.id == owner_id).values(telegram_id=actor + 1))
+
+    with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
+        result = browser.post(f"{URL}/register", json={"name": "First owner", "email": email, "password": PASSWORD})
+        assert result.status_code == 202
+        result = browser.post(f"{URL}/verify", json={"token": sent[-1].token, "password": PASSWORD})
+        owner_id = result.json()["me"]["user"]["id"]
+        csrf = {"X-CSRF-Token": result.json()["csrf_token"]}
+        token = browser.post(f"{api}/start", headers=csrf, json={"password": PASSWORD}).json()["token"]
+        assert browser.post(proof_path, headers=bot_headers, json={"token": token}).status_code == 401
+        monkeypatch.setattr(settings, "WEB_FIRST_TELEGRAM_ATTACHMENT_ENABLED", True)
+        assert browser.post(proof_path, headers=bot_headers, json={"token": token}).status_code == 204
+        different = {**bot_headers, "X-Telegram-User-ID": str(actor + 1)}
+        assert browser.post(proof_path, headers=different, json={"token": token}).status_code == 401
+        assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 403
+        preview = browser.post(f"{api}/preview", headers=csrf, json={"token": token})
+        assert preview.status_code == 200 and preview.json()["telegram_history"] == 0
+        assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
+        assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 403
+        assert browser.get(f"{api}/status").json()["kind"] == "telegram_attachment"
+        assert browser.get(archive).status_code == 200
+        assert browser.get("/v2/me").json()["user"]["id"] == owner_id
+        telegram_cookie = asyncio.run(telegram_session(owner_id))
+        assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
+        asyncio.run(verify_revocation(owner_id, telegram_cookie))
+        result = browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD})
+        assert result.json()["me"]["user"]["id"] == owner_id
+        assert browser.get(archive).json()["code"] == "telegram_identity_required"
+        csrf = {"X-CSRF-Token": result.json()["csrf_token"]}
+        token = browser.post(f"{api}/start", headers=csrf, json={"password": PASSWORD}).json()["token"]
+        assert browser.post(proof_path, headers=bot_headers, json={"token": token}).status_code == 204
+        assert browser.post(f"{api}/preview", headers=csrf, json={"token": token}).status_code == 200
+        assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
+        assert browser.get(archive).status_code == 200
