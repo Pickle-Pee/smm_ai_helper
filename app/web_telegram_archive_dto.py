@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field
 
@@ -30,3 +30,21 @@ class ArchiveMessage(DTO):
 class ArchiveConversation(Versioned):
     messages: list[ArchiveMessage] = Field(max_length=50)
     older_messages_omitted: bool
+
+
+class ArchiveSection(DTO):
+    heading: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class ArchiveResult(Versioned):
+    sections: list[ArchiveSection] = Field(min_length=1, max_length=20)
+
+
+class ArchiveBrand(Versioned):
+    brand_name: str | None = Field(max_length=255)
+    product_description: str | None = Field(max_length=4000)
+    audience: str | None = Field(max_length=4000)
+    tone: str | None = Field(max_length=4000)
+    goals: list[Annotated[str, Field(max_length=500)]] = Field(max_length=20)
+    channels: list[Annotated[str, Field(max_length=500)]] = Field(max_length=20)

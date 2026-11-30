@@ -13,8 +13,8 @@ from app.config import settings
 from app.db import get_session
 from app.main import app
 from app.models import (
-    AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity,
-    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, User,
+    AccountLink, ActiveAccountLink, BrandProfile, Conversation, EmailAuthProof, ExternalIdentity,
+    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, User,
 )
 from app.services import email_delivery, project_onboarding, web_auth
 from app.web_security import SESSION
@@ -143,6 +143,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
     secret = "offline account link fixture"
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", secret)
     archive = "/v2/me/telegram-history"
+    brand = "/v2/me/telegram-brand"
     brands = "/internal/identity/linked-web-brands"
     selection = "/internal/identity/linked-web-brand-selection"
     own_key, foreign_key = f"tg:{actor}", f"tg:{actor + 1}:new:1"
@@ -152,16 +153,23 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             telegram = User(telegram_id=actor, first_name="Owned Telegram")
             db.add_all([telegram, Conversation(user_id=own_key), Conversation(user_id=foreign_key)])
             await db.flush()
+            task = Task(user_id=telegram.id, agent_type="strategy", task_description="Saved request",
+                        result={"content": "Saved result", "private_data": "Must not be exported"}, status="done")
             db.add_all([
                 Message(user_id=own_key, role="user", text="Owned archive message"),
                 Message(user_id=own_key, role="system", text="Private system message"),
                 Message(user_id=foreign_key, role="user", text="Foreign archive message"),
+                BrandProfile(user_id=telegram.id, brand_name="Native Telegram brand", goals=["Owned goal"],
+                             extra_json={"internal": "Private metadata"}),
+                task,
+                foreign_task := Task(agent_type="trends", task_description="Unowned request",
+                                     result={"content": "Unowned result"}, status="done"),
             ])
             await project_onboarding.initialize(db, telegram.id)
             foreign_project = await db.scalar(select(Project.id).where(Project.default_for_user == telegram.id))
-            return telegram.id, foreign_project
+            return telegram.id, foreign_project, task.id, foreign_task.id
 
-    owner_id, foreign_project = asyncio.run(seed())
+    owner_id, foreign_project, task_id, foreign_task_id = asyncio.run(seed())
 
     async def fill_brand(web_owner):
         async with mvp_database.begin() as db:
@@ -220,12 +228,18 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             listing = browser.get(archive)
             assert listing.status_code == 200
             assert listing.headers["Cache-Control"] == "private, no-store"
-            assert [item["public_id"] for item in listing.json()["items"]] == ["l:chat"]
+            assert {item["public_id"] for item in listing.json()["items"]} == {"l:chat", f"t:{task_id}"}
             assert "source_id" not in listing.text and "capabilities" not in listing.text
             assert browser.get(f"{archive}?source_type=conversation").json()["items"] == []
             assert browser.get(f"{archive}?limit=51").status_code == 422
             assert browser.get(f"{archive}/c:1/conversation").status_code == 404
             assert browser.get(f"{archive}/invalid/conversation").status_code == 404
+            assert browser.get(f"{archive}/t:{foreign_task_id}").status_code == 404
+            assert browser.get(f"{archive}/t:{task_id}").json()["sections"] == [
+                {"heading": "Результат задачи", "text": "Saved result"},
+            ]
+            assert browser.get(brand).json()["brand_name"] == "Native Telegram brand"
+            assert "extra_json" not in browser.get(brand).text
             assert browser.get(f"{archive}/l:chat/conversation").json() == {
                 "schema_version": "web_api.v2", "older_messages_omitted": False,
                 "messages": [{"role": "user", "text": "Owned archive message"}],
@@ -233,6 +247,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
             assert browser.get("/v2/me").status_code == 401
             assert browser.get(archive).status_code == 401
+            assert browser.get(brand).status_code == 401
             assert browser.get(brands, headers=bot_headers).status_code == 404
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 404
             assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 200
@@ -246,6 +261,8 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 await db.execute(delete(AccountLink).where(AccountLink.telegram_user_id == owner_id))
                 await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
+                await db.execute(delete(Task).where(Task.id.in_((task_id, foreign_task_id))))
+                await db.execute(delete(BrandProfile).where(BrandProfile.user_id == owner_id))
                 await db.execute(delete(User).where(User.id == owner_id))
 
         asyncio.run(cleanup())
