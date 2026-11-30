@@ -194,13 +194,17 @@ class ProjectHistoryService:
         return values
 
     async def recent(self, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
+        statement = self._recent_query(actor, limit, offset, source_type, status, query)
         async with self.sessions() as session:
-            return await self.recent_in_session(
-                session, actor, limit=limit, offset=offset, source_type=source_type, status=status, query=query,
-            )
+            return await self._recent_page(session, statement, limit, offset)
 
     @classmethod
     async def recent_in_session(cls, session, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
+        statement = cls._recent_query(actor, limit, offset, source_type, status, query)
+        return await cls._recent_page(session, statement, limit, offset)
+
+    @classmethod
+    def _recent_query(cls, actor, limit, offset, source_type, status, query):
         if (type(actor) is not int or not 0 < actor < 2**63 or type(limit) is not int or not 1 <= limit <= 50
                 or type(offset) is not int or not 0 <= offset <= 10000
                 or source_type is not None and source_type not in SOURCE_TYPES
@@ -222,8 +226,11 @@ class ProjectHistoryService:
             # Prefix search only, on already bounded scalar titles. Escape SQL wildcards.
             prefix = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             stmt = stmt.where(view.c.title.ilike(prefix + "%", escape="\\"))
-        stmt = stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
-        rows = (await session.execute(stmt)).mappings().all()
+        return stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
+
+    @classmethod
+    async def _recent_page(cls, session, statement, limit, offset):
+        rows = (await session.execute(statement)).mappings().all()
         return {"items": [cls.metadata(row) for row in rows[:limit]],
                 "next_offset": offset + limit if len(rows) > limit and offset + limit <= 10000 else None}
 
