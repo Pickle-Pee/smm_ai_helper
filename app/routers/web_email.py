@@ -1,0 +1,130 @@
+from secrets import token_urlsafe
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import web_email_dto as dto
+from app.db import get_session
+from app.routers.web_sessions import COOKIE
+from app.services import email_auth, email_auth_rate, email_delivery, web_auth, web_me
+from app.web_security import SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
+from app.web_session_dto import AuthSession
+
+router = APIRouter(prefix="/v2/auth/email", tags=["auth"])
+EMAIL_ATTEMPT = "__Host-brenvio_email_attempt"
+AUTH_ERRORS = {429: {"model": None}}
+
+
+async def throttle(request, operation, subject=None) -> JSONResponse | None:
+    ip = request.client.host if request.client else "unknown"
+    if await email_auth_rate.allow(operation, ip, subject):
+        return None
+    response = error(429, "rate_limited")
+    response.headers["Retry-After"] = str(email_auth_rate.WINDOW)
+    return response
+
+
+def queue_delivery(background: BackgroundTasks, delivery):
+    if delivery:
+        background.add_task(email_delivery.send, delivery)
+
+
+def require_mail():
+    if not email_delivery.configured():
+        raise WebFailure(503, "temporarily_unavailable")
+
+
+async def session_response(db, response, grant) -> AuthSession:
+    row = await web_auth.authenticate(db, grant.secret)
+    me = await web_me.project(db, row, web_me.memberships, login=False)
+    response.set_cookie(SESSION, grant.secret, expires=grant.expires_at, **COOKIE)
+    return AuthSession(csrf_token=csrf(row), me=me)
+
+
+@router.post("/register", status_code=202, response_model=dto.Accepted, responses=AUTH_ERRORS)
+@router.post("/resend-verification", status_code=202, response_model=dto.Accepted, responses=AUTH_ERRORS)
+async def start_registration(body: dto.RegisterRequest, request: Request, response: Response,
+                             background: BackgroundTasks, db: AsyncSession = Depends(get_session)):
+    require_mail()
+    if limited := await throttle(request, "verify-start", body.email):
+        return limited
+    browser = token_urlsafe(32)
+    async with db.begin():
+        delivery = await email_auth.start_registration(db, body.email, body.name, browser)
+    queue_delivery(background, delivery)
+    response.set_cookie(EMAIL_ATTEMPT, browser, max_age=int(email_auth.TTL.total_seconds()), **COOKIE)
+    return dto.Accepted()
+
+
+@router.post("/verify", response_model=AuthSession, responses=AUTH_ERRORS)
+async def verify(body: dto.FinishProof, request: Request, response: Response,
+                 db: AsyncSession = Depends(get_session)):
+    if limited := await throttle(request, "verify", body.token):
+        return limited
+    try:
+        async with db.begin():
+            grant = await email_auth.register(db, body.token, request.cookies.get(EMAIL_ATTEMPT),
+                                              body.password.get_secret_value(), request.cookies.get(SESSION))
+            result = await session_response(db, response, grant)
+    except (email_auth.InvalidEmailProof, web_auth.InvalidLogin):
+        raise WebFailure(401, "login_token_invalid") from None
+    response.delete_cookie(EMAIL_ATTEMPT, **COOKIE)
+    return result
+
+
+@router.post("/login", response_model=AuthSession, responses=AUTH_ERRORS)
+async def login(body: dto.LoginRequest, request: Request, response: Response,
+                db: AsyncSession = Depends(get_session)):
+    if limited := await throttle(request, "login", body.email):
+        return limited
+    try:
+        async with db.begin():
+            grant = await email_auth.login(db, body.email, body.password.get_secret_value(), request.cookies.get(SESSION))
+            return await session_response(db, response, grant)
+    except email_auth.InvalidPassword:
+        raise WebFailure(401, "unauthenticated") from None
+
+
+@router.post("/forgot-password", status_code=202, response_model=dto.Accepted, responses=AUTH_ERRORS)
+async def forgot_password(body: dto.EmailRequest, request: Request, background: BackgroundTasks,
+                          db: AsyncSession = Depends(get_session)):
+    require_mail()
+    if limited := await throttle(request, "reset-start", body.email):
+        return limited
+    async with db.begin():
+        delivery = await email_auth.start_reset(db, body.email)
+    queue_delivery(background, delivery)
+    return dto.Accepted()
+
+
+@router.post("/reset-password", status_code=204, responses=AUTH_ERRORS)
+async def reset_password(body: dto.FinishProof, request: Request, db: AsyncSession = Depends(get_session)):
+    if limited := await throttle(request, "reset", body.token):
+        return limited
+    try:
+        async with db.begin():
+            await email_auth.reset_password(db, body.token, body.password.get_secret_value())
+    except email_auth.InvalidEmailProof:
+        raise WebFailure(401, "login_token_invalid") from None
+    return Response(status_code=204)
+
+
+@router.post("/change-password", response_model=AuthSession, responses=AUTH_ERRORS)
+async def change_password(body: dto.ChangePassword, request: Request, response: Response,
+                          principal: WebPrincipal = Depends(require_web_session), db: AsyncSession = Depends(get_session)):
+    user_id = principal.user_id
+    # Release the dependency's session lock before acquiring the credential lock.
+    await db.commit()
+    if limited := await throttle(request, "change-password", str(user_id)):
+        return limited
+    try:
+        async with db.begin():
+            grant = await email_auth.change_password(
+                db, user_id, request.cookies[SESSION], body.current_password.get_secret_value(), body.new_password.get_secret_value(),
+            )
+            return await session_response(db, response, grant)
+    except web_auth.InvalidLogin:
+        raise WebFailure(401, "unauthenticated") from None
+    except email_auth.InvalidPassword:
+        raise WebFailure(403, "forbidden") from None

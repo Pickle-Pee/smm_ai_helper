@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_session_dto as dto
+from app.config import settings
 from app.services import organizations, project_onboarding
 from app.models import ExternalIdentity, User, WebSession
 
@@ -37,5 +38,5 @@ async def project(db: AsyncSession, row: WebSession, reader: Memberships, *, log
         memberships=active,
         session=dto.SessionInfo(issued_at=row.created_at, idle_expires_at=row.idle_expires_at,
                                 absolute_expires_at=row.absolute_expires_at),
-        features=dto.Features(),
+        features=dto.Features(email_login=settings.WEB_EMAIL_AUTH_ENABLED),
     )
