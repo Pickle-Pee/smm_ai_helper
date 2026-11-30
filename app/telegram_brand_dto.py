@@ -15,6 +15,7 @@ class WebBrandChoice(DTO):
 
 
 class WebBrandChoices(DTO):
+    account_name: str | None = Field(max_length=120)
     items: list[WebBrandChoice] = Field(max_length=10)
     selected_project_id: UUID | None
     next_offset: int | None
