@@ -162,7 +162,8 @@ def test_concurrent_first_question_no_transaction_during_provider_and_unknown_re
             # never authorization for automatic external work.
             orphan = MentorQuestion(request_key="orphan", question="Что дальше?")
             key = "question:" + __import__("hashlib").sha256(orphan.request_key.encode()).hexdigest()
-            assert isinstance(await fresh._claim_question(actor, rid, orphan, key, "crashed-process"), dict)
+            orphan_packet, reference = await fresh._claim_question(actor, rid, orphan, key, "crashed-process")
+            assert orphan_packet["current_question"] == orphan.question and reference is None
             async with mvp_database() as session, session.begin():
                 row = await session.scalar(select(MarketingArtifact).where(MarketingArtifact.run_id == fresh.companion_id(rid), MarketingArtifact.artifact_key == key))
                 row.payload_json = {**row.payload_json, "expires": 0}

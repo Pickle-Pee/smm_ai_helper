@@ -69,8 +69,8 @@ async def close_copilot_api(app):
 
 
 @router.post("/execute", response_model=ExecuteResponse, responses={202: {"model": StartedResponse}})
-async def execute(payload: ExecuteRequest, response: Response, actor: int = Depends(require_actor), api=Depends(service),
-                  brand=Depends(require_ready_profile)):
+async def execute(payload: ExecuteRequest, response: Response, actor: int = Depends(require_actor),
+                  brand=Depends(require_ready_profile), api=Depends(service)):
     options = {"selected": brand} if isinstance(brand, SelectedBrandContext) else {}
     result = await api.execute(actor, payload, **options)
     if isinstance(result, StartedResponse):
