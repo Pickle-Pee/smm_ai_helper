@@ -244,6 +244,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
             assert browser.get(brands).status_code == 401
             brand_list = browser.get(brands, headers=bot_headers)
+            assert brand_list.json()["account_name"] == "Web owner"
             assert brand_list.json()["selected_project_id"] is None
             assert brand_list.json()["items"][0]["ready"] is False
             assert browser.get(f"{brands}/{foreign_project}", headers=bot_headers).status_code == 404
@@ -456,6 +457,7 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
         monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
         project_id, version = asyncio.run(ready_brand(owner_id))
         listing = browser.get(brands, headers=bot_headers).json()
+        assert listing["account_name"] == "First owner"
         assert [project["project_id"] for project in listing["items"]] == [project_id]
         assert browser.put("/internal/identity/linked-web-brand-selection", headers=bot_headers, json={
             "project_id": project_id, "brand_version": version, "confirm": True,

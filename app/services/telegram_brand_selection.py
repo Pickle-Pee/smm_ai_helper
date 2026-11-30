@@ -6,7 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
-from app.models import LinkedTelegramBrandSelection, Organization, PrincipalTelegramBrandSelection, Project, ProjectBrand
+from app.models import LinkedTelegramBrandSelection, Organization, PrincipalTelegramBrandSelection, Project, ProjectBrand, User
 from app.services import account_linking, email_attachment, organizations, telegram_attachment
 from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import missing_brand_steps
@@ -92,7 +92,10 @@ async def list_choices(db, actor, offset):
                                 .where(Project.id == selected.project_id))).one_or_none()
         if row is not None and not missing_brand_steps(row.ProjectBrand):
             selected_id = selected.project_id
-    return WebBrandChoices(items=[describe(p, b) for p, b in rows[:PAGE_SIZE]], selected_project_id=selected_id,
+    owner = await db.get(User, scope.owner_id)
+    name = " ".join((owner.first_name or owner.username or "").split())[:120] if owner is not None else None
+    return WebBrandChoices(account_name=name or None,
+                           items=[describe(p, b) for p, b in rows[:PAGE_SIZE]], selected_project_id=selected_id,
                            next_offset=offset + PAGE_SIZE if len(rows) > PAGE_SIZE and offset < 10000 else None)
 
 
