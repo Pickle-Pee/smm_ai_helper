@@ -18,12 +18,13 @@ from pydantic import ValidationError
 
 from app.config import settings
 from bot import backend
-from bot.handlers import web_login
+from bot.handlers import account_link, web_login
 from bot.rendering import send_text
 
 router = Router(name="project_navigation")
 router.message.register(web_login.send_link, F.text == web_login.LOGIN)
 router.message.register(web_login.confirm, Command("confirm"))
+router.message.register(account_link.link_account, Command("link"))
 context_router = Router(name="durable_project_context")
 NEW = "➕ Новый запрос"
 HISTORY = "📂 Проекты и история"

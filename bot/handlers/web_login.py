@@ -13,10 +13,14 @@ def available():
     return settings.WEB_API_ENABLED and settings.WEB_TELEGRAM_LOGIN_ENABLED
 
 
-def eligible(message):
-    return (available() and message.chat.type == "private" and message.from_user
+def private_actor_message(message):
+    return (message.chat.type == "private" and message.from_user
             and not message.from_user.is_bot and message.from_user.id == message.chat.id
             and not message.forward_origin and not message.sender_chat and not message.via_bot)
+
+
+def eligible(message):
+    return available() and private_actor_message(message)
 
 
 async def send_link(message: types.Message):

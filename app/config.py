@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     WEB_API_ENABLED: bool = False
     WEB_TELEGRAM_LOGIN_ENABLED: bool = False
     WEB_EMAIL_AUTH_ENABLED: bool = False
+    WEB_ACCOUNT_LINKING_ENABLED: bool = False
     WEB_EMAIL_SMTP_HOST: str = ""
     WEB_EMAIL_SMTP_PORT: int = Field(default=465, ge=1, le=65535)
     WEB_EMAIL_SMTP_USER: SecretStr = SecretStr("")

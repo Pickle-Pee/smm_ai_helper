@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from app.config import settings
 from app.db import get_session
 from app.main import app
-from app.models import EmailAuthProof, ExternalIdentity, User
+from app.models import AccountLink, ActiveAccountLink, EmailAuthProof, ExternalIdentity, User
 from app.services import email_delivery
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
@@ -131,3 +131,58 @@ def test_origin_feature_flag_and_email_rate_limit(email_api, monkeypatch):
         assert limited.status_code == 429 and limited.json()["code"] == "rate_limited"
         assert int(limited.headers["Retry-After"]) > 0
         assert len(sent) == 5
+
+
+def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, mvp_database, monkeypatch):
+    email, sent = email_api
+    actor = uuid.uuid4().int >> 80
+    secret = "offline account link fixture"
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", secret)
+
+    async def seed():
+        async with mvp_database.begin() as db:
+            telegram = User(telegram_id=actor, first_name="Owned Telegram")
+            db.add(telegram)
+            await db.flush()
+            return telegram.id
+
+    owner_id = asyncio.run(seed())
+    internal = "/internal/identity/account-link-issue"
+    api = "/v2/account-links"
+    bot_headers = {"Authorization": f"Bearer {secret}", "X-Telegram-User-ID": str(actor)}
+    try:
+        with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
+            assert browser.post(internal, headers=bot_headers).status_code == 403
+            monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
+            assert browser.post(internal, headers={"X-Telegram-User-ID": str(actor)}).status_code == 401
+            invite = browser.post(internal, headers=bot_headers)
+            assert invite.status_code == 200
+            assert invite.headers["Cache-Control"] == "private, no-store"
+            token = invite.json()["url"].split("#t=", 1)[1]
+            assert browser.post(f"{URL}/register", json={"name": "Web owner", "email": email, "password": PASSWORD}).status_code == 202
+            result = browser.post(f"{URL}/verify", json={"token": sent[-1].token, "password": PASSWORD})
+            assert result.status_code == 200
+            assert browser.get(f"{api}/status").json()["linked"] is False
+            csrf = {"X-CSRF-Token": result.json()["csrf_token"]}
+            body = {"token": token, "password": PASSWORD}
+            assert browser.post(f"{api}/prove-email", json=body).status_code == 403
+            assert browser.post(f"{api}/prove-email", headers=csrf | bot_headers, json=body).status_code == 401
+            assert browser.post(f"{api}/prove-email", headers=csrf, json=body).status_code == 204
+            assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 403
+            preview = browser.post(f"{api}/preview", headers=csrf, json={"token": token})
+            assert preview.status_code == 200
+            assert preview.json()["telegram_display_name"] == "Owned Telegram"
+            assert "telegram_id" not in preview.text
+            assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
+            assert browser.get(f"{api}/status").json()["linked"] is True
+            assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
+            assert browser.get("/v2/me").status_code == 401
+    finally:
+        async def cleanup():
+            async with mvp_database.begin() as db:
+                records = select(AccountLink.id).where(AccountLink.telegram_user_id == owner_id)
+                await db.execute(delete(ActiveAccountLink).where(ActiveAccountLink.link_id.in_(records)))
+                await db.execute(delete(AccountLink).where(AccountLink.telegram_user_id == owner_id))
+                await db.execute(delete(User).where(User.id == owner_id))
+
+        asyncio.run(cleanup())
