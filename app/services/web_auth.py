@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import BrowserAttempt, EmailAuthProof, LoginToken, User, WebSession
+from app.models import AccountLinkChallenge, BrowserAttempt, EmailAuthProof, LoginToken, User, WebSession
 from app.services.identity_service import IdentityService
 
 LINK_TTL = timedelta(minutes=10)
@@ -141,4 +141,5 @@ async def cleanup(db: AsyncSession) -> tuple[int, int]:
     tokens = await db.execute(delete(LoginToken).where(LoginToken.expires_at <= now))
     sessions = await db.execute(delete(WebSession).where(WebSession.idle_expires_at <= now))
     await db.execute(delete(EmailAuthProof).where(EmailAuthProof.expires_at <= now))
+    await db.execute(delete(AccountLinkChallenge).where(AccountLinkChallenge.expires_at <= now))
     return tokens.rowcount, sessions.rowcount
