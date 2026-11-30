@@ -19,11 +19,14 @@ async def fresh_telegram_session(db, session_id):
     return session
 
 
-async def attached_email(db, user_id):
-    return await db.scalar(select(ExternalIdentity).join(
+async def attached_email(db, user_id, *, lock=False):
+    query = select(ExternalIdentity).join(
         EmailCredential, (EmailCredential.identity_provider == ExternalIdentity.provider)
         & (EmailCredential.email == ExternalIdentity.subject),
-    ).where(ExternalIdentity.user_id == user_id, EmailCredential.telegram_attachment.is_(True)))
+    ).where(ExternalIdentity.user_id == user_id, EmailCredential.telegram_attachment.is_(True))
+    if lock:
+        query = query.with_for_update(read=True, of=ExternalIdentity)
+    return await db.scalar(query)
 
 
 async def telegram_actor(db, user_id):

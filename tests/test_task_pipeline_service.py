@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.services.task_pipeline as task_pipeline_module
+from app.services.task_image_service import TaskImageService
 from app.services.task_pipeline import TaskPipelineService
 from app.services.task_session_service import TaskSessionState
 
@@ -251,3 +252,19 @@ def test_busy_claim_wait_is_bounded_and_does_not_execute(monkeypatch):
         asyncio.run(pipeline.answer(FakeDbSession(), "busy", "goal", "sales"))
     acquire.assert_awaited_once()
     pipeline._continue_session.assert_not_called()
+
+@pytest.mark.parametrize("mode", ["image", "text+image"])
+def test_task_images_use_only_the_selected_web_brand(mode):
+    selected_brand = {"product_description": "Coffee", "audience": "Baristas", "goals": ["Reach"]}
+    state = make_session_state(
+        mode=mode,
+        brand_context=selected_brand,
+        web_brand_reference={"project_id": "web-project"},
+        answers={"brand": {"product_description": "Tea", "tone": "Formal"}, "variants": 2},
+    )
+    service = TaskImageService()
+    service.image_orchestrator.generate = AsyncMock(return_value={"url": "/images/fixture.png"})
+
+    assert asyncio.run(service.generate_for_task_session(state)) == {"url": "/images/fixture.png"}
+    assert service.image_orchestrator.generate.await_args.kwargs["brand"] == selected_brand
+    assert service.image_orchestrator.generate.await_args.kwargs["variants"] == 2

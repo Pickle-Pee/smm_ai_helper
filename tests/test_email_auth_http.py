@@ -14,9 +14,11 @@ from app.db import get_session
 from app.main import app
 from app.models import (
     AccountLink, ActiveAccountLink, BrandProfile, Conversation, EmailAuthProof, ExternalIdentity,
-    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, User,
+    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, TaskSessionRecord, User,
 )
 from app.services import email_delivery, project_onboarding, web_auth
+from app.services.task_finalization_service import TaskFinalizationService
+from app.services.task_pipeline import TaskPipelineService
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
 
@@ -212,6 +214,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
             assert browser.get(brands).status_code == 401
             brand_list = browser.get(brands, headers=bot_headers)
+            assert brand_list.json()["account_name"] == "Web owner"
             assert brand_list.json()["selected_project_id"] is None
             assert brand_list.json()["items"][0]["ready"] is False
             assert browser.get(f"{brands}/{foreign_project}", headers=bot_headers).status_code == 404
@@ -222,8 +225,32 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.put(selection, headers=bot_headers, json={**confirm, "confirm": False}).status_code == 422
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
             assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] == choice
+            monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_GENERATION_ENABLED", True)
+            monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
+
+            async def fixture_generation(_, db, state):
+                await TaskFinalizationService.check_owned(db, state)
+                assert state.web_brand_reference["project_id"] == choice
+                assert state.generation_answers["audience"] == "Audience"
+                assert state.generation_answers["goals"] == ["Goal"]
+                await TaskFinalizationService.finish_clarification(db, state)
+                return {"status": "need_info", "session_id": state.session_id, "questions": [{"key": "period", "question": "Период?"}]}
+
+            monkeypatch.setattr(TaskPipelineService, "_continue_session", fixture_generation)
+            generation = browser.post("/tasks/start", headers=bot_headers, json={
+                "user": {"telegram_id": actor}, "agent_type": "strategy", "task_description": "Prepare a strategy",
+                "answers": {"audience": "Other audience", "goals": ["Other goal"]}, "mode": "text",
+            })
+            assert generation.status_code == 200
+            session_id = generation.json()["session_id"]
+            assert browser.post("/chat/message", headers=bot_headers, json={
+                "user_id": f"tg:{actor}", "text": "Unsupported route with a Web brand",
+            }).json()["detail"] == "web_brand_unsupported"
             assert browser.delete(selection, headers=bot_headers).status_code == 204
             assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None
+            assert browser.post("/tasks/answer", headers=bot_headers, json={
+                "session_id": session_id, "key": "period", "value": "30 days",
+            }).json()["detail"] == "web_brand_changed"
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
             listing = browser.get(archive)
             assert listing.status_code == 200
@@ -262,6 +289,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Task).where(Task.id.in_((task_id, foreign_task_id))))
+                await db.execute(delete(TaskSessionRecord).where(TaskSessionRecord.user_id == str(actor)))
                 await db.execute(delete(BrandProfile).where(BrandProfile.user_id == owner_id))
                 await db.execute(delete(User).where(User.id == owner_id))
 
@@ -333,6 +361,7 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
     monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
     api = "/v2/account-links"
     proof_path = "/internal/identity/account-link-prove"
+    brands = "/internal/identity/linked-web-brands"
     archive = "/v2/me/telegram-history"
     bot_headers = {"Authorization": f"Bearer {bot_token}", "X-Telegram-User-ID": str(actor)}
 
@@ -343,6 +372,15 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
             assert saved.telegram_id == actor and saved.revoked_at is None
             await web_auth.issue(db, actor)
             return (await web_auth.rotate_session(db, owner_id, None, "telegram")).secret
+
+    async def ready_brand(owner_id):
+        async with mvp_database.begin() as db:
+            project_id = await db.scalar(select(Project.id).where(Project.default_for_user == owner_id))
+            profile = await db.get(ProjectBrand, project_id)
+            profile.product_description = "Product"
+            profile.audience = "Audience"
+            profile.goals = ["Goal"]
+            return str(project_id), profile.version
 
     async def verify_revocation(owner_id, telegram_cookie):
         async with mvp_database.begin() as db:
@@ -375,8 +413,18 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
         assert browser.get(f"{api}/status").json()["kind"] == "telegram_attachment"
         assert browser.get(archive).status_code == 200
         assert browser.get("/v2/me").json()["user"]["id"] == owner_id
+        monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
+        project_id, version = asyncio.run(ready_brand(owner_id))
+        listing = browser.get(brands, headers=bot_headers).json()
+        assert listing["account_name"] == "First owner"
+        assert [project["project_id"] for project in listing["items"]] == [project_id]
+        assert browser.put("/internal/identity/linked-web-brand-selection", headers=bot_headers, json={
+            "project_id": project_id, "brand_version": version, "confirm": True,
+        }).status_code == 200
+        assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] == project_id
         telegram_cookie = asyncio.run(telegram_session(owner_id))
         assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
+        assert browser.get(brands, headers=bot_headers).status_code == 404
         asyncio.run(verify_revocation(owner_id, telegram_cookie))
         result = browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD})
         assert result.json()["me"]["user"]["id"] == owner_id
@@ -387,3 +435,4 @@ def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email
         assert browser.post(f"{api}/preview", headers=csrf, json={"token": token}).status_code == 200
         assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
         assert browser.get(archive).status_code == 200
+        assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None

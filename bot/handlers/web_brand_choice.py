@@ -31,10 +31,10 @@ async def web_brands(message: types.Message, command: CommandObject):
     except backend.BackendError:
         await message.answer("Список недоступен. Проверьте связь с Brenvio в веб-кабинете.")
         return
+    account_name = result.get("account_name")
+    lines = [f"Аккаунт Brenvio — {account_name}" if account_name else "Подключённый аккаунт Brenvio"]
     if not result["items"]:
-        await message.answer("На этой странице нет активных Web-брендов.")
-        return
-    lines = ["Web-бренды Brenvio"]
+        lines.append("На этой странице нет активных Web-брендов.")
     for item in result["items"]:
         suffix = " · выбран" if item["project_id"] == result["selected_project_id"] else ""
         line = f"{label(item)}{suffix}"
@@ -74,7 +74,8 @@ async def web_brand(message: types.Message, command: CommandObject):
             result = await backend.request("PUT", path, actor, payload={
                 "project_id": str(UUID(args[1])), "brand_version": int(args[2]), "confirm": True,
             })
-            await message.answer(f"Выбор «{label(result)}» сохранён.", parse_mode=None, protect_content=True)
+            note = " Этот бренд будет использоваться в новых задачах агентов." if settings.WEB_TELEGRAM_BRAND_GENERATION_ENABLED else ""
+            await message.answer(f"Выбор «{label(result)}» сохранён.{note}", parse_mode=None, protect_content=True)
             return
     except (ValueError, backend.BackendError):
         await message.answer("Не удалось сохранить или открыть бренд. Проверьте список /webbrands.")

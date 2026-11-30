@@ -1,5 +1,4 @@
 """Standalone transport compatibility and retryable errors; no external calls."""
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,6 +6,7 @@ import pytest
 from app.main import task_finalization_unavailable
 from app.routers import tasks as tasks_module
 from app.services.task_finalization_service import TaskFinalizationUnavailable
+from app.services.task_session_service import TaskSessionState
 from tests.test_http_security import secured_app, request
 from bot.backend import actor_headers
 
@@ -16,7 +16,9 @@ def test_answer_preserves_dto_and_retryable_failure_mapping(secured_app, monkeyp
     app, db = secured_app
     app.add_exception_handler(TaskFinalizationUnavailable, task_finalization_unavailable)
     db.scalar.return_value = "100"
-    monkeypatch.setattr(tasks_module.task_pipeline, "get_session", AsyncMock(return_value=SimpleNamespace(user_id="100")))
+    state = TaskSessionState(session_id="test", user_id="100", agent_type="strategy",
+                             task_description="Marketing strategy", mode="text")
+    monkeypatch.setattr(tasks_module.task_pipeline, "get_session", AsyncMock(return_value=state))
     response = ({"status": "need_info", "session_id": "test", "questions": [{"key": "goal", "question": "Goal?"}]}
                 if status == "need_info" else
                 {"status": "done", "session_id": "test", "result": {"content": "saved", "format": "markdown", "assumptions": [], "confidence": "high", "warnings": []}, "image": None})
