@@ -10,4 +10,6 @@ The Web archive covers an email-authenticated browser and a verified Telegram co
 
 `GET /v2/me/telegram-brand` returns the original Telegram brand name, product, audience, tone, goals and channels. The profile remains with the Telegram owner. Arbitrary metadata, execution records and media storage identifiers remain private.
 
+`GET /v2/me/telegram-history/{public_id}/discussion` pages over saved project discussion and mentor turns. It checks both the original resource owner and the completed discussion's provenance. The response contains only the author's visible question and reply text.
+
 The account-link share lock spans the source lookup and the owner-scoped read. Unlink takes an exclusive lock and revokes Web sessions. Subsequent requests resolve authorization again. No organization member, Telegram actor header, or caller-supplied owner can confer access. Both responses are private and uncacheable. These endpoints never restore state or start model work.

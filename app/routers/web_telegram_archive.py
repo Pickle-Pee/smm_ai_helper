@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.services import web_telegram_archive as service
 from app.web_security import WebPrincipal, require_web_session
-from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchivePage, ArchiveResult, SourceType
+from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchiveDiscussion, ArchivePage, ArchiveResult, SourceType
 
 router = APIRouter(prefix="/v2/me", tags=["legacy-telegram"])
 DB = Annotated[AsyncSession, Depends(get_session)]
@@ -27,6 +27,14 @@ async def list_history(
 @router.get("/telegram-history/{public_id}/conversation")
 async def conversation(public_id: str, db: DB, principal: Principal) -> ArchiveConversation:
     result = await service.conversation(db, principal, public_id)
+    await db.commit()
+    return result
+
+
+@router.get("/telegram-history/{public_id}/discussion")
+async def discussion(public_id: str, db: DB, principal: Principal,
+                     limit: int = Query(10, ge=1, le=50), offset: int = Query(0, ge=0, le=10000)) -> ArchiveDiscussion:
+    result = await service.discussion(db, principal, public_id, limit=limit, offset=offset)
     await db.commit()
     return result
 
