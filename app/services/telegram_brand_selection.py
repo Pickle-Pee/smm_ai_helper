@@ -1,13 +1,16 @@
 """A persistent Telegram preference scoped to one live cross-account grant."""
 from dataclasses import dataclass
+from functools import partial
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
+from app.db import AsyncSessionLocal
+from app.llm.provider_admission import provider_admission
 from app.models import LinkedTelegramBrandSelection, Organization, PrincipalTelegramBrandSelection, Project, ProjectBrand, User
-from app.services import account_linking, email_attachment, organizations, telegram_attachment
+from app.services import organizations
 from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import missing_brand_steps
 from app.telegram_brand_dto import WebBrandChoice, WebBrandChoices
@@ -37,7 +40,32 @@ def generation_enabled():
             and settings.WEB_TELEGRAM_BRAND_SELECTION_ENABLED and settings.WEB_TELEGRAM_BRAND_GENERATION_ENABLED)
 
 
+def trusted_provider():
+    return settings.OPENAI_BASE_URL.rstrip("/") == "https://api.openai.com/v1"
+
+
+async def require_generation_reference(db, actor, reference):
+    current = await generation_context(db, actor)
+    if (current.reference if current else None) != reference:
+        raise SelectionUnavailable()
+    if reference is not None and not trusted_provider():
+        raise SelectionUnavailable()
+    return current
+
+
+async def _recheck_generation_reference(sessions, actor, reference):
+    async with sessions() as db:
+        await require_generation_reference(db, actor, reference)
+
+
+def selected_brand_provider(actor, reference, *, sessions=AsyncSessionLocal):
+    check = partial(_recheck_generation_reference, sessions, actor, reference) if reference is not None else None
+    return provider_admission(check)
+
+
 async def access(db, actor):
+    from app.services import account_linking, email_attachment, telegram_attachment
+
     link = await account_linking.linked_web_grant(db, actor)
     if link is not None:
         return BrandAccess(link.email_user_id, f"link:{link.id}", link.id)

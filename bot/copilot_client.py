@@ -7,7 +7,7 @@ import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from app.config import settings
-from bot.backend import actor_headers, needs_onboarding
+from bot.backend import actor_headers, needs_onboarding, web_brand_error
 from bot import copilot_contracts as dto
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,8 @@ class CopilotClient:
             raise CopilotError("unavailable") from None
         if needs_onboarding(response):
             raise CopilotError("onboarding_required", status=409)
+        if code := web_brand_error(response):
+            raise CopilotError(code, status=409)
         if response.status_code >= 400:
             status = response.status_code
             log.warning("Copilot HTTP status=%s actor_id=%s", status, actor)

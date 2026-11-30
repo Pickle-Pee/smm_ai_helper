@@ -1,0 +1,5 @@
+services:
+  backend:
+    env_file:
+      - path: .env.smtp
+        format: raw

@@ -22,6 +22,7 @@ from app.marketing_copilot.api_contracts import StrictDTO
 from app.marketing_copilot.execution_store import ExecutionStore
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.provider_adapters import expected_provider_failure
+from app.services.telegram_brand_selection import SelectionUnavailable
 
 WORKFLOW_TYPE = "chat_execution.v1"
 RETENTION = timedelta(days=30)
@@ -74,7 +75,7 @@ class ChatExecutionService:
             owner = await db.scalar(select(User.id).where(User.telegram_id == actor).with_for_update())
             await self._validate_context(db, actor, owner, scope)
 
-    async def _claim(self, actor, request_key, mark, scope):
+    async def _claim(self, actor, request_key, mark, scope, *, reference=None):
         rid, token = self.identity(actor, request_key), uuid.uuid4().hex
         async with self.sessions() as db, db.begin():
             await db.execute(insert(User).values(telegram_id=actor).on_conflict_do_nothing(
@@ -84,8 +85,14 @@ class ChatExecutionService:
             draft = await db.scalar(select(MarketingRun).where(
                 MarketingRun.user_id == owner, MarketingRun.workflow_type == "project_source_draft.v1",
                 MarketingRun.state_json["request_key"].astext == request_key))
-            if draft is not None and scope != f"tg:{actor}:new:{draft.input_json.get('context_version')}":
-                raise CopilotAPIError(409, "stale_context")
+            if draft is not None:
+                if scope != f"tg:{actor}:new:{draft.input_json.get('context_version')}":
+                    raise CopilotAPIError(409, "stale_context")
+                from app.services.project_history_service import ProjectHistoryService
+
+                selected = await ProjectHistoryService(None).generation_source(db, actor, draft.state_json["source"]["public_id"])
+                if (selected.reference if selected else None) != reference:
+                    raise SelectionUnavailable()
             used = await db.scalar(select(ProjectDiscussionTurn.turn_id).join(ProjectSession).where(
                 ProjectSession.owner_id == owner, ProjectDiscussionTurn.request_key == request_key).limit(1))
             if used is not None:
@@ -94,8 +101,11 @@ class ChatExecutionService:
             if copilot is not None and (copilot.user_id != owner or copilot.workflow_type != "copilot_execution.v1"
                     or copilot.status != "completed" or (copilot.state_json or {}).get("response", {}).get("kind") != "CONVERSATION"):
                 raise CopilotAPIError(409, "request_conflict")
+            if copilot is not None and copilot.state_json.get("web_brand_reference") != reference:
+                raise SelectionUnavailable()
+            brand = {"web_brand_reference": reference} if reference is not None else {}
             won = await db.scalar(insert(MarketingRun).values(run_id=rid, user_id=owner,
-                workflow_type=WORKFLOW_TYPE, status="running", input_json={"fingerprint": mark},
+                workflow_type=WORKFLOW_TYPE, status="running", input_json={"fingerprint": mark, **brand},
                 state_json={"token": token}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
                 .returning(MarketingRun.run_id))
             if won:
@@ -107,7 +117,7 @@ class ChatExecutionService:
                 # Expired keys are unavailable, never authorization to regenerate.
                 # Retention cleanup must retain a tombstone before deleting them.
                 raise CopilotAPIError(404, "not_found")
-            if row.input_json != {"fingerprint": mark}:
+            if row.input_json != {"fingerprint": mark, **brand}:
                 raise CopilotAPIError(409, "request_conflict")
             if row.status != "completed":
                 raise ProviderUnavailable()
@@ -121,13 +131,13 @@ class ChatExecutionService:
             row = await db.scalar(select(MarketingRun).where(
                 MarketingRun.run_id == self.identity(actor, request_key), MarketingRun.user_id == owner,
                 MarketingRun.workflow_type == WORKFLOW_TYPE).with_for_update())
-            if (row is None or row.status != "running" or row.input_json != {"fingerprint": mark}
+            if (row is None or row.status != "running" or row.input_json.get("fingerprint") != mark
                     or (row.state_json or {}).get("token") != token):
                 raise CopilotAPIError(409, "request_conflict")
             row.status = "completed" if response is not None else "ambiguous"
             row.state_json = {"response": response} if response is not None else {}
 
-    async def execute(self, actor, request_key, payload, scope, operation):
+    async def execute(self, actor, request_key, payload, scope, operation, *, reference=None):
         if (type(actor) is not int or not 0 < actor < 2**63 or not isinstance(request_key, str)
                 or len(request_key) > 128
                 or not re.fullmatch(rf"tg:{actor}:{actor}:(?:[1-9][0-9]{{0,18}}|action:[0-9a-f]{{32}})", request_key)
@@ -135,7 +145,8 @@ class ChatExecutionService:
                 or not re.fullmatch(rf"tg:{actor}(?::new:(?:0|[1-9][0-9]{{0,18}}))?", scope)):
             raise CopilotAPIError(422, "invalid_request")
         mark = fingerprint(payload, scope)
-        owner, token, replay = await self._claim(actor, request_key, mark, scope)
+        options = {"reference": reference} if reference is not None else {}
+        owner, token, replay = await self._claim(actor, request_key, mark, scope, **options)
         if replay is not None:
             return replay
         try:

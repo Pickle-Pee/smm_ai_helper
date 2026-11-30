@@ -2,6 +2,7 @@ import asyncio
 import os
 import uuid
 from contextlib import closing
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,20 +11,27 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.db import get_session
+from app.db import AsyncSessionLocal, get_session
 from app.main import app
+from app.marketing_copilot.contracts import IntentKind
+from app.marketing_copilot.execution_store import ExecutionStore
+from app.routers import images as images_router
+from app.services.chat_service import ChatService
 from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService
 from app.models import (
     AccountLink, ActiveAccountLink, BrandProfile, Conversation, EmailAuthProof, ExternalIdentity,
-    FirstTelegramAttachment, LinkedTelegramBrandSelection, MarketingArtifact, MarketingRun, Message, Project,
+    FirstTelegramAttachment, Job, LinkedTelegramBrandSelection, MarketingArtifact, MarketingRun, Message, Project,
     ProjectBrand, ProjectDiscussionTurn, ProjectSession, Task, TaskSessionRecord, User,
 )
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
+from app.orchestration_runtime.worker import ModuleGraphWorker
 from app.services import email_delivery, project_onboarding, web_auth
 from app.services.task_finalization_service import TaskFinalizationService
 from app.services.task_pipeline import TaskPipelineService
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
+from tests.test_copilot_api_postgresql import configured
+from tests.test_module_executors import FakeModel
 
 ORIGIN = "https://cabinet.test"
 URL = "/v2/auth/email"
@@ -41,6 +49,7 @@ def email_api(mvp_database, monkeypatch):
     monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
     monkeypatch.setattr(settings, "WEB_APP_ORIGIN", ORIGIN)
     monkeypatch.setattr(settings, "WEB_CSRF_SECRET", SecretStr(uuid.uuid4().hex))
+    monkeypatch.setitem(AsyncSessionLocal.kw, "bind", mvp_database.kw["bind"])
     sent = []
     monkeypatch.setattr(email_delivery, "configured", lambda: True)
     monkeypatch.setattr(email_delivery, "send", sent.append)
@@ -273,10 +282,86 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             })
             assert generation.status_code == 200
             session_id = generation.json()["session_id"]
-            assert browser.post("/chat/message", headers=bot_headers, json={
-                "user_id": f"tg:{actor}", "text": "Unsupported route with a Web brand",
-            }).json()["detail"] == "web_brand_unsupported"
+            chat = AsyncMock(return_value={
+                "reply": "Saved fake response", "follow_up_question": None, "actions": [], "debug": {},
+            })
+            monkeypatch.setattr(ChatService, "handle", chat)
+            reply = browser.post("/chat/message", headers=bot_headers, json={
+                "user_id": f"tg:{actor}", "text": "Discuss the selected brand",
+                "request_key": f"tg:{actor}:{actor}:8001",
+            })
+            assert reply.status_code == 200
+            assert chat.await_args.kwargs["selected_brand"]["audience"] == "Audience"
+            assert chat.await_args.kwargs["memory_user_id"].startswith(f"tg:{actor}:web:")
+            image = AsyncMock(return_value={"image_ids": ["a" * 32], "mode": "simple", "preset_id": "telegram_post"})
+            monkeypatch.setattr(images_router.image_orchestrator, "generate", image)
+            assert browser.post("/images/generate", headers=bot_headers, json={
+                "platform": "telegram", "use_case": "post", "message": "Make a visual",
+                "brand": {"audience": "Native Telegram audience"},
+            }).status_code == 200
+            assert image.await_args.kwargs["brand"]["audience"] == "Audience"
+            queued = browser.post("/workflows", headers=bot_headers, json={
+                "request_key": "selected-brand-workflow", "competitor_url": "https://example.com",
+                "product": "Native product", "audience": "Native audience", "goal": "Native goal",
+            })
+            assert queued.status_code == 202
+            workflow_id = queued.json()["run_id"]
+
+            async def workflow_snapshot():
+                async with mvp_database() as db:
+                    run = await db.get(MarketingRun, workflow_id)
+                    return run.input_json, run.state_json["web_brand_reference"]
+
+            snapshot, reference = asyncio.run(workflow_snapshot())
+            assert snapshot["audience"] == "Audience"
+            assert reference["project_id"] == choice
+            assert reference["brand_version"] == version
+
+            post_model = FakeModel()
+            post_api = configured(mvp_database, IntentKind.POST_GENERATION, module_model=post_model)
+            monkeypatch.setattr(app.state, "copilot_api", post_api, raising=False)
+            post_key = f"tg:{actor}:{actor}:8003"
+            generated = browser.post("/copilot/execute", headers=bot_headers, json={
+                "request_key": post_key, "message": "Write a marketing post",
+                "context": {"message": "Introduce appointment reminders"},
+            })
+            assert generated.status_code == 200 and generated.json()["kind"] == "MODULE_RESULT", generated.json()
+            provider_input = post_model.calls[0]["text"]
+            assert all(value in provider_input for value in ("Product", "Audience", "Goal"))
+            assert "Native Telegram brand" not in provider_input
+
+            graph_model = AsyncMock()
+            copilot = configured(mvp_database, IntentKind.MARKETING_STRATEGY, module_model=graph_model)
+            app.state.copilot_api = copilot
+            execute = {
+                "request_key": f"tg:{actor}:{actor}:8002", "message": "Build a strategy",
+                "context": {
+                    "customer_job_or_need": "Schedule appointments",
+                    "relevant_alternative": "Manual scheduling",
+                    "product_truth": "Appointment reminders",
+                    "message": "Try reminders",
+                },
+            }
+            started = browser.post("/copilot/execute", headers=bot_headers, json=execute)
+            assert started.status_code == 202, started.json()
+            selected_graph_id = started.json()["run_id"]
+
+            async def graph_snapshot():
+                async with mvp_database() as db:
+                    run = await db.get(MarketingRun, selected_graph_id)
+                    job = await db.scalar(select(Job.job_id).where(Job.marketing_run_id == selected_graph_id).limit(1))
+                    return run.input_json["telegram_brand"], job
+
+            graph_provenance, graph_job = asyncio.run(graph_snapshot())
+            assert graph_provenance == {"actor": actor, "reference": reference}
+            assert graph_job is not None
             assert browser.delete(selection, headers=bot_headers).status_code == 204
+            worker = ModuleGraphWorker(copilot.copilot.graph_service)
+            assert asyncio.run(worker.once(graph_job))
+            graph_model.assert_not_awaited()
+            assert browser.get(f"/copilot/executions/{execute['request_key']}", headers=bot_headers).json() == started.json()
+            assert browser.get(f"/copilot/executions/{post_key}", headers=bot_headers).json() == generated.json()
+            assert len(post_model.calls) == 1
             assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None
             assert browser.post("/tasks/answer", headers=bot_headers, json={
                 "session_id": session_id, "key": "period", "value": "30 days",
@@ -285,7 +370,10 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             listing = browser.get(archive)
             assert listing.status_code == 200
             assert listing.headers["Cache-Control"] == "private, no-store"
-            assert {item["public_id"] for item in listing.json()["items"]} == {"l:chat", f"t:{task_id}", f"g:{graph_id}"}
+            assert {item["public_id"] for item in listing.json()["items"]} == {
+                "l:chat", f"t:{task_id}", f"g:{graph_id}", f"w:{workflow_id}", f"g:{selected_graph_id}",
+                f"r:{ExecutionStore.identity(owner_id, post_key)}",
+            }
             assert "source_id" not in listing.text and "capabilities" not in listing.text
             assert browser.get(f"{archive}?source_type=conversation").json()["items"] == []
             assert browser.get(f"{archive}?limit=51").status_code == 422
@@ -330,7 +418,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Task).where(Task.id.in_((task_id, foreign_task_id))))
                 await db.execute(delete(TaskSessionRecord).where(TaskSessionRecord.user_id == str(actor)))
-                await db.execute(delete(MarketingRun).where(MarketingRun.run_id.in_((graph_id, companion_id))))
+                await db.execute(delete(MarketingRun).where(MarketingRun.user_id == owner_id))
                 await db.execute(delete(BrandProfile).where(BrandProfile.user_id == owner_id))
                 await db.execute(delete(User).where(User.id == owner_id))
 

@@ -27,6 +27,8 @@ from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, S
 from .mentor_metrics import analyze_metrics
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
+from app.llm.provider_admission import check_provider_admission
+from app.services.telegram_brand_selection import require_generation_reference, selected_brand_provider
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from .presentation import sources
 
@@ -291,6 +293,9 @@ class CaseMentorService:
                     # A crashed/unknown external call is never automatically reissued.
                     raise ProviderUnavailable()
                 return None
+            provenance = (source.input_json or {}).get("telegram_brand")
+            reference = provenance["reference"] if provenance else None
+            selected = await require_generation_reference(session, actor, reference)
             case = await self._explain_locked(session, source)
             companion = await session.get(MarketingRun, self.companion_id(run_id))
             active = (companion.state_json or {}).get("active")
@@ -303,12 +308,14 @@ class CaseMentorService:
             # Every field below comes from accepted artifacts or explicitly labelled
             # user reports. Raw executor outputs and hidden reasoning are excluded.
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)], request.question)
+            if selected is not None:
+                packet["brand_profile"] = selected.fields
             expires = time.time() + 45
             session.add(MarketingArtifact(run_id=companion.run_id, artifact_key=key,
                 artifact_type="case_mentor_execution.v1", step="mentor", payload_json={
                     "request": raw, "state": "executing", "token": token, "expires": expires}))
             companion.state_json = {"active": {"key": key, "token": token, "expires": expires}}
-            return packet
+            return packet, reference
 
     async def _finish_question(self, actor, run_id, key, token, answer):
         async with self.sessions() as session, session.begin():
@@ -339,12 +346,15 @@ class CaseMentorService:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
         try:
+            packet, reference = claimed
             instruction = ExpertInstructionComposer().compose(MENTOR_INSTRUCTIONS).rendered_text
-            async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
-                raw = await self.model_call(instruction=instruction,
-                    text=json.dumps(claimed, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
+            with selected_brand_provider(actor, reference, sessions=self.sessions):
+                await check_provider_admission()
+                async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+                    raw = await self.model_call(instruction=instruction,
+                        text=json.dumps(packet, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
             generated = MentorGeneration.model_validate_json(raw)
-            validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+            validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
                 paragraphs=[*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]])
         except BaseException as exc:

@@ -13,10 +13,10 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 
 from app.config import settings
-from app.models import Job, JobStatus, MarketingRun, User
+from app.models import Job, JobStatus, MarketingRun, Task, User
 from app.services.job_persistence_service import (
     IllegalJobTransitionError,
     JobPersistenceService,
@@ -458,7 +458,9 @@ def test_loaded_and_unloaded_orm_owner_deletion_never_nullifies_job_owner(
     try:
         with Session(engine) as session:
             owner = (
-                session.get(User, user_id)
+                # This fixture is pinned to the original jobs migration. Load
+                # only task columns available there during the unrelated cascade.
+                session.get(User, user_id, options=[lazyload(User.tasks).load_only(Task.id, Task.user_id)])
                 if owner_kind == "user"
                 else session.get(MarketingRun, run_id)
             )

@@ -42,7 +42,8 @@ class ChatService:
         self.brand_profile_service = brand_profile_service or BrandProfileService()
         self.request_id_factory = request_id_factory or (lambda: uuid.uuid4().hex)
 
-    async def handle(self, user_id: str, text: str, *, memory_user_id: str | None = None) -> Dict[str, Any]:
+    async def handle(self, user_id: str, text: str, *, memory_user_id: str | None = None,
+                     selected_brand: dict | None = None) -> Dict[str, Any]:
         memory_user_id = memory_user_id or user_id
         request_id = self.request_id_factory()
 
@@ -90,14 +91,15 @@ class ChatService:
             url_summaries=url_summaries,
         )
 
-        profile_context = await self.brand_profile_service.get_context_for_chat_user(
-            self.db_session,
-            user_id,
-        )
+        profile_context = selected_brand
+        if profile_context is None:
+            profile_context = await self.brand_profile_service.get_context_for_chat_user(self.db_session, user_id)
         brand_context = self.brand_profile_service.merge_context(
             profile_context,
             context_update.facts_json,
         )
+        if selected_brand is not None:
+            brand_context.update(selected_brand)
 
         assistant = await self.chat_response_service.generate(
             user_message=text,

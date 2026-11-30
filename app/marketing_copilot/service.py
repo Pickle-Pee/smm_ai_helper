@@ -46,7 +46,8 @@ class MarketingCopilotService:
         self.metadata, self.dispatcher, self.evaluator = metadata, dispatcher, evaluator
         self.graph_service, self.tools = graph_service, tools
 
-    async def execute(self, request: CopilotRequest, *, interpreted: InterpretedRequest | None = None) -> CopilotExecutionResult:
+    async def execute(self, request: CopilotRequest, *, interpreted: InterpretedRequest | None = None,
+                      telegram_brand=None) -> CopilotExecutionResult:
         if type(request) is not CopilotRequest:
             raise CopilotContractError("Expected CopilotRequest")
         request.__post_init__()
@@ -138,7 +139,8 @@ class MarketingCopilotService:
             # Identity deliberately excludes plan: the graph service compares persisted
             # compiled identity and raises conflict for another plan under this key.
             run_id = identity("copilot.run.v1", request.actor_id, request.request_id)
-            await self.graph_service.start_compiled_run(owner_id=request.actor_id, run_id=run_id, plan=compiled)
+            options = {"telegram_brand": telegram_brand} if telegram_brand else {}
+            await self.graph_service.start_compiled_run(owner_id=request.actor_id, run_id=run_id, plan=compiled, **options)
             return result(ResultKind.WORKFLOW_STARTED, workflow=WorkflowStarted(run_id, compiled.source_plan_id))
 
         node = plan.nodes[0]

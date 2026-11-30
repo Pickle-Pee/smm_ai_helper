@@ -24,7 +24,7 @@ class TaskCompletionService:
             session.add(Task(
                 user_id=user.id if user else None, agent_type=state.agent_type,
                 task_description=state.task_description, answers=dict(state.answers),
-                result=response["result"], status="done",
+                result=response["result"], status="done", web_brand_reference=state.web_brand_reference,
             ))
             record.completed_response = response
             record.finalization_token = record.finalization_lease_until = None

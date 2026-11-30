@@ -2,17 +2,20 @@
 import asyncio
 import logging
 import hashlib
+from contextlib import nullcontext
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
 from app.llm.telemetry import graph_call_context
 from app.llm.openai_text import ModelResponseError, ModelResponseFailureReason
+from app.llm.provider_admission import check_provider_admission
 
 from app.module_execution import ModuleExecutorDispatcher
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.errors import ModuleExecutionContractError
 from app.module_execution.executors.common import ExecutorOutputError
 from app.module_registry import ModuleId, ModuleResultStatus
+from app.services.telegram_brand_selection import selected_brand_provider
 from .claim_verification import review_positioning, verification_inputs
 from .errors import RuntimeContractError
 from .service import evaluate_result
@@ -57,6 +60,12 @@ class ModuleGraphWorker:
         self.dispatcher = ModuleExecutorDispatcher(service.executors)
         self.timeout_seconds = timeout_seconds
 
+    def _brand_admission(self, item):
+        provenance = getattr(item, "telegram_brand", None)
+        if provenance is None:
+            return nullcontext()
+        return selected_brand_provider(provenance["actor"], provenance["reference"], sessions=self.service.sessions)
+
     async def once(self, job_id=None):
         item = await self.service.claim(job_id)
         if item is None:
@@ -69,7 +78,8 @@ class ModuleGraphWorker:
             binding, request = work
             hooks = await self.service.provider_hooks(item) if hasattr(self.service, "provider_hooks") else None
             async with asyncio.timeout(self.timeout_seconds) as timeout:
-                with graph_call_context(item, request, timeout, hooks):
+                with self._brand_admission(item), graph_call_context(item, request, timeout, hooks):
+                    await check_provider_admission()
                     result = await self.dispatcher.dispatch(binding, request)
             if result.normalized_result.module_status is ModuleResultStatus.BLOCKED:
                 await self.service.fail(item, code="module_blocked", blocking_reasons=result.normalized_result.blocking_reasons)
@@ -82,7 +92,8 @@ class ModuleGraphWorker:
                         raise RuntimeContractError("POSITIONING verifier unavailable")
                     hooks = await self.service.provider_hooks(item, verification=True)
                     async with asyncio.timeout_at(timeout.when()) as verification_timeout:
-                        with graph_call_context(item, request, verification_timeout, hooks):
+                        with self._brand_admission(item), graph_call_context(item, request, verification_timeout, hooks):
+                            await check_provider_admission()
                             decision = await review_positioning(verifier, result, evidence)
                     await self.service.record_verification(item, decision)
                     if decision["status"] != "verified":

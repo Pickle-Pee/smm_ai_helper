@@ -12,7 +12,9 @@ from app.db import get_session
 from app.security import require_actor
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
-from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable, generation_context, generation_enabled
+from app.services.telegram_brand_selection import (
+    SelectedBrandContext, SelectionUnavailable, generation_context, generation_enabled, trusted_provider,
+)
 from app.services.telegram_onboarding import missing_brand_steps
 
 
@@ -34,8 +36,14 @@ async def require_ready_profile(
             raise HTTPException(503, "temporarily_unavailable") from None
         if selected is not None:
             path = request.url.path if request is not None else ""
-            supported = path in {"/tasks/start", "/tasks/answer"} or re.fullmatch(r"/agents/[a-z_]+/run", path)
-            if not supported or settings.OPENAI_BASE_URL.rstrip("/") != "https://api.openai.com/v1":
+            supported = (
+                path in {"/tasks/start", "/tasks/answer", "/images/generate", "/workflows",
+                         "/copilot/execute", "/chat/message", "/projects/context/messages"}
+                or re.fullmatch(r"/agents/[a-z_]+/run", path)
+                or re.fullmatch(r"/workflows/[0-9a-f]{32}/(?:context|continue)", path)
+                or re.fullmatch(r"/copilot/runs/[0-9a-f]{64}/mentor(?:/questions)?", path)
+            )
+            if not supported or not trusted_provider():
                 raise HTTPException(409, "web_brand_unsupported")
             return selected
     if not settings.telegram_onboarding_enabled_for(actor):
@@ -46,7 +54,7 @@ async def require_ready_profile(
         missing = missing_brand_steps(profile)
         # Only these three fields can be injected by the legacy generation routes.
         context = {}
-        if not missing and profile is not None and settings.OPENAI_BASE_URL.rstrip("/") == "https://api.openai.com/v1":
+        if not missing and profile is not None and trusted_provider():
             context = {
                 "product_description": profile.product_description.strip(),
                 "audience": profile.audience.strip(),

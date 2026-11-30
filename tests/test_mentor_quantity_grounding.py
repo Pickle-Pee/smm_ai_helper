@@ -40,7 +40,7 @@ def test_invented_mentor_quantity_is_rejected_before_answer_persistence(text):
         service = CaseMentorService(None, None)
         finished = []
         async def claim(*args):
-            return packet()
+            return packet(), None
         async def model(**kwargs):
             return generation(text)
         async def finish(*args):
@@ -179,7 +179,7 @@ def test_supported_numeric_unknown_survives_actual_answer_to_context_roundtrip()
         case = MentorExplanation(run_id="a" * 64, sections=[MentorSection(key=k, title=k,
             paragraphs=[quote]) for k in keys])
         service = CaseMentorService(None, None)
-        async def claim(*args):return context_packet(case, [], [], "Подтверди актуальность формата")
+        async def claim(*args):return context_packet(case, [], [], "Подтверди актуальность формата"), None
         async def model(**kwargs):return generation("Уточните актуальность исходных сведений.", unknowns=[quote])
         async def finish(*args):pass
         service._claim_question = claim

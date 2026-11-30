@@ -12,7 +12,8 @@ from app.models import MarketingArtifact, MarketingRun, ProjectDiscussionTurn, P
 from app.services import account_linking, email_attachment, telegram_attachment
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
-from app.services.project_history_service import ProjectHistoryService, parse_public_id
+from app.services.project_history_service import ProjectHistoryService, parse_public_id, source_brand_reference
+from app.services.telegram_brand_selection import access as brand_access
 from app.web_security import WebFailure
 from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchiveItem, ArchiveMessage, ArchivePage, ArchiveResult, ArchiveSection
 from app.web_telegram_archive_dto import ArchiveDiscussion, ArchiveTurn
@@ -54,12 +55,22 @@ async def linked_actor(db, principal):
 
 async def page(db, principal, **filters):
     actor = await linked_actor(db, principal)
-    result = await ProjectHistoryService.recent_in_session(db, actor, **filters)
+    scope = await brand_access(db, actor)
+    proof = scope.proof_key if scope and scope.owner_id == principal.user_id else ""
+    result = await ProjectHistoryService.recent_in_session(db, actor, archive_proof=proof, **filters)
     items = [
         ArchiveItem(**{name: item[name] for name in ArchiveItem.model_fields})
         for item in result["items"]
     ]
     return ArchivePage(items=items, next_offset=result["next_offset"])
+
+
+async def _authorize_source_brand(db, principal, actor, kind, source):
+    reference = source_brand_reference(kind, source)
+    if reference is not None:
+        scope = await brand_access(db, actor)
+        if scope is None or scope.owner_id != principal.user_id or scope.proof_key != reference.get("proof_key"):
+            raise WebFailure(404, "not_found")
 
 
 async def conversation(db, principal, public_id):
@@ -151,6 +162,7 @@ async def result(db, principal, public_id, graph_reader):
     history = ProjectHistoryService(None)
     try:
         kind, source = await history.authorize(db, actor, public_id, lock=True)
+        await _authorize_source_brand(db, principal, actor, kind, source)
         view = history.projection(actor)
         if not await db.scalar(select(view.c.public_id).where(view.c.public_id == public_id)):
             raise WebFailure(404, "not_found")
@@ -195,6 +207,7 @@ async def discussion(db, principal, public_id, *, limit, offset):
     actor = await linked_actor(db, principal)
     try:
         kind, source = await ProjectHistoryService(None).authorize(db, actor, public_id, lock=True)
+        await _authorize_source_brand(db, principal, actor, kind, source)
     except CopilotAPIError as exc:
         raise WebFailure(exc.status, exc.code) from None
     if kind == "graph":

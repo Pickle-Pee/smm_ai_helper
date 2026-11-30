@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from app.config import settings
+from app.llm.provider_admission import check_provider_admission
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ async def generate_image(
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             for attempt in range(settings.HTTP_RETRIES + 1):
+                await check_provider_admission()
                 try:
                     resp = await client.post(url, headers=headers, json=payload)
 
