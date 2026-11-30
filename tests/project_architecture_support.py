@@ -16,6 +16,9 @@ PROJECT_COPILOT_IMPORTS = {
         "app.marketing_copilot.api_contracts.ModuleResponse",
         "app.marketing_copilot.api_contracts.Post",
         "app.marketing_copilot.execution_store.RESPONSE",
+        "app.marketing_copilot.mentor.COMPANION_TYPE",
+        "app.marketing_copilot.mentor.CaseMentorService",
+        "app.marketing_copilot.mentor_contracts.MentorAnswer",
     },
     "app/services/chat_memory_service.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/chat_execution_service.py": {

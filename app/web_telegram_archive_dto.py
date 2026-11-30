@@ -48,3 +48,13 @@ class ArchiveBrand(Versioned):
     tone: str | None = Field(max_length=4000)
     goals: list[Annotated[str, Field(max_length=500)]] = Field(max_length=20)
     channels: list[Annotated[str, Field(max_length=500)]] = Field(max_length=20)
+
+
+class ArchiveTurn(DTO):
+    question: str = Field(max_length=4000)
+    reply: str = Field(max_length=4000)
+
+
+class ArchiveDiscussion(Versioned):
+    turns: list[ArchiveTurn] = Field(max_length=50)
+    next_offset: int | None = Field(ge=0, le=10000)

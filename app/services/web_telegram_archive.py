@@ -5,14 +5,17 @@ from sqlalchemy import select
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_copilot.api_contracts import DirectResponse, Findings, ModuleResponse, Post
 from app.marketing_copilot.execution_store import RESPONSE
+from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService
+from app.marketing_copilot.mentor_contracts import MentorAnswer
 from app.config import settings
-from app.models import MarketingArtifact
+from app.models import MarketingArtifact, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
 from app.services import account_linking, email_attachment, telegram_attachment
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
 from app.services.project_history_service import ProjectHistoryService, parse_public_id
 from app.web_security import WebFailure
 from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchiveItem, ArchiveMessage, ArchivePage, ArchiveResult, ArchiveSection
+from app.web_telegram_archive_dto import ArchiveDiscussion, ArchiveTurn
 from app.workflows.presentation import render_artifact
 
 STRATEGY_HEADINGS = {
@@ -174,3 +177,46 @@ async def result(db, principal, public_id, graph_reader):
     if not visible:
         raise WebFailure(404, "not_found")
     return ArchiveResult(sections=visible[:20])
+
+
+def mentor_turn(value):
+    try:
+        question = clean(value["request"]["question"])
+        reply = clean("\n\n".join(MentorAnswer.model_validate(value["value"]).paragraphs))
+    except (ValidationError, KeyError, TypeError):
+        return None
+    return ArchiveTurn(question=question or "", reply=reply or "")
+
+
+async def discussion(db, principal, public_id, *, limit, offset):
+    actor = await linked_actor(db, principal)
+    try:
+        kind, source = await ProjectHistoryService(None).authorize(db, actor, public_id, lock=True)
+    except CopilotAPIError as exc:
+        raise WebFailure(exc.status, exc.code) from None
+    if kind == "graph":
+        query = select(MarketingArtifact.payload_json).join(
+            MarketingRun, MarketingRun.run_id == MarketingArtifact.run_id,
+        ).where(
+            MarketingRun.run_id == CaseMentorService.companion_id(source.run_id),
+            MarketingRun.user_id == source.user_id, MarketingRun.workflow_type == COMPANION_TYPE,
+            MarketingRun.input_json["source_run_id"].astext == source.run_id,
+            MarketingArtifact.artifact_type == "case_mentor_answer.v1",
+        ).order_by(MarketingArtifact.id.desc())
+        rows = (await db.scalars(query.offset(offset).limit(limit + 1))).all()
+        turns = [turn for value in reversed(rows[:limit]) if (turn := mentor_turn(value)) is not None]
+    elif kind in {"workflow", "task", "conversation"}:
+        source_id = {"workflow": "run_id", "task": "id", "conversation": "user_id"}[kind]
+        query = select(ProjectDiscussionTurn.question, ProjectDiscussionTurn.reply).join(
+            ProjectSession, ProjectSession.session_id == ProjectDiscussionTurn.session_id,
+        ).join(User, User.id == ProjectSession.owner_id).where(
+            User.telegram_id == actor, ProjectSession.public_id == public_id,
+            ProjectSession.source_type == kind, ProjectSession.source_id == str(getattr(source, source_id)),
+            ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.status == "completed",
+        ).order_by(ProjectDiscussionTurn.created_at.desc(), ProjectDiscussionTurn.turn_id.desc())
+        rows = (await db.execute(query.offset(offset).limit(limit + 1))).all()
+        turns = [ArchiveTurn(question=row.question[:4000], reply=row.reply[:4000]) for row in reversed(rows[:limit])]
+    else:
+        raise WebFailure(404, "not_found")
+    following = offset + limit if len(rows) > limit and offset + limit <= 10000 else None
+    return ArchiveDiscussion(turns=turns, next_offset=following)

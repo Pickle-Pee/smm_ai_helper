@@ -14,7 +14,8 @@ from app.db import get_session
 from app.main import app
 from app.models import (
     AccountLink, ActiveAccountLink, BrandProfile, Conversation, EmailAuthProof, ExternalIdentity,
-    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, TaskSessionRecord, User,
+    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, ProjectDiscussionTurn,
+    ProjectSession, Task, TaskSessionRecord, User,
 )
 from app.services import email_delivery, project_onboarding, web_auth
 from app.services.task_finalization_service import TaskFinalizationService
@@ -169,6 +170,20 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             ])
             await project_onboarding.initialize(db, telegram.id)
             foreign_project = await db.scalar(select(Project.id).where(Project.default_for_user == telegram.id))
+            discussion = ProjectSession(
+                session_id=uuid.uuid4().hex, owner_id=telegram.id, public_id=f"t:{task.id}",
+                source_type="task", source_id=str(task.id), title="Saved discussion", mode="project_chat",
+            )
+            db.add(discussion)
+            await db.flush()
+            db.add_all([
+                ProjectDiscussionTurn(turn_id=uuid.uuid4().hex, session_id=discussion.session_id, actor_id=actor,
+                                      request_key="owned", fingerprint="f" * 64, status="completed",
+                                      question="Original question", reply="Original reply"),
+                ProjectDiscussionTurn(turn_id=uuid.uuid4().hex, session_id=discussion.session_id, actor_id=actor + 1,
+                                      request_key="foreign", fingerprint="f" * 64, status="completed",
+                                      question="Foreign question", reply="Foreign reply"),
+            ])
             return telegram.id, foreign_project, task.id, foreign_task.id
 
     owner_id, foreign_project, task_id, foreign_task_id = asyncio.run(seed())
@@ -264,6 +279,11 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.get(f"{archive}/t:{task_id}").json()["sections"] == [
                 {"heading": "Результат задачи", "text": "Saved result"},
             ]
+            assert browser.get(f"{archive}/t:{task_id}/discussion").json() == {
+                "schema_version": "web_api.v2", "next_offset": None,
+                "turns": [{"question": "Original question", "reply": "Original reply"}],
+            }
+            assert browser.get(f"{archive}/t:{foreign_task_id}/discussion").status_code == 404
             assert browser.get(brand).json()["brand_name"] == "Native Telegram brand"
             assert "extra_json" not in browser.get(brand).text
             assert browser.get(f"{archive}/l:chat/conversation").json() == {
@@ -274,6 +294,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.get("/v2/me").status_code == 401
             assert browser.get(archive).status_code == 401
             assert browser.get(brand).status_code == 401
+            assert browser.get(f"{archive}/t:{task_id}/discussion").status_code == 401
             assert browser.get(brands, headers=bot_headers).status_code == 404
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 404
             assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 200
