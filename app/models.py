@@ -855,6 +855,13 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class LinkedTelegramBrandSelection(Base):
+    __tablename__ = "linked_telegram_brand_selections"
+
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+
+
 class ProjectBrand(Base):
     __tablename__ = "project_brands"
     __table_args__ = (

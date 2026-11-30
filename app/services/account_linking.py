@@ -215,15 +215,20 @@ async def linked_telegram_source(db, email_owner):
     return link.telegram_user_id, actor
 
 
-async def linked_web_source(db, actor):
-    """Resolve the source owner for a trusted Telegram actor in the same read transaction."""
+async def linked_web_grant(db, actor):
+    """Resolve the active grant for a trusted Telegram actor inside the source transaction."""
     owner = await IdentityService.resolve_telegram_user_id(db, actor)
     if owner is None:
         return None
     link = await _active_link(db, owner, read=True)
     if link is None or link.telegram_user_id != owner or await _credential(db, link.email_user_id) is None:
         return None
-    return link.email_user_id
+    return link
+
+
+async def linked_web_source(db, actor):
+    link = await linked_web_grant(db, actor)
+    return link.email_user_id if link is not None else None
 
 
 async def unlink(db, session_id, password):

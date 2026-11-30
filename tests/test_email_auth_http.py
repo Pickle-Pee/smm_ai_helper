@@ -11,8 +11,11 @@ from sqlalchemy import delete, select
 from app.config import settings
 from app.db import get_session
 from app.main import app
-from app.models import AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity, Message, User
-from app.services import email_delivery
+from app.models import (
+    AccountLink, ActiveAccountLink, Conversation, EmailAuthProof, ExternalIdentity,
+    LinkedTelegramBrandSelection, Message, Project, ProjectBrand, User,
+)
+from app.services import email_delivery, project_onboarding
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
 
@@ -139,6 +142,8 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
     secret = "offline account link fixture"
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", secret)
     archive = "/v2/me/telegram-history"
+    brands = "/internal/identity/linked-web-brands"
+    selection = "/internal/identity/linked-web-brand-selection"
     own_key, foreign_key = f"tg:{actor}", f"tg:{actor + 1}:new:1"
 
     async def seed():
@@ -151,9 +156,18 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 Message(user_id=own_key, role="system", text="Private system message"),
                 Message(user_id=foreign_key, role="user", text="Foreign archive message"),
             ])
-            return telegram.id
+            await project_onboarding.initialize(db, telegram.id)
+            foreign_project = await db.scalar(select(Project.id).where(Project.default_for_user == telegram.id))
+            return telegram.id, foreign_project
 
-    owner_id = asyncio.run(seed())
+    owner_id, foreign_project = asyncio.run(seed())
+
+    async def fill_brand(web_owner):
+        async with mvp_database.begin() as db:
+            project_id = await db.scalar(select(Project.id).where(Project.default_for_user == web_owner))
+            brand = await db.get(ProjectBrand, project_id)
+            brand.product_description, brand.audience, brand.goals = "Product", "Audience", ["Goal"]
+            return str(project_id), brand.version
     internal = "/internal/identity/account-link-issue"
     api = "/v2/account-links"
     bot_headers = {"Authorization": f"Bearer {secret}", "X-Telegram-User-ID": str(actor)}
@@ -173,6 +187,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.get(f"{api}/status").json()["linked"] is False
             assert browser.get(archive).json()["code"] == "telegram_identity_required"
             csrf = {"X-CSRF-Token": result.json()["csrf_token"]}
+            web_owner = result.json()["me"]["user"]["id"]
             body = {"token": token, "password": PASSWORD}
             assert browser.post(f"{api}/prove-email", json=body).status_code == 403
             assert browser.post(f"{api}/prove-email", headers=csrf | bot_headers, json=body).status_code == 401
@@ -184,6 +199,23 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert "telegram_id" not in preview.text
             assert browser.post(f"{api}/confirm", headers=csrf, json={"token": token, "confirm": True}).status_code == 204
             assert browser.get(f"{api}/status").json()["linked"] is True
+            assert browser.get(brands, headers=bot_headers).status_code == 403
+            monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_SELECTION_ENABLED", True)
+            assert browser.get(brands).status_code == 401
+            brand_list = browser.get(brands, headers=bot_headers)
+            assert brand_list.json()["selected_project_id"] is None
+            assert brand_list.json()["items"][0]["ready"] is False
+            assert browser.get(f"{brands}/{foreign_project}", headers=bot_headers).status_code == 404
+            choice, version = asyncio.run(fill_brand(web_owner))
+            assert browser.get(f"{brands}/{choice}", headers=bot_headers).json()["ready"] is True
+            confirm = {"project_id": choice, "brand_version": version, "confirm": True}
+            assert browser.put(selection, headers=bot_headers, json={**confirm, "brand_version": version + 1}).status_code == 404
+            assert browser.put(selection, headers=bot_headers, json={**confirm, "confirm": False}).status_code == 422
+            assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
+            assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] == choice
+            assert browser.delete(selection, headers=bot_headers).status_code == 204
+            assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None
+            assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
             listing = browser.get(archive)
             assert listing.status_code == 200
             assert listing.headers["Cache-Control"] == "private, no-store"
@@ -200,12 +232,15 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.post(f"{api}/unlink", headers=csrf, json={"password": PASSWORD}).status_code == 204
             assert browser.get("/v2/me").status_code == 401
             assert browser.get(archive).status_code == 401
+            assert browser.get(brands, headers=bot_headers).status_code == 404
+            assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 404
             assert browser.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 200
             assert browser.get(f"{archive}/l:chat/conversation").json()["code"] == "telegram_identity_required"
     finally:
         async def cleanup():
             async with mvp_database.begin() as db:
                 records = select(AccountLink.id).where(AccountLink.telegram_user_id == owner_id)
+                await db.execute(delete(LinkedTelegramBrandSelection).where(LinkedTelegramBrandSelection.link_id.in_(records)))
                 await db.execute(delete(ActiveAccountLink).where(ActiveAccountLink.link_id.in_(records)))
                 await db.execute(delete(AccountLink).where(AccountLink.telegram_user_id == owner_id))
                 await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
