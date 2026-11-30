@@ -179,10 +179,13 @@ async def result(db, principal, public_id, graph_reader):
     return ArchiveResult(sections=visible[:20])
 
 
-def mentor_turn(value):
+def mentor_turn(value, source_run_id):
     try:
         question = clean(value["request"]["question"])
-        reply = clean("\n\n".join(MentorAnswer.model_validate(value["value"]).paragraphs))
+        answer = MentorAnswer.model_validate(value["value"])
+        if answer.run_id != source_run_id:
+            return None
+        reply = clean("\n\n".join(answer.paragraphs))
     except (ValidationError, KeyError, TypeError):
         return None
     return ArchiveTurn(question=question or "", reply=reply or "")
@@ -204,7 +207,7 @@ async def discussion(db, principal, public_id, *, limit, offset):
             MarketingArtifact.artifact_type == "case_mentor_answer.v1",
         ).order_by(MarketingArtifact.id.desc())
         rows = (await db.scalars(query.offset(offset).limit(limit + 1))).all()
-        turns = [turn for value in reversed(rows[:limit]) if (turn := mentor_turn(value)) is not None]
+        turns = [turn for value in reversed(rows[:limit]) if (turn := mentor_turn(value, source.run_id)) is not None]
     elif kind in {"workflow", "task", "conversation"}:
         source_id = {"workflow": "run_id", "task": "id", "conversation": "user_id"}[kind]
         query = select(ProjectDiscussionTurn.question, ProjectDiscussionTurn.reply).join(
