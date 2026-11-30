@@ -138,7 +138,7 @@ class WebBoundary(BaseHTTPMiddleware):
                 and settings.WEB_EMAIL_ATTACHMENT_ENABLED
             ):
                 return error(403, "feature_disabled")
-            link_route = path.startswith(("/v2/account-links/", "/v2/me/telegram-history"))
+            link_route = path.startswith(("/v2/account-links/", "/v2/me/telegram-history", "/v2/me/telegram-brand"))
             if link_route and not (settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
                 return error(403, "feature_disabled")
             response = await call_next(request)

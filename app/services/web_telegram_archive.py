@@ -1,10 +1,36 @@
 """Cross-channel archive projections, fenced by the live account link."""
+from pydantic import ValidationError
+from sqlalchemy import select
+
 from app.marketing_copilot.api_errors import CopilotAPIError
+from app.marketing_copilot.api_contracts import DirectResponse, Findings, ModuleResponse, Post
+from app.marketing_copilot.execution_store import RESPONSE
 from app.config import settings
+from app.models import MarketingArtifact
 from app.services import account_linking, email_attachment, telegram_attachment
+from app.services.brand_profile_service import BrandProfileService
+from app.services.identity_service import IdentityService
 from app.services.project_history_service import ProjectHistoryService, parse_public_id
 from app.web_security import WebFailure
-from app.web_telegram_archive_dto import ArchiveConversation, ArchiveItem, ArchiveMessage, ArchivePage
+from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchiveItem, ArchiveMessage, ArchivePage, ArchiveResult, ArchiveSection
+from app.workflows.presentation import render_artifact
+
+STRATEGY_HEADINGS = {
+    "strategic_diagnosis": "Стратегический диагноз",
+    "main_growth_constraint": "Главное ограничение роста",
+    "strategic_priorities": "Стратегические приоритеты",
+    "trade_offs": "Компромиссы",
+    "resource_priorities": "Приоритеты ресурсов",
+    "strategic_bets": "Стратегические ставки",
+    "roadmap": "План действий",
+    "risks": "Риски",
+    "decision_triggers": "Условия пересмотра решений",
+}
+WORKFLOW_HEADINGS = {
+    "analysis": "Анализ конкурента",
+    "creative": "Креативный пакет",
+    "mentor": "Объяснение решения",
+}
 
 
 async def linked_actor(db, principal):
@@ -49,3 +75,102 @@ async def conversation(db, principal, public_id):
         for row in reversed(rows[:50]) if row.role in {"user", "assistant"}
     ]
     return ArchiveConversation(messages=messages, older_messages_omitted=len(rows) > 50)
+
+
+def clean(value, limit=4000):
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:limit] or None
+
+
+def string_list(value):
+    if not isinstance(value, list):
+        return []
+    return [item for entry in value[:20] if (item := clean(entry, 500))]
+
+
+async def brand(db, principal):
+    actor = await linked_actor(db, principal)
+    owner = await IdentityService.resolve_telegram_user_id(db, actor)
+    profile = await BrandProfileService.get_by_user_id(db, owner) if owner is not None else None
+    if profile is None:
+        raise WebFailure(404, "not_found")
+    return ArchiveBrand(
+        brand_name=clean(profile.brand_name, 255), product_description=clean(profile.product_description),
+        audience=clean(profile.audience), tone=clean(profile.tone),
+        goals=string_list(profile.goals), channels=string_list(profile.channels),
+    )
+
+
+def findings_section(findings: Findings):
+    text = "\n\n".join(f"{row.topic}\n{row.text}" for row in findings.findings)
+    return "Выводы анализа", text
+
+
+def graph_sections(run):
+    if run.strategy is not None:
+        for key, heading in STRATEGY_HEADINGS.items():
+            part = getattr(run.strategy, key)
+            yield heading, "\n\n".join([part.text, *part.items, *part.numeric_context])
+    if run.experiments is not None:
+        for index, experiment in enumerate(run.experiments.designs, start=1):
+            yield f"Эксперимент {index}", "\n".join((
+                experiment.hypothesis, experiment.target_metric, experiment.intervention,
+                experiment.expected_signal, experiment.failure_condition,
+                *experiment.minimum_required_inputs, *experiment.time_resource_constraints,
+            ))
+    for detail in run.details:
+        yield findings_section(detail)
+    if run.limitations:
+        yield "Ограничения", "\n".join(run.limitations)
+
+
+def receipt_sections(source):
+    try:
+        stored = RESPONSE.validate_python((source.state_json or {})["response"])
+    except (ValidationError, KeyError, TypeError):
+        return []
+    if isinstance(stored, ModuleResponse):
+        if isinstance(stored.result, Post):
+            return [("Публикация", "\n\n".join((stored.result.headline, stored.result.body, stored.result.cta)))]
+        return [findings_section(stored.result)]
+    if isinstance(stored, DirectResponse):
+        calc = stored.calculation
+        outputs = {"clicks": "Клики", "leads": "Лиды", "required_traffic": "Необходимый трафик", "required_budget": "Необходимый бюджет"}
+        return [("Расчёт", "\n".join([calc.formula, *(
+            f"{label} — {value}" for key, label in outputs.items() if (value := getattr(calc.outputs, key)) is not None
+        ), *calc.assumptions]))]
+    return []
+
+
+async def result(db, principal, public_id, graph_reader):
+    actor = await linked_actor(db, principal)
+    history = ProjectHistoryService(None)
+    try:
+        kind, source = await history.authorize(db, actor, public_id, lock=True)
+        view = history.projection(actor)
+        if not await db.scalar(select(view.c.public_id).where(view.c.public_id == public_id)):
+            raise WebFailure(404, "not_found")
+        if kind == "task" and source.status == "done" and isinstance(source.result, dict):
+            sections = [("Результат задачи", source.result.get("content"))]
+        elif kind == "workflow":
+            records = (await db.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == source.run_id))).all()
+            artifacts = history._workflow_artifacts(records, source.run_id)
+            sections = [
+                (WORKFLOW_HEADINGS[step], render_artifact({**artifact, "evidence": []}))
+                for step, artifact in artifacts.items()
+            ]
+        elif kind == "graph":
+            if graph_reader is None:
+                raise WebFailure(503, "temporarily_unavailable")
+            sections = graph_sections(await graph_reader.get(actor, source.run_id))
+        elif kind == "receipt":
+            sections = receipt_sections(source)
+        else:
+            sections = []
+    except CopilotAPIError as exc:
+        raise WebFailure(exc.status, exc.code) from None
+    visible = [ArchiveSection(heading=heading, text=text) for heading, value in sections if (text := clean(value))]
+    if not visible:
+        raise WebFailure(404, "not_found")
+    return ArchiveResult(sections=visible[:20])
