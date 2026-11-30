@@ -1,8 +1,9 @@
 """Protected Web drafts and private bot proofs for two existing accounts."""
 from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import Field, StrictBool, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,7 +14,8 @@ from app.db import get_session
 from app.routers.web_email import throttle
 from app.routers.web_sessions import COOKIE
 from app.security import require_actor
-from app.services import account_linking, email_auth_rate
+from app.services import account_linking, email_auth_rate, telegram_brand_selection
+from app.telegram_brand_dto import ConfirmWebBrand, WebBrandChoice, WebBrandChoices
 from app.web_email_dto import Password, Token
 from app.web_security import SESSION, WebFailure, WebPrincipal, require_web_session, valid_config
 from app.web_session_dto import DTO, Versioned
@@ -132,17 +134,25 @@ async def unlink(body: PasswordProof, request: Request, principal: Principal, db
     return response
 
 
-async def bot_actor(actor: int = Depends(require_actor)):
+def require_linking_config():
     if not (settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
         raise HTTPException(403, "feature_disabled")
     if not valid_config():
         raise HTTPException(503, "temporarily_unavailable")
+
+
+async def limit_bot_operation(operation, actor):
     try:
-        allowed = await email_auth_rate.allow("account-link-bot", str(actor), str(actor))
+        allowed = await email_auth_rate.allow(operation, str(actor), str(actor))
     except (RedisError, OSError, ValueError):
         raise HTTPException(503, "temporarily_unavailable") from None
     if not allowed:
         raise HTTPException(429, "rate_limited", headers={"Retry-After": str(email_auth_rate.WINDOW)})
+
+
+async def bot_actor(actor: int = Depends(require_actor)):
+    require_linking_config()
+    await limit_bot_operation("account-link-bot", actor)
     return actor
 
 
@@ -174,3 +184,47 @@ async def prove_telegram_link(request: Request, db: DB, actor: int = Depends(bot
     except (SQLAlchemyError, OSError):
         raise HTTPException(503, "temporarily_unavailable") from None
     return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+
+
+async def brands_actor(request: Request, actor: int = Depends(require_actor)):
+    if not settings.WEB_TELEGRAM_BRAND_SELECTION_ENABLED:
+        raise HTTPException(403, "feature_disabled")
+    require_linking_config()
+    await limit_bot_operation("linked-web-brand-" + request.scope["route"].name, actor)
+    return actor
+
+
+async def brand_call(db, response, operation, *args):
+    try:
+        async with db.begin():
+            result = await operation(db, *args)
+    except telegram_brand_selection.SelectionUnavailable:
+        raise HTTPException(404, "not_found") from None
+    except (SQLAlchemyError, OSError):
+        raise HTTPException(503, "temporarily_unavailable") from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
+@internal.get("/linked-web-brands")
+async def list_linked_web_brands(response: Response, db: DB, actor: int = Depends(brands_actor),
+                                 offset: int = Query(0, ge=0, le=10000, multiple_of=10)) -> WebBrandChoices:
+    return await brand_call(db, response, telegram_brand_selection.list_choices, actor, offset)
+
+
+@internal.get("/linked-web-brands/{project_id}")
+async def preview_linked_web_brand(project_id: UUID, response: Response, db: DB,
+                                   actor: int = Depends(brands_actor)) -> WebBrandChoice:
+    return await brand_call(db, response, telegram_brand_selection.preview, actor, project_id)
+
+
+@internal.put("/linked-web-brand-selection")
+async def choose_linked_web_brand(body: ConfirmWebBrand, response: Response, db: DB,
+                                  actor: int = Depends(brands_actor)) -> WebBrandChoice:
+    return await brand_call(db, response, telegram_brand_selection.confirm, actor, body.project_id, body.brand_version)
+
+
+@internal.delete("/linked-web-brand-selection", status_code=204)
+async def clear_linked_web_brand(response: Response, db: DB, actor: int = Depends(brands_actor)):
+    await brand_call(db, response, telegram_brand_selection.clear, actor)
+    return Response(status_code=204, headers=dict(response.headers))

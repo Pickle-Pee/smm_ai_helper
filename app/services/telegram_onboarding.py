@@ -1,10 +1,10 @@
 """The persisted readiness predicate shared by onboarding and Telegram admission."""
-from app.models import BrandProfile, UserPreferredName
+from app.models import BrandProfile, ProjectBrand, UserPreferredName
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
 
 
-def missing_brand_steps(profile: BrandProfile | None) -> tuple[str, ...]:
+def missing_brand_steps(profile: BrandProfile | ProjectBrand | None) -> tuple[str, ...]:
     def has_text(value: object) -> bool:
         return isinstance(value, str) and bool(value.strip())
 
