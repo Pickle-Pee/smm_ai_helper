@@ -11,7 +11,8 @@ from app.services.agent_registry import AgentRegistry
 from app.services.agent_runner import AgentRunner
 from app.services.task_result_service import TaskResultService
 from app.services.task_router import TaskRouter
-from app.services.telegram_brand_selection import SelectedBrandContext
+from app.llm.provider_admission import check_provider_admission
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable, selected_brand_provider
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/agents", tags=["agents"], dependencies=[Depends(authorize_legacy_request)])
@@ -54,15 +55,19 @@ async def run_agent(
         **brand_context, **answers,
     }
     decision = task_router.fallback_decision(agent_type)
+    selected = brand_context if isinstance(brand_context, SelectedBrandContext) else None
+    reference = selected.reference if selected else None
 
     try:
-        result_data = await agent_runner.run(
-            agent_type=agent_type,
-            task_description=payload.task_description,
-            answers=run_answers,
-            model=decision["model"],
-            max_output_tokens=int(decision["max_output_tokens"]),
-        )
+        with selected_brand_provider(payload.user.telegram_id if selected else None, reference):
+            await check_provider_admission()
+            result_data = await agent_runner.run(
+                agent_type=agent_type,
+                task_description=payload.task_description,
+                answers=run_answers,
+                model=decision["model"],
+                max_output_tokens=int(decision["max_output_tokens"]),
+            )
         task = await TaskResultService.save_done_task(
             db_session=session,
             user_id=user_id,
@@ -70,6 +75,7 @@ async def run_agent(
             task_description=payload.task_description,
             answers=payload.answers,
             result=result_data,
+            **({"web_brand_reference": reference} if selected else {}),
         )
         return AgentRunResponse(
             task_id=task.id,
@@ -77,6 +83,8 @@ async def run_agent(
             status=task.status,
             result=result_data,
         )
+    except SelectionUnavailable:
+        raise
     except Exception as e:
         await TaskResultService.save_error_task(
             db_session=session,

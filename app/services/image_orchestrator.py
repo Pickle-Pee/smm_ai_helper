@@ -15,6 +15,7 @@ from app.agents.image_brief_agent import ImageBriefAgent
 from app.config import settings
 from app.images.presets import resolve_preset
 from app.images.template_renderer import TemplateRenderer
+from app.llm.provider_admission import check_provider_admission, has_provider_admission
 from app.llm.openai_images import generate_image
 
 logger = logging.getLogger(__name__)
@@ -124,7 +125,9 @@ class ImageOrchestrator:
         quality = getattr(settings, "DEFAULT_IMAGE_QUALITY", "auto")
 
         key = self._cache_key(prompt, generation_size, style, model=model, quality=quality)
-        if key in self.cache:
+        await check_provider_admission()
+        cacheable = not has_provider_admission()
+        if cacheable and key in self.cache:
             return self.cache[key]
 
         image_bytes = await generate_image(
@@ -134,7 +137,8 @@ class ImageOrchestrator:
             quality=quality,
             user=user_id,
         )
-        self.cache[key] = image_bytes
+        if cacheable:
+            self.cache[key] = image_bytes
         return image_bytes
 
     async def generate(
@@ -149,6 +153,7 @@ class ImageOrchestrator:
         request_id: str | None = None,
         render_overlay: bool = False,
     ) -> Dict[str, Any]:
+        await check_provider_admission()
         brief = await self.brief_agent.run(
             platform=platform,
             use_case=use_case,

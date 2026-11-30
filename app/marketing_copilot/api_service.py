@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
+from app.llm.provider_admission import check_provider_admission
 from app.models import User
 from app.module_execution.executors import ExecutorOutputError
 from app.orchestration_runtime.errors import StartIdentityConflict
@@ -17,6 +18,7 @@ from app.product_context.contracts import AcquisitionResult
 from app.product_context.errors import SourceOutcome
 from app.product_context.snapshot_store import OwnedSnapshotStore
 from app.services.brand_profile_service import BrandProfileService
+from app.services.telegram_brand_selection import selected_brand_provider
 from app.module_registry import ToolCapability
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
@@ -45,19 +47,22 @@ class CopilotAPIService:
     async def close(self):
         await self.queue.close()
 
-    async def _identity_context(self, actor):
+    async def _identity_context(self, actor, selected=None):
         async with self.sessions() as session, session.begin():
             # Concurrent first requests share one internal identity.
             await session.execute(insert(User).values(telegram_id=actor).on_conflict_do_nothing(index_elements=[User.telegram_id]))
             user_id = await session.scalar(select(User.id).where(User.telegram_id == actor))
+            if selected is not None:
+                return user_id, brand_entries(selected.fields)
             profile = await BrandProfileService.get_by_user_id(session, user_id)
             return user_id, brand_entries(BrandProfileService.to_context(profile))
 
-    async def execute(self, actor, payload):
+    async def execute(self, actor, payload, *, selected=None):
         started = time.monotonic()
         with stage_timing("identity_context", request_key=payload.request_key, user_id=None):
-            owner, brand = await self._identity_context(actor)
-        token, replay = await self.executions.claim(owner, payload)
+            owner, brand = await self._identity_context(actor, selected) if selected else await self._identity_context(actor)
+        reference = selected.reference if selected else None
+        token, replay = await self.executions.claim(owner, payload, **({"reference": reference} if selected else {}))
         if replay is not None:
             if replay.kind == "NEEDS_INPUT":
                 # Clarification remains subject to its authoritative meaning
@@ -67,7 +72,10 @@ class CopilotAPIService:
                     raise CopilotAPIError(500, "temporarily_unavailable")
             return replay
         try:
-            response = await self._execute_claimed(owner, brand, payload, started)
+            options = {"telegram_brand": {"actor": actor, "reference": reference}} if selected else {}
+            with selected_brand_provider(actor, reference, sessions=self.sessions):
+                await check_provider_admission()
+                response = await self._execute_claimed(owner, brand, payload, started, **options)
         except CopilotAPIError as exc:
             if exc.code in {"confirmation_unavailable", "invalid_confirmation", "confirmation_changed"}:
                 await self.executions.abandon_validation(owner, payload, token)
@@ -86,7 +94,7 @@ class CopilotAPIService:
         owner, _ = await self._identity_context(actor)
         return await self.executions.get(owner, request_key)
 
-    async def _execute_claimed(self, owner, brand, payload, started):
+    async def _execute_claimed(self, owner, brand, payload, started, *, telegram_brand=None):
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand,
             owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}))
@@ -125,6 +133,7 @@ class CopilotAPIService:
                 source = "persisted"
                 if interpreted is None:
                     with stage_timing("intent_interpretation_provider", request_key=payload.request_key, user_id=owner):
+                        await check_provider_admission()
                         interpreted = await self.copilot.interpreter.interpret_request(payload.message)
                     with stage_timing("intent_interpretation_save", request_key=payload.request_key, user_id=owner):
                         interpreted = await self.interpretations.save(owner, payload.request_key, payload.message, interpreted)
@@ -132,7 +141,9 @@ class CopilotAPIService:
                 log.info("Copilot interpretation source=%s request_key=%s user_id=%s",
                          source, payload.request_key, owner)
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):
-                    result = await self.copilot.execute(request, interpreted=interpreted)
+                    await check_provider_admission()
+                    options = {"telegram_brand": telegram_brand} if telegram_brand else {}
+                    result = await self.copilot.execute(request, interpreted=interpreted, **options)
         except StartIdentityConflict as exc:
             raise CopilotAPIError(409, "request_conflict") from exc
         except ExecutorOutputError as exc:

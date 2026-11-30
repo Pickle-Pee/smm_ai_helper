@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone
 
 from pydantic import ValidationError
-from sqlalchemy import String, and_, case, cast, exists, func, literal, select, text, union_all
+from sqlalchemy import String, and_, case, cast, exists, func, literal, or_, select, text, union_all
 from sqlalchemy.orm import aliased
 
 from app.models import Conversation, MarketingArtifact, MarketingRun, Message, OrchestrationPlanRecord, ProjectSession, Task, User
@@ -38,6 +38,20 @@ def parse_public_id(value):
     if prefix in {"t", "c"} and int(identity) > (2**31 - 1 if prefix == "t" else 2**63 - 1):
         raise CopilotAPIError(404, "not_found")
     return {"g": "graph", "w": "workflow", "t": "task", "r": "receipt", "l": "legacy", "c": "conversation"}[prefix], identity
+
+
+def source_brand_reference(kind, source):
+    if kind == "graph":
+        return ((source.input_json or {}).get("telegram_brand") or {}).get("reference")
+    if kind in {"workflow", "receipt"}:
+        return (source.state_json or {}).get("web_brand_reference")
+    if kind == "task":
+        return source.web_brand_reference
+    return None
+
+
+def _archive_visibility(reference, proof):
+    return or_(reference.is_(None), reference["proof_key"].astext == proof)
 
 
 def short_text(value, limit=240):
@@ -97,7 +111,7 @@ class ProjectHistoryService:
         self.sessions, self.graph_reader, self.mentor = sessions, graph_reader, mentor
 
     @staticmethod
-    def projection(actor):
+    def projection(actor, *, archive_proof=None):
         """A single owner-filtered UNION, with no whole JSON/artifact payloads."""
         companion = aliased(MarketingRun)
         source_expr = companion.input_json["source_run_id"].astext
@@ -161,6 +175,11 @@ class ProjectHistoryService:
             func.coalesce(select(func.min(Message.created_at)).where(Message.user_id == Conversation.user_id).scalar_subquery(), Conversation.updated_at),
             Conversation.updated_at, literal(True)).where(
                 Conversation.user_id.op("~")(rf"^tg:{actor}:new:(0|[1-9][0-9]{{0,18}})$"))
+        if archive_proof is not None:
+            graph = graph.where(_archive_visibility(MarketingRun.input_json["telegram_brand"]["reference"], archive_proof))
+            workflow = workflow.where(_archive_visibility(MarketingRun.state_json["web_brand_reference"], archive_proof))
+            receipt = receipt.where(_archive_visibility(MarketingRun.state_json["web_brand_reference"], archive_proof))
+            task = task.where(_archive_visibility(Task.web_brand_reference, archive_proof))
         projected = union_all(graph, workflow, receipt, task, legacy, isolated).subquery()
         names = ("public_id", "source_type", "source_id", "title", "short_description", "status", "created_at", "last_activity_at", "resumable")
         base = select(*(column.label(name) for column, name in zip(projected.c, names))).subquery("source_history")
@@ -199,19 +218,20 @@ class ProjectHistoryService:
             return await self._recent_page(session, statement, limit, offset)
 
     @classmethod
-    async def recent_in_session(cls, session, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
-        statement = cls._recent_query(actor, limit, offset, source_type, status, query)
+    async def recent_in_session(cls, session, actor, *, limit=10, offset=0, source_type=None, status=None, query=None,
+                                archive_proof=None):
+        statement = cls._recent_query(actor, limit, offset, source_type, status, query, archive_proof=archive_proof)
         return await cls._recent_page(session, statement, limit, offset)
 
     @classmethod
-    def _recent_query(cls, actor, limit, offset, source_type, status, query):
+    def _recent_query(cls, actor, limit, offset, source_type, status, query, *, archive_proof=None):
         if (type(actor) is not int or not 0 < actor < 2**63 or type(limit) is not int or not 1 <= limit <= 50
                 or type(offset) is not int or not 0 <= offset <= 10000
                 or source_type is not None and source_type not in SOURCE_TYPES
                 or status is not None and (not isinstance(status, str) or not re.fullmatch(r"[a-z_]{1,40}", status))
                 or query is not None and (not isinstance(query, str) or len(query) > 100)):
             raise CopilotAPIError(422, "invalid_request")
-        view = cls.projection(actor)
+        view = cls.projection(actor, archive_proof=archive_proof)
         stmt = select(view)
         if source_type:
             stmt = stmt.where(view.c.source_type == source_type)

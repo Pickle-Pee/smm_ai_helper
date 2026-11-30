@@ -17,7 +17,7 @@ from app.services.qc_service import QCService
 from app.services.task_image_service import TaskImageService
 from app.services.task_router import TaskRouter
 from app.services.task_session_service import TaskSessionService, TaskSessionState
-from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable, selected_brand_provider
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +90,9 @@ class TaskPipelineService:
                 raise SelectionUnavailable()
             state.brand_context = brand_context.fields if isinstance(brand_context, SelectedBrandContext) else brand_context or {}
             # One execution attempt per request. A retry needs a new claim.
-            async with asyncio.timeout(timeout):
-                return await self._continue_session(db_session, state)
+            with selected_brand_provider(int(state.user_id) if reference else None, reference):
+                async with asyncio.timeout(timeout):
+                    return await self._continue_session(db_session, state)
         except BaseException as exc:
             try:
                 async with asyncio.timeout(5):

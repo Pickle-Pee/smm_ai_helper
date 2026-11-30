@@ -274,6 +274,7 @@ class Task(Base):
     task_description: Mapped[str] = mapped_column(Text)
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(
         String(32), default="done"
     )  # done / error / running

@@ -20,6 +20,8 @@ class TaskResultService:
         task_description: str,
         answers: Dict[str, Any] | None,
         result: Dict[str, Any],
+        *,
+        web_brand_reference: dict | None = None,
     ) -> Task:
         task = Task(
             user_id=user_id,
@@ -27,6 +29,7 @@ class TaskResultService:
             task_description=task_description,
             answers=answers,
             result=result,
+            web_brand_reference=web_brand_reference,
             status="done",
         )
         db_session.add(task)

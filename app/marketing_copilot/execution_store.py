@@ -17,6 +17,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.services.telegram_brand_selection import SelectionUnavailable, require_generation_reference
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
@@ -56,6 +57,10 @@ class ExecutionStore:
             reserved_version = draft.input_json.get("context_version")
             if version != reserved_version:
                 raise CopilotAPIError(409, "stale_context")
+            from app.services.project_history_service import ProjectHistoryService, source_brand_reference
+
+            kind, source = await ProjectHistoryService(None).authorize(session, actor, draft.state_json["source"]["public_id"])
+            await require_generation_reference(session, actor, source_brand_reference(kind, source))
         if version is not None:
             binding = await session.scalar(select(ActiveProjectBinding).where(
                 ActiveProjectBinding.actor_id == actor, ActiveProjectBinding.chat_id == actor).with_for_update())
@@ -68,8 +73,9 @@ class ExecutionStore:
             if stale:
                 raise CopilotAPIError(409, "stale_context")
 
-    async def claim(self, owner, payload):
+    async def claim(self, owner, payload, *, reference=None):
         rid, mark, token = self.identity(owner, payload.request_key), fingerprint(payload), uuid.uuid4().hex
+        brand = {"web_brand_reference": reference} if reference is not None else {}
         deadline = asyncio.get_running_loop().time() + self.wait_seconds
         while True:
             admission_error = None
@@ -108,7 +114,7 @@ class ExecutionStore:
                 if admission_error is None:
                     won = await session.scalar(insert(MarketingRun).values(run_id=rid, user_id=owner,
                         workflow_type=WORKFLOW_TYPE, status="running", input_json={"fingerprint": mark},
-                        state_json={"token": token}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
+                        state_json={"token": token, **brand}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
                         .returning(MarketingRun.run_id))
                     if won:
                         return token, None
@@ -116,10 +122,12 @@ class ExecutionStore:
                                                .with_for_update())
                     if row.user_id != owner or row.workflow_type != WORKFLOW_TYPE:
                         raise CopilotAPIError(409, "request_conflict")
+                    if row.status == "needs_input" and row.state_json.get("web_brand_reference") != reference:
+                        raise SelectionUnavailable()
                     if row.input_json != {"fingerprint": mark}:
                         if row.status != "needs_input":
                             raise CopilotAPIError(409, "request_conflict")
-                        row.input_json, row.state_json, row.status = {"fingerprint": mark}, {"token": token}, "running"
+                        row.input_json, row.state_json, row.status = {"fingerprint": mark}, {"token": token, **brand}, "running"
                         return token, None
                     if row.status in {"completed", "needs_input"}:
                         return None, RESPONSE.validate_python(row.state_json["response"])
@@ -150,7 +158,8 @@ class ExecutionStore:
                 # is immutable receipt state and never becomes model instructions.
                 message = getattr(payload, "message", "")
                 title = " ".join(message.split())[:140] if isinstance(message, str) else ""
-                row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос"}
+                brand = {k: row.state_json[k] for k in ("web_brand_reference",) if k in row.state_json}
+                row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос", **brand}
 
     async def get(self, owner, key):
         async with self.sessions() as session:

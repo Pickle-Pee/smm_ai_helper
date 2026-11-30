@@ -34,7 +34,7 @@ def needs_onboarding(response: httpx.Response) -> bool:
         return False
 
 
-def web_brand_hint(response: httpx.Response) -> str | None:
+def web_brand_error(response: httpx.Response) -> str | None:
     if response.status_code != 409:
         return None
     try:
@@ -42,7 +42,12 @@ def web_brand_hint(response: httpx.Response) -> str | None:
     except ValueError:
         return None
     detail = body.get("detail") if isinstance(body, dict) else None
-    return WEB_BRAND_ERRORS.get(detail) if isinstance(detail, str) else None
+    return detail if isinstance(detail, str) and detail in WEB_BRAND_ERRORS else None
+
+
+def web_brand_hint(response: httpx.Response) -> str | None:
+    code = web_brand_error(response)
+    return WEB_BRAND_ERRORS[code] if code else None
 
 
 def validate_configuration():

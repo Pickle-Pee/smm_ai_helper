@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timezone
 
 from app.config import settings
+from app.llm.provider_admission import check_provider_admission
 from app.llm.openai_text import chat
 from app.module_registry import ModuleRegistry
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -71,6 +72,7 @@ class MarketingExecutors:
             "Не повышай confidence относительно родителей. В анализе наблюдения страницы должны ссылаться на page evidence. "
             "Все рекомендации требуют проверки, исследование ограничено одной страницей. "
             f"Допустимые output_name: {list(outputs)}")
+        await check_provider_admission()
         text, _usage = await self.model_call(
             messages=[{"role": "system", "content": instructions.rendered_text},
                       {"role": "user", "content": json.dumps({"input": context.model_dump(mode="json"),
