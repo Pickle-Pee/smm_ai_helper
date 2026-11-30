@@ -131,6 +131,8 @@ class WebBoundary(BaseHTTPMiddleware):
                 check_origin(request)
             if path.startswith("/v2/auth/telegram/") and not settings.WEB_TELEGRAM_LOGIN_ENABLED:
                 return error(403, "feature_disabled")
+            if path.startswith("/v2/auth/email/") and not settings.WEB_EMAIL_AUTH_ENABLED:
+                return error(403, "feature_disabled")
             response = await call_next(request)
             # FastAPI validation details can contain the raw rejected input. Never
             # forward those or slash redirects (Location would repeat the query).

@@ -1,0 +1,133 @@
+import asyncio
+import os
+import uuid
+from contextlib import closing
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import delete, select
+
+from app.config import settings
+from app.db import get_session
+from app.main import app
+from app.models import EmailAuthProof, ExternalIdentity, User
+from app.services import email_delivery
+from app.web_security import SESSION
+from tests.postgresql_support import mvp_database
+
+ORIGIN = "https://cabinet.test"
+URL = "/v2/auth/email"
+PASSWORD = "test fixture long password"
+NEW_PASSWORD = "different fixture long password"
+
+
+@pytest.fixture
+def email_api(mvp_database, monkeypatch):
+    redis = os.getenv("REDIS_TEST_URL")
+    if not redis:
+        pytest.skip("REDIS_TEST_URL required for the email HTTP security test")
+    monkeypatch.setattr(settings, "REDIS_URL", redis)
+    monkeypatch.setattr(settings, "WEB_API_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_APP_ORIGIN", ORIGIN)
+    monkeypatch.setattr(settings, "WEB_CSRF_SECRET", SecretStr(uuid.uuid4().hex))
+    sent = []
+    monkeypatch.setattr(email_delivery, "configured", lambda: True)
+    monkeypatch.setattr(email_delivery, "send", sent.append)
+
+    async def session():
+        async with mvp_database() as db:
+            yield db
+
+    app.dependency_overrides[get_session] = session
+    email = f"auth-http-{uuid.uuid4().hex}@example.test"
+    try:
+        yield email, sent
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+        async def cleanup():
+            async with mvp_database.begin() as db:
+                await db.execute(delete(EmailAuthProof).where(EmailAuthProof.email == email))
+                owner = select(ExternalIdentity.user_id).where(ExternalIdentity.provider == "email", ExternalIdentity.subject == email)
+                await db.execute(delete(User).where(User.id.in_(owner)))
+
+        asyncio.run(cleanup())
+
+
+def test_registration_login_and_recovery_keep_one_email_only_owner(email_api):
+    email, sent = email_api
+    registration = {"name": "Email-only owner", "email": email.upper(), "password": PASSWORD}
+    with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as primary:
+        response = primary.post(f"{URL}/register", json=registration)
+        assert response.status_code == 202
+        assert response.json() == {"schema_version": "web_api.v2"}
+        assert "HttpOnly" in response.headers["Set-Cookie"]
+        assert "Secure" in response.headers["Set-Cookie"]
+        assert len(sent) == 1
+        body = {"token": sent[0].token, "password": PASSWORD}
+
+        with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as alternate:
+            no_browser = alternate.post(f"{URL}/verify", json=body)
+            assert no_browser.status_code == 401
+            assert alternate.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 401
+
+            confirmed = primary.post(f"{URL}/verify", json=body)
+            assert confirmed.status_code == 200
+            assert "Domain=" not in confirmed.headers["Set-Cookie"]
+            assert primary.cookies.get(SESSION)
+            me = confirmed.json()["me"]
+            assert me["identities"][0]["provider"] == "email"
+            assert me["memberships"][0]["role"] == "owner"
+            assert primary.get("/v2/me").json()["user"]["id"] == me["user"]["id"]
+            assert primary.post(f"{URL}/verify", json=body).status_code == 401
+
+            live = alternate.post(f"{URL}/login", json={"email": email, "password": PASSWORD})
+            assert live.status_code == 200
+            assert live.json()["me"]["user"]["id"] == me["user"]["id"]
+            assert alternate.cookies.get(SESSION) != primary.cookies.get(SESSION)
+            denied = alternate.post(f"{URL}/change-password", json={"current_password": PASSWORD, "new_password": NEW_PASSWORD})
+            assert denied.status_code == 403
+
+            accepted = primary.post(f"{URL}/forgot-password", json={"email": email})
+            assert accepted.status_code == 202
+            reset = {"token": sent[-1].token, "password": NEW_PASSWORD}
+            assert primary.post(f"{URL}/reset-password", json=reset).status_code == 204
+            assert alternate.post(f"{URL}/reset-password", json=reset).status_code == 401
+            assert primary.get("/v2/me").status_code == 401
+            assert alternate.get("/v2/me").status_code == 401
+            assert primary.post(f"{URL}/login", json={"email": email, "password": PASSWORD}).status_code == 401
+            logged_in = primary.post(f"{URL}/login", json={"email": email, "password": NEW_PASSWORD})
+            assert logged_in.status_code == 200
+            before = primary.cookies.get(SESSION)
+            headers = {"X-CSRF-Token": logged_in.json()["csrf_token"]}
+            wrong = primary.post(f"{URL}/change-password", headers=headers, json={
+                "current_password": PASSWORD, "new_password": PASSWORD,
+            })
+            assert wrong.status_code == 403 and primary.get("/v2/me").status_code == 200
+            changed = primary.post(f"{URL}/change-password", headers=headers, json={
+                "current_password": NEW_PASSWORD, "new_password": PASSWORD,
+            })
+            assert changed.status_code == 200
+            assert primary.cookies.get(SESSION) != before
+            assert primary.get("/v2/me").json()["user"]["id"] == me["user"]["id"]
+
+
+def test_origin_feature_flag_and_email_rate_limit(email_api, monkeypatch):
+    email, sent = email_api
+    registration = {"name": "Limited owner", "email": email, "password": PASSWORD}
+    with closing(TestClient(app, base_url=ORIGIN)) as browser:
+        denied = browser.post(f"{URL}/register", json=registration, headers={"Origin": "https://other.test"})
+        assert denied.status_code == 403 and denied.json()["code"] == "csrf_failed"
+        origin = {"Origin": ORIGIN}
+        monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", False)
+        disabled = browser.post(f"{URL}/register", json=registration, headers=origin)
+        assert disabled.status_code == 403 and disabled.json()["code"] == "feature_disabled"
+        monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
+        for _ in range(5):
+            assert browser.post(f"{URL}/register", json=registration, headers=origin).status_code == 202
+        limited = browser.post(f"{URL}/resend-verification", json=registration, headers=origin)
+        assert limited.status_code == 429 and limited.json()["code"] == "rate_limited"
+        assert int(limited.headers["Retry-After"]) > 0
+        assert len(sent) == 5

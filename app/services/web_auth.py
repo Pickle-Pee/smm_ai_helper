@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import BrowserAttempt, LoginToken, User, WebSession
+from app.models import BrowserAttempt, EmailAuthProof, LoginToken, User, WebSession
 from app.services.identity_service import IdentityService
 
 LINK_TTL = timedelta(minutes=10)
@@ -102,18 +102,23 @@ async def exchange(db: AsyncSession, secret: str, attempt_cookie: str, previous_
     token, _ = await _lock_live_token(db, select(LoginToken).join(BrowserAttempt).where(
         LoginToken.token_hash == _hash(secret), BrowserAttempt.cookie_hash == _hash(attempt_cookie),
         BrowserAttempt.confirmed_at.is_not(None)))
+    grant = await rotate_session(db, token.user_id, previous_cookie, "telegram", expires_by=token.expires_at)
+    token.consumed_at = grant.expires_at - ABSOLUTE_TTL
+    return grant
+
+
+async def rotate_session(db, user_id, previous_cookie, proof_method, *, expires_by=None) -> Grant:
     previous = None
     if previous_cookie is not None:
         previous = await db.scalar(select(WebSession).where(WebSession.token_hash == _hash(previous_cookie))
                                    .with_for_update().execution_options(populate_existing=True))
     now = await _now(db)
-    if token.expires_at <= now:
+    if expires_by is not None and expires_by <= now:
         raise InvalidLogin()
     if previous is not None and previous.revoked_at is None:
         previous.revoked_at = now
-    token.consumed_at = now
     cookie = secrets.token_urlsafe(32)
-    db.add(WebSession(user_id=token.user_id, token_hash=_hash(cookie), created_at=now,
+    db.add(WebSession(user_id=user_id, proof_method=proof_method, token_hash=_hash(cookie), created_at=now,
                       idle_expires_at=now + IDLE_TTL, absolute_expires_at=now + ABSOLUTE_TTL))
     await db.flush()
     return Grant(cookie, now + ABSOLUTE_TTL)
@@ -135,4 +140,5 @@ async def cleanup(db: AsyncSession) -> tuple[int, int]:
     now = await _now(db)
     tokens = await db.execute(delete(LoginToken).where(LoginToken.expires_at <= now))
     sessions = await db.execute(delete(WebSession).where(WebSession.idle_expires_at <= now))
+    await db.execute(delete(EmailAuthProof).where(EmailAuthProof.expires_at <= now))
     return tokens.rowcount, sessions.rowcount

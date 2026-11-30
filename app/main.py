@@ -8,6 +8,7 @@ from app.routers.internal_web_login import router as internal_web_login_router
 from app.routers.web_projects import router as web_projects_router
 from app.routers.web_sessions import router as web_sessions_router
 from app.web_security import WebBoundary, valid_config
+from app.routers.web_email import router as web_email_router
 from app.logging import setup_logging
 from app.readiness import readiness
 from app.release_barrier import ReleaseBarrier
@@ -56,6 +57,7 @@ async def on_shutdown():
 
 app.include_router(internal_web_login_router)
 app.include_router(web_sessions_router)
+app.include_router(web_email_router)
 app.include_router(web_projects_router)
 app.include_router(agents_router)
 app.include_router(tasks_router)

@@ -135,6 +135,30 @@ class EmailCredential(Base):
     password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class EmailAuthProof(Base):
+    __tablename__ = "email_auth_proofs"
+    __table_args__ = (
+        CheckConstraint(
+            "(kind = 'verify' AND browser_hash IS NOT NULL AND display_name IS NOT NULL AND credential_at IS NULL) "
+            "OR (kind = 'reset' AND browser_hash IS NULL AND display_name IS NULL AND credential_at IS NOT NULL)",
+            name="ck_email_proof_purpose",
+        ),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '30 minutes'",
+                        name="ck_email_proof_ttl"),
+        Index("ix_email_auth_proof_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    email: Mapped[str] = mapped_column(String(254))
+    browser_hash: Mapped[str | None] = mapped_column(String(64))
+    display_name: Mapped[str | None] = mapped_column(String(120))
+    credential_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class OwnedProductSnapshotRecord(Base):
     """Immutable server-generated evidence awaiting explicit caller confirmation."""
     __tablename__ = "owned_product_snapshots"
@@ -710,10 +734,13 @@ class WebSession(Base):
         CheckConstraint("created_at < idle_expires_at AND idle_expires_at <= absolute_expires_at",
                         name="ck_web_session_ttl"),
         Index("ix_web_sessions_idle_expiry", "idle_expires_at"),
+        Index("ix_web_sessions_user_id", "user_id"),
+        CheckConstraint("proof_method IN ('telegram', 'email')", name="ck_web_session_proof_method"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    proof_method: Mapped[str] = mapped_column(String(8), server_default="telegram")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
