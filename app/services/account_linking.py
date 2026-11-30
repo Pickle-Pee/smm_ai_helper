@@ -3,11 +3,15 @@ from datetime import timedelta
 from secrets import token_urlsafe
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
-from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, EmailCredential, ExternalIdentity, User, WebSession
-from app.services import email_auth, web_auth
+from app.models import (
+    AccountLink, AccountLinkChallenge, ActiveAccountLink, BrandProfile, EmailCredential,
+    ExternalIdentity, Organization, Project, User, WebSession,
+)
+from app.services import email_auth, organizations, web_auth
 from app.services.identity_service import IdentityService
+from app.services.project_history_service import ProjectHistoryService
 
 TTL = timedelta(minutes=10)
 
@@ -97,15 +101,15 @@ async def prove_email(db, secret, session_id, password):
     row.email_user_id = session.user_id
     row.email_session_id = session.id
     row.password_at = credential.password_changed_at
+    row.previewed_at = None
 
 
 async def _lock_owners(db, *owners):
     await db.execute(select(User.id).where(User.id.in_(owners)).order_by(User.id).with_for_update())
 
 
-async def confirm(db, secret, session_id, *, confirmed):
-    row = await _challenge(db, secret)
-    if (confirmed is not True or row.email_session_id != session_id or row.email_user_id is None
+async def _bound_pair(db, row, session_id):
+    if (row.email_session_id != session_id or row.email_user_id is None
             or row.telegram_user_id is None or row.email_user_id == row.telegram_user_id):
         raise InvalidLink()
     credential = await _credential(db, row.email_user_id)
@@ -116,22 +120,69 @@ async def confirm(db, secret, session_id, *, confirmed):
     await db.refresh(credential)
     if session.user_id != row.email_user_id or credential.password_changed_at != row.password_at:
         raise InvalidLink()
-    owners = (row.email_user_id, row.telegram_user_id)
-    await _lock_owners(db, *owners)
     actor = await db.scalar(select(User.telegram_id).where(User.id == row.telegram_user_id))
     if actor is None or await IdentityService.resolve_telegram_user_id(db, actor) != row.telegram_user_id:
         raise InvalidLink()
+    return actor
+
+
+async def preview(db, secret, session_id):
+    row = await _challenge(db, secret)
+    actor = await _bound_pair(db, row, session_id)
+    owners = (row.email_user_id, row.telegram_user_id)
+    await _lock_owners(db, *owners)
+    await _matching_link(db, owners)
     now = await email_auth._now(db)
     if row.expires_at <= now:
         raise InvalidLink()
+    row.previewed_at = now
+    cap = 1000
+    personal_org = organizations.active_query(row.email_user_id).with_only_columns(
+        Organization.id,
+    ).where(Organization.kind == "personal")
+    web_projects = select(Project.id).where(Project.org_id.in_(personal_org)).limit(cap + 1)
+    source_view = ProjectHistoryService.projection(actor)
+    telegram_items = select(source_view.c.public_id).limit(cap + 1)
+    profile = select(BrandProfile.id).where(BrandProfile.user_id == row.telegram_user_id).exists()
+    telegram_name = await db.scalar(select(User.first_name).where(User.id == row.telegram_user_id))
+    history_count = await db.scalar(select(func.count()).select_from(telegram_items.subquery()))
+    project_count = await db.scalar(select(func.count()).select_from(web_projects.subquery()))
+    return {
+        "telegram_display_name": telegram_name,
+        "telegram_history": min(history_count, cap),
+        "telegram_history_has_more": history_count > cap,
+        "telegram_brand": bool(await db.scalar(select(profile))),
+        "web_projects": min(project_count, cap),
+        "web_projects_has_more": project_count > cap,
+    }
+
+
+async def _matching_link(db, owners):
     links = list((await db.scalars(select(ActiveAccountLink).where(ActiveAccountLink.user_id.in_(owners)))).all())
-    if links:
-        if len(links) != 2 or links[0].link_id != links[1].link_id:
-            raise LinkConflict()
-        link = await db.get(AccountLink, links[0].link_id)
-        if link is None or link.revoked_at is not None or (link.email_user_id, link.telegram_user_id) != owners:
-            raise LinkConflict()
-    else:
+    if not links:
+        return None
+    if len(links) != 2 or links[0].link_id != links[1].link_id:
+        raise LinkConflict()
+    link = await db.get(AccountLink, links[0].link_id)
+    if link is None or link.revoked_at is not None or (link.email_user_id, link.telegram_user_id) != owners:
+        raise LinkConflict()
+    return link
+
+
+async def confirm(db, secret, session_id, *, confirmed):
+    if confirmed is not True:
+        raise InvalidLink()
+    row = await _challenge(db, secret)
+    if row.previewed_at is None:
+        raise InvalidLink()
+    await _bound_pair(db, row, session_id)
+    owners = (row.email_user_id, row.telegram_user_id)
+    await _lock_owners(db, *owners)
+    now = await email_auth._now(db)
+    if row.expires_at <= now:
+        raise InvalidLink()
+    link = await _matching_link(db, owners)
+    if link is None:
         link = AccountLink(id=uuid4(), email_user_id=owners[0], telegram_user_id=owners[1], created_at=now)
         db.add(link)
         await db.flush()

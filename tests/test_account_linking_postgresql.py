@@ -26,7 +26,7 @@ def test_two_existing_owners_link_and_unlink_without_moving_projects(mvp_databas
         email_grant = await call(email_auth.register, delivery.token, BROWSER_PROOF, PASSWORD, None)
         email_session = await call(web_auth.authenticate, email_grant.secret)
         async with mvp_database.begin() as db:
-            telegram, other = User(telegram_id=actor), User(telegram_id=other_actor)
+            telegram, other = User(telegram_id=actor, first_name="Telegram owner"), User(telegram_id=other_actor)
             db.add_all([telegram, other])
             await db.flush()
             telegram_id, other_id = telegram.id, other.id
@@ -55,11 +55,22 @@ def test_two_existing_owners_link_and_unlink_without_moving_projects(mvp_databas
                 before = (await db.execute(selection)).all()
                 telegram_orgs = await organizations.active_memberships(db, telegram_id)
             grant = await proves_pair(direction)
+            with pytest.raises(links.InvalidLink):
+                await call(links.confirm, grant.secret, email_session.id, confirmed=True)
+            with pytest.raises(links.InvalidLink):
+                await call(links.preview, grant.secret, other_session.id)
+            summary = await call(links.preview, grant.secret, email_session.id)
+            assert summary == {
+                "telegram_display_name": "Telegram owner", "telegram_history": 0,
+                "telegram_history_has_more": False, "telegram_brand": False,
+                "web_projects": 1, "web_projects_has_more": False,
+            }
             for session_id, flag in [(email_session.id, False), (other_session.id, True)]:
                 with pytest.raises(links.InvalidLink):
                     await call(links.confirm, grant.secret, session_id, confirmed=flag)
             assert await call(links.linked_web_source, actor) is None
             retry = await proves_pair(direction)
+            await call(links.preview, retry.secret, email_session.id)
             created, replayed = await asyncio.gather(
                 call(links.confirm, grant.secret, email_session.id, confirmed=True),
                 call(links.confirm, retry.secret, email_session.id, confirmed=True),
@@ -71,7 +82,7 @@ def test_two_existing_owners_link_and_unlink_without_moving_projects(mvp_databas
             foreign = await call(links.start_telegram, other_actor)
             await call(links.prove_email, foreign.secret, email_session.id, PASSWORD)
             with pytest.raises(links.LinkConflict):
-                await call(links.confirm, foreign.secret, email_session.id, confirmed=True)
+                await call(links.preview, foreign.secret, email_session.id)
             assert await call(links.linked_telegram_source, email_session.user_id) == (telegram_id, actor)
             assert await call(links.linked_web_source, actor) == email_session.user_id
             assert await call(links.linked_web_source, other_actor) is None

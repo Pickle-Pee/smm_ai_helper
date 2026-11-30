@@ -36,6 +36,7 @@ def upgrade():
             password_at TIMESTAMPTZ,
             created_at TIMESTAMPTZ NOT NULL,
             expires_at TIMESTAMPTZ NOT NULL,
+            previewed_at TIMESTAMPTZ,
             consumed_at TIMESTAMPTZ,
             CONSTRAINT ck_link_challenge_direction CHECK (direction IN ('email', 'telegram')),
             CONSTRAINT ck_link_challenge_ttl CHECK
