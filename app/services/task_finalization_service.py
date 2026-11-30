@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 
 from app.models import TaskSessionRecord
 from app.services.task_session_service import TaskSessionService
+from app.services.telegram_brand_selection import SelectionUnavailable, generation_context
 
 
 class TaskFinalizationUnavailable(RuntimeError):
@@ -68,6 +69,10 @@ class TaskFinalizationService:
         try:
             record = await cls.locked_record(session, state.session_id)
             await cls.require_owner(session, record, state)
+            if state.web_brand_reference is not None:
+                current = await generation_context(session, int(state.user_id))
+                if current is None or current.reference != state.web_brand_reference:
+                    raise SelectionUnavailable()
             await session.commit()
         except BaseException:
             await session.rollback()

@@ -23,9 +23,12 @@ class TaskSessionState:
     completed_response: Dict[str, Any] | None = None
     finalization_token: str | None = None  # Internal ownership, never a public DTO field.
     brand_context: Dict[str, Any] = field(default_factory=dict)  # Current request only.
+    web_brand_reference: Dict[str, Any] | None = None
 
     @property
     def generation_answers(self) -> Dict[str, Any]:
+        if self.web_brand_reference is not None:
+            return {**self.answers, **self.brand_context}
         return {**self.brand_context, **self.answers}
 
 
@@ -45,6 +48,7 @@ class TaskSessionService:
             user_id=record.user_id or "anonymous",
             completed_response=deepcopy(record.completed_response),
             finalization_token=record.finalization_token,
+            web_brand_reference=deepcopy(record.web_brand_reference),
         )
 
     @classmethod
@@ -73,6 +77,7 @@ class TaskSessionService:
         record.task_description = state.task_description
         record.mode = state.mode
         record.answers = state.answers or {}
+        record.web_brand_reference = state.web_brand_reference
         record.questions_asked = state.questions_asked
         record.request_id = state.request_id
         record.user_id = state.user_id

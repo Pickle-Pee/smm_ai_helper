@@ -14,9 +14,11 @@ from app.db import get_session
 from app.main import app
 from app.models import (
     AccountLink, ActiveAccountLink, BrandProfile, Conversation, EmailAuthProof, ExternalIdentity,
-    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, User,
+    FirstTelegramAttachment, LinkedTelegramBrandSelection, Message, Project, ProjectBrand, Task, TaskSessionRecord, User,
 )
 from app.services import email_delivery, project_onboarding, web_auth
+from app.services.task_finalization_service import TaskFinalizationService
+from app.services.task_pipeline import TaskPipelineService
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
 
@@ -222,8 +224,32 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             assert browser.put(selection, headers=bot_headers, json={**confirm, "confirm": False}).status_code == 422
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
             assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] == choice
+            monkeypatch.setattr(settings, "WEB_TELEGRAM_BRAND_GENERATION_ENABLED", True)
+            monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
+
+            async def fixture_generation(_, db, state):
+                await TaskFinalizationService.check_owned(db, state)
+                assert state.web_brand_reference["project_id"] == choice
+                assert state.generation_answers["audience"] == "Audience"
+                assert state.generation_answers["goals"] == ["Goal"]
+                await TaskFinalizationService.finish_clarification(db, state)
+                return {"status": "need_info", "session_id": state.session_id, "questions": [{"key": "period", "question": "Период?"}]}
+
+            monkeypatch.setattr(TaskPipelineService, "_continue_session", fixture_generation)
+            generation = browser.post("/tasks/start", headers=bot_headers, json={
+                "user": {"telegram_id": actor}, "agent_type": "strategy", "task_description": "Prepare a strategy",
+                "answers": {"audience": "Other audience", "goals": ["Other goal"]}, "mode": "text",
+            })
+            assert generation.status_code == 200
+            session_id = generation.json()["session_id"]
+            assert browser.post("/chat/message", headers=bot_headers, json={
+                "user_id": f"tg:{actor}", "text": "Unsupported route with a Web brand",
+            }).json()["detail"] == "web_brand_unsupported"
             assert browser.delete(selection, headers=bot_headers).status_code == 204
             assert browser.get(brands, headers=bot_headers).json()["selected_project_id"] is None
+            assert browser.post("/tasks/answer", headers=bot_headers, json={
+                "session_id": session_id, "key": "period", "value": "30 days",
+            }).json()["detail"] == "web_brand_changed"
             assert browser.put(selection, headers=bot_headers, json=confirm).status_code == 200
             listing = browser.get(archive)
             assert listing.status_code == 200
@@ -262,6 +288,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 await db.execute(delete(Message).where(Message.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Conversation).where(Conversation.user_id.in_((own_key, foreign_key))))
                 await db.execute(delete(Task).where(Task.id.in_((task_id, foreign_task_id))))
+                await db.execute(delete(TaskSessionRecord).where(TaskSessionRecord.user_id == str(actor)))
                 await db.execute(delete(BrandProfile).where(BrandProfile.user_id == owner_id))
                 await db.execute(delete(User).where(User.id == owner_id))
 

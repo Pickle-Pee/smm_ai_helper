@@ -74,7 +74,8 @@ async def web_brand(message: types.Message, command: CommandObject):
             result = await backend.request("PUT", path, actor, payload={
                 "project_id": str(UUID(args[1])), "brand_version": int(args[2]), "confirm": True,
             })
-            await message.answer(f"Выбор «{label(result)}» сохранён.", parse_mode=None, protect_content=True)
+            note = " Этот бренд будет использоваться в новых задачах агентов." if settings.WEB_TELEGRAM_BRAND_GENERATION_ENABLED else ""
+            await message.answer(f"Выбор «{label(result)}» сохранён.{note}", parse_mode=None, protect_content=True)
             return
     except (ValueError, backend.BackendError):
         await message.answer("Не удалось сохранить или открыть бренд. Проверьте список /webbrands.")

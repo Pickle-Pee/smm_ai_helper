@@ -18,6 +18,7 @@ from app.services.task_finalization_service import TaskFinalizationUnavailable
 from app.routers.workflows import router as workflow_router, delivery_router
 from app.routers.copilot import router as copilot_router, start_copilot_api, close_copilot_api
 from app.routers.projects import router as projects_router
+from app.services.telegram_brand_selection import SelectionUnavailable
 from app.routers import (
     agents_router,
     brand_profile_router,
@@ -36,6 +37,11 @@ app.add_middleware(ReleaseBarrier)
 @app.exception_handler(TaskFinalizationUnavailable)
 async def task_finalization_unavailable(_request, exc):
     return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "5"})
+
+
+@app.exception_handler(SelectionUnavailable)
+async def web_brand_selection_changed(_request, _exc):
+    return JSONResponse(status_code=409, content={"detail": "web_brand_changed"})
 
 
 @app.on_event("startup")

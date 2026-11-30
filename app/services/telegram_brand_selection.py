@@ -1,9 +1,14 @@
 """A persistent Telegram preference scoped to one live cross-account grant."""
+from dataclasses import dataclass
+from uuid import UUID
+
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.models import LinkedTelegramBrandSelection, Organization, Project, ProjectBrand
-from app.services import account_linking, organizations
+from app.config import settings
+from app.models import LinkedTelegramBrandSelection, Organization, PrincipalTelegramBrandSelection, Project, ProjectBrand
+from app.services import account_linking, email_attachment, organizations, telegram_attachment
+from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import missing_brand_steps
 from app.telegram_brand_dto import WebBrandChoice, WebBrandChoices
 
@@ -14,11 +19,52 @@ class SelectionUnavailable(ValueError):
     pass
 
 
-async def grant(db, actor):
+@dataclass(frozen=True)
+class BrandAccess:
+    owner_id: int
+    proof_key: str
+    link_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class SelectedBrandContext:
+    reference: dict
+    fields: dict
+
+
+def generation_enabled():
+    return (settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED
+            and settings.WEB_TELEGRAM_BRAND_SELECTION_ENABLED and settings.WEB_TELEGRAM_BRAND_GENERATION_ENABLED)
+
+
+async def access(db, actor):
     link = await account_linking.linked_web_grant(db, actor)
-    if link is None:
+    if link is not None:
+        return BrandAccess(link.email_user_id, f"link:{link.id}", link.id)
+    owner = await IdentityService.resolve_telegram_user_id(db, actor)
+    if owner is None:
+        return None
+    if telegram_attachment.enabled():
+        first = await telegram_attachment.record(db, owner, lock="share")
+        if first is not None and first.revoked_at is None and first.telegram_id == actor:
+            return BrandAccess(owner, f"actor:{first.activated_at.isoformat()}")
+    if settings.WEB_EMAIL_ATTACHMENT_ENABLED and (email := await email_attachment.attached_email(db, owner, lock=True)):
+        return BrandAccess(owner, f"email:{email.id}")
+    return None
+
+
+async def grant(db, actor):
+    scope = await access(db, actor)
+    if scope is None:
         raise SelectionUnavailable()
-    return link
+    return scope
+
+
+async def preference(db, scope):
+    if scope.link_id is not None:
+        return await db.get(LinkedTelegramBrandSelection, scope.link_id)
+    row = await db.get(PrincipalTelegramBrandSelection, scope.owner_id)
+    return row if row is not None and row.proof_key == scope.proof_key else None
 
 
 def allowed_projects(owner_id):
@@ -36,13 +82,13 @@ def describe(project, brand):
 
 
 async def list_choices(db, actor, offset):
-    link = await grant(db, actor)
-    rows = (await db.execute(allowed_projects(link.email_user_id)
+    scope = await grant(db, actor)
+    rows = (await db.execute(allowed_projects(scope.owner_id)
                             .order_by(Project.name, Project.id).offset(offset).limit(PAGE_SIZE + 1))).all()
-    selected = await db.get(LinkedTelegramBrandSelection, link.id)
+    selected = await preference(db, scope)
     selected_id = None
     if selected is not None:
-        row = (await db.execute(allowed_projects(link.email_user_id)
+        row = (await db.execute(allowed_projects(scope.owner_id)
                                 .where(Project.id == selected.project_id))).one_or_none()
         if row is not None and not missing_brand_steps(row.ProjectBrand):
             selected_id = selected.project_id
@@ -51,29 +97,65 @@ async def list_choices(db, actor, offset):
 
 
 async def preview(db, actor, project_id):
-    link = await grant(db, actor)
-    row = (await db.execute(allowed_projects(link.email_user_id).where(Project.id == project_id))).one_or_none()
+    scope = await grant(db, actor)
+    row = (await db.execute(allowed_projects(scope.owner_id).where(Project.id == project_id))).one_or_none()
     if row is None:
         raise SelectionUnavailable()
     return describe(*row)
 
 
 async def confirm(db, actor, project_id, brand_version):
-    link = await grant(db, actor)
-    query = allowed_projects(link.email_user_id).where(Project.id == project_id).with_for_update(
+    scope = await grant(db, actor)
+    query = allowed_projects(scope.owner_id).where(Project.id == project_id).with_for_update(
         read=True, of=(Project, ProjectBrand),
     )
     row = (await db.execute(query)).one_or_none()
     if row is None or row.ProjectBrand.version != brand_version or missing_brand_steps(row.ProjectBrand):
         raise SelectionUnavailable()
     # Use an atomic upsert so concurrent choices serialize on this grant.
-    insert_choice = insert(LinkedTelegramBrandSelection).values(link_id=link.id, project_id=project_id)
-    await db.execute(insert_choice.on_conflict_do_update(
-        index_elements=[LinkedTelegramBrandSelection.link_id], set_={"project_id": project_id},
-    ))
+    if scope.link_id is not None:
+        insert_choice = insert(LinkedTelegramBrandSelection).values(link_id=scope.link_id, project_id=project_id)
+        await db.execute(insert_choice.on_conflict_do_update(
+            index_elements=[LinkedTelegramBrandSelection.link_id], set_={"project_id": project_id},
+        ))
+    else:
+        insert_choice = insert(PrincipalTelegramBrandSelection).values(
+            owner_id=scope.owner_id, project_id=project_id, proof_key=scope.proof_key,
+        )
+        await db.execute(insert_choice.on_conflict_do_update(
+            index_elements=[PrincipalTelegramBrandSelection.owner_id],
+            set_={"project_id": project_id, "proof_key": scope.proof_key},
+        ))
     return describe(*row)
 
 
 async def clear(db, actor):
-    link = await grant(db, actor)
-    await db.execute(delete(LinkedTelegramBrandSelection).where(LinkedTelegramBrandSelection.link_id == link.id))
+    scope = await grant(db, actor)
+    if scope.link_id is not None:
+        await db.execute(delete(LinkedTelegramBrandSelection).where(LinkedTelegramBrandSelection.link_id == scope.link_id))
+    else:
+        await db.execute(delete(PrincipalTelegramBrandSelection).where(
+            PrincipalTelegramBrandSelection.owner_id == scope.owner_id,
+            PrincipalTelegramBrandSelection.proof_key == scope.proof_key,
+        ))
+
+
+async def generation_context(db, actor):
+    if not generation_enabled() or (scope := await access(db, actor)) is None:
+        return None
+    choice = await preference(db, scope)
+    if choice is None:
+        return None
+    row = (await db.execute(allowed_projects(scope.owner_id)
+                            .where(Project.id == choice.project_id))).one_or_none()
+    if row is None or missing_brand_steps(row.ProjectBrand):
+        raise SelectionUnavailable()
+    project, brand = row
+    return SelectedBrandContext(
+        reference={"project_id": str(project.id), "brand_version": brand.version, "proof_key": scope.proof_key},
+        fields={
+            "product_description": brand.product_description.strip(),
+            "audience": brand.audience.strip(),
+            "goals": [goal.strip() for goal in brand.goals if isinstance(goal, str) and goal.strip()],
+        },
+    )

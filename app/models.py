@@ -612,6 +612,7 @@ class TaskSessionRecord(Base):
     task_description: Mapped[str] = mapped_column(Text)
     mode: Mapped[str] = mapped_column(String(32), default="text")
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     questions_asked: Mapped[int] = mapped_column(Integer, default=0)
     request_id: Mapped[str] = mapped_column(String(64), default="-")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -888,6 +889,14 @@ class LinkedTelegramBrandSelection(Base):
 
     link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id", ondelete="CASCADE"), primary_key=True)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+
+
+class PrincipalTelegramBrandSelection(Base):
+    __tablename__ = "principal_telegram_brand_selections"
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    proof_key: Mapped[str] = mapped_column(String(96))
 
 
 class ProjectBrand(Base):

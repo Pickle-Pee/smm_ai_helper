@@ -6,4 +6,6 @@ In a private chat, `/webbrands` lists up to ten active projects from the linked 
 
 The internal API offers a paged GET at `/internal/identity/linked-web-brands`, a candidate GET at `/internal/identity/linked-web-brands/{project_id}`, and PUT/DELETE at `/internal/identity/linked-web-brand-selection`. The PUT accepts `project_id`, `brand_version` and `confirm: true`. Readiness uses the existing product, audience and goal predicate.
 
-Revision `20261130_0024` is additive. The current choice is a preference only. Generation admission and execution continue to use the original Telegram context until the relevant route contracts accept and revalidate an explicitly selected Web brand.
+Revision `20261130_0024` stores the two-owner preference. Revision `20261130_0027` adds a preference scoped to the active proof for either single-principal variant and persists a task's brand provenance.
+
+The separate `WEB_TELEGRAM_BRAND_GENERATION_ENABLED` gate defaults off. When enabled, new agent tasks and legacy direct agent requests use the selected Web project's current product, audience and goals. A multi-step task records the grant, project ID and brand version. Each provider stage rechecks them before work. Clearing the selection, unlinking, archiving the project or changing its brand rejects a stale continuation. Routes that cannot consume a selected Web context ask the user to clear the selection. With no Web selection, the native Telegram admission applies.

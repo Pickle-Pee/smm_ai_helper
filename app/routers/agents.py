@@ -11,6 +11,7 @@ from app.services.agent_registry import AgentRegistry
 from app.services.agent_runner import AgentRunner
 from app.services.task_result_service import TaskResultService
 from app.services.task_router import TaskRouter
+from app.services.telegram_brand_selection import SelectedBrandContext
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/agents", tags=["agents"], dependencies=[Depends(authorize_legacy_request)])
@@ -35,7 +36,7 @@ async def run_agent(
     agent_type: str,
     payload: AgentRunRequest,
     session: AsyncSession = Depends(get_session),
-    brand_context: dict = Depends(require_ready_profile),
+    brand_context: dict | SelectedBrandContext = Depends(require_ready_profile),
 ):
     """
     Legacy direct agent endpoint.
@@ -48,7 +49,10 @@ async def run_agent(
 
     user = await UserService.get_or_create(session, payload.user)
     user_id = user.id if user else None
-    run_answers = {**brand_context, **_normalize_legacy_answers(payload.answers)}
+    answers = _normalize_legacy_answers(payload.answers)
+    run_answers = {**answers, **brand_context.fields} if isinstance(brand_context, SelectedBrandContext) else {
+        **brand_context, **answers,
+    }
     decision = task_router.fallback_decision(agent_type)
 
     try:

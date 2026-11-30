@@ -17,6 +17,7 @@ from app.services.qc_service import QCService
 from app.services.task_image_service import TaskImageService
 from app.services.task_router import TaskRouter
 from app.services.task_session_service import TaskSessionService, TaskSessionState
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ class TaskPipelineService:
         request_id: str = "-",
         user_id: str = "anonymous",
         *,
-        brand_context: Dict[str, Any] | None = None,
+        brand_context: Dict[str, Any] | SelectedBrandContext | None = None,
     ) -> Dict[str, Any]:
         session_state = TaskSessionState(
             session_id=uuid.uuid4().hex,
@@ -51,6 +52,7 @@ class TaskPipelineService:
             answers=answers or {},
             request_id=request_id,
             user_id=user_id,
+            web_brand_reference=brand_context.reference if isinstance(brand_context, SelectedBrandContext) else None,
         )
         await TaskSessionService.save(db_session, session_state)
         await db_session.commit()
@@ -63,7 +65,7 @@ class TaskPipelineService:
         key: str,
         value: str,
         *,
-        brand_context: Dict[str, Any] | None = None,
+        brand_context: Dict[str, Any] | SelectedBrandContext | None = None,
     ) -> Dict[str, Any]:
         return await self._execute_session(db_session, session_id, answer=(key, value), brand_context=brand_context)
 
@@ -78,10 +80,15 @@ class TaskPipelineService:
             if monotonic() >= deadline:
                 raise TaskFinalizationUnavailable("Task is still executing; retry this session")
             await asyncio.sleep(0.1)  # acquire committed; no connection/lock is held while waiting.
+        reference = brand_context.reference if isinstance(brand_context, SelectedBrandContext) else None
         if state.completed_response is not None:
+            if state.web_brand_reference != reference:
+                raise SelectionUnavailable()
             return state.completed_response
-        state.brand_context = brand_context or {}
         try:
+            if state.web_brand_reference != reference:
+                raise SelectionUnavailable()
+            state.brand_context = brand_context.fields if isinstance(brand_context, SelectedBrandContext) else brand_context or {}
             # One execution attempt per request. A retry needs a new claim.
             async with asyncio.timeout(timeout):
                 return await self._continue_session(db_session, state)
