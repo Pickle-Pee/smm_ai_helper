@@ -425,7 +425,11 @@ async def edit_preferred_name(message: types.Message, state: FSMContext):
 @router.message(CommandStart())
 @router.message(Command("menu"))
 async def start(message: types.Message, state: FSMContext):
-    if await private(message) and not await resume_onboarding(
+    if not await private(message):
+        return
+    if await state.get_state() in {item.state for item in NavigationStates.__all_states__}:
+        await state.clear()
+    if not await resume_onboarding(
             message, message.from_user.id, state,
             welcome=message.text.split()[0].split("@")[0] == "/start", greet=True):
         await show_menu(message)

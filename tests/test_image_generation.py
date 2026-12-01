@@ -1,0 +1,120 @@
+import asyncio
+import io
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from PIL import Image
+
+from app.config import settings
+from app.llm.openai_images import ImageGenerationOutcomeUnknown, generate_image
+from app.services import image_orchestrator
+from app.worker import transient_provider_failure
+from tests.test_graph_model_adapter import install_transport
+
+
+def png(color):
+    buffer = io.BytesIO()
+    Image.new("RGB", (32, 32), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_variants_and_owners_receive_their_own_provider_outputs(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path))
+    orchestrator = image_orchestrator.ImageOrchestrator()
+    monkeypatch.setattr(orchestrator.brief_agent, "run", AsyncMock(return_value={
+        "mode": "simple", "background_prompt": "A shared synthetic prompt",
+    }))
+
+    provider = AsyncMock(side_effect=[png("red"), png("green"), png("blue")])
+    monkeypatch.setattr(image_orchestrator, "generate_image", provider)
+
+    async def run():
+        first = await orchestrator.generate("telegram", "post", "Same brief", {}, None, variants=2, user_id="101")
+        second = await orchestrator.generate("telegram", "post", "Same brief", {}, None, user_id="102")
+        reader = image_orchestrator.ImageOrchestrator()
+        first_paths = [reader.resolve_image_path(image_id, user_id="101") for image_id in first["image_ids"]]
+        second_path = reader.resolve_image_path(second["image_ids"][0], user_id="102")
+        assert len({path.read_bytes() for path in (*first_paths, second_path)}) == 3
+        assert reader.resolve_image_path(first["image_ids"][0], user_id="102") is None
+        assert [call.kwargs["user"] for call in provider.await_args_list] == ["101", "101", "102"]
+
+    asyncio.run(run())
+
+
+def test_low_confidence_hybrid_generates_only_the_displayed_background(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path))
+    orchestrator = image_orchestrator.ImageOrchestrator()
+    monkeypatch.setattr(orchestrator.brief_agent, "run", AsyncMock(return_value={
+        "mode": "hybrid", "confidence": "low", "background_prompt": "A studio backdrop",
+    }))
+    provider = AsyncMock(return_value=png("green"))
+    monkeypatch.setattr(image_orchestrator, "generate_image", provider)
+
+    result = asyncio.run(orchestrator.generate(
+        "telegram", "post", "Same brief", {}, {"headline": "Example"}, user_id="101",
+    ))
+
+    assert len(result["image_ids"]) == 1
+    provider.assert_awaited_once()
+    assert provider.await_args.kwargs["prompt"] == "A studio backdrop"
+
+
+@pytest.mark.parametrize("failure", [
+    "read_timeout", "write_error", "server_error", "missing_image", "invalid_encoding", "download_timeout",
+])
+def test_ambiguous_generation_never_sends_another_post(monkeypatch, failure):
+    requests = []
+
+    def respond(request):
+        requests.append(request.method)
+        if request.method == "GET" or failure == "read_timeout":
+            raise httpx.ReadTimeout("synthetic timeout", request=request)
+        if failure == "write_error":
+            raise httpx.WriteError("synthetic interruption", request=request)
+        if failure == "server_error":
+            return httpx.Response(502)
+        images = {
+            "missing_image": [],
+            "invalid_encoding": [{"b64_json": "*"}],
+            "download_timeout": [{"url": "https://image.test/artifact"}],
+        }
+        return httpx.Response(200, json={"data": images[failure]})
+
+    install_transport(monkeypatch, respond)
+    with pytest.raises(ImageGenerationOutcomeUnknown) as caught:
+        asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1"))
+    assert requests == (["POST", "GET"] if failure == "download_timeout" else ["POST"])
+    assert not transient_provider_failure(caught.value)
+
+
+def test_connect_timeout_before_send_can_retry(monkeypatch):
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.method)
+        if len(attempts) == 1:
+            raise httpx.ConnectTimeout("synthetic connect timeout", request=request)
+        return httpx.Response(200, json={"data": [{"b64_json": "eA=="}]})
+
+    install_transport(monkeypatch, respond)
+    monkeypatch.setattr(settings, "HTTP_RETRIES", 1)
+    monkeypatch.setattr(settings, "HTTP_BACKOFF", 0)
+    assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1")) == b"x"
+    assert attempts == ["POST", "POST"]
+
+
+def test_explicit_verification_rejection_allows_existing_fallback(monkeypatch):
+    monkeypatch.setattr(settings, "FALLBACK_IMAGE_MODEL", "dall-e-3")
+    models = []
+
+    def respond(request):
+        models.append(json.loads(request.content)["model"])
+        if len(models) == 1:
+            return httpx.Response(403, text="Organization must be verified. Verify organization.")
+        return httpx.Response(200, json={"data": [{"b64_json": "eA=="}]})
+
+    install_transport(monkeypatch, respond)
+    assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1")) == b"x"
+    assert models == ["gpt-image-1", "dall-e-3"]

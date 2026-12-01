@@ -12,7 +12,9 @@ from app.config import settings
 
 log = logging.getLogger(__name__)
 
-RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+class ImageGenerationOutcomeUnknown(httpx.HTTPError):
+    """The provider may have accepted the image POST and charged for it."""
 
 
 def _is_gpt_image_model(model: str) -> bool:
@@ -76,48 +78,39 @@ async def generate_image(
             else:
                 payload["quality"] = "standard"
 
-        last_error: Exception | None = None
-
+        retries = max(0, settings.HTTP_RETRIES)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for attempt in range(settings.HTTP_RETRIES + 1):
+            for attempt in range(retries + 1):
                 try:
                     resp = await client.post(url, headers=headers, json=payload)
-
-                    if resp.status_code >= 400:
-                        log.error("OpenAI images error status=%s", resp.status_code)
-
-                        # Не ретраим большинство 4xx
-                        if resp.status_code not in RETRYABLE_STATUS_CODES:
-                            resp.raise_for_status()
-
-                    resp.raise_for_status()
-                    data = resp.json()
-
-                    # GPT image models всегда возвращают b64_json
-                    item = (data.get("data") or [None])[0] or {}
-                    if "b64_json" in item:
-                        return base64.b64decode(item["b64_json"])
-                    if "url" in item:
-                        return await _download_image(item["url"], timeout=timeout)
-
-                    raise ValueError("Unexpected images response")
-
-                except httpx.HTTPStatusError as exc:
-                    last_error = exc
-                    status = exc.response.status_code if exc.response else None
-                    if status not in RETRYABLE_STATUS_CODES:
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                    # These failures occur before the request can be sent.
+                    if attempt == retries:
                         raise
-                    if attempt >= settings.HTTP_RETRIES:
-                        break
                     await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
+                except httpx.TransportError:
+                    # Keep retryable transport errors out of the exception cause chain.
+                    raise ImageGenerationOutcomeUnknown("Image generation response was not received") from None
+                else:
+                    break
 
-                except (httpx.TimeoutException, httpx.TransportError, ValueError, KeyError) as exc:
-                    last_error = exc
-                    if attempt >= settings.HTTP_RETRIES:
-                        break
-                    await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
+        if resp.status_code >= 400:
+            log.error("OpenAI images error status=%s", resp.status_code)
+        if resp.status_code == 408 or resp.status_code >= 500:
+            raise ImageGenerationOutcomeUnknown("Provider did not confirm image generation")
+        resp.raise_for_status()
 
-        raise RuntimeError("OpenAI image generation failed") from last_error
+        try:
+            item = resp.json()["data"][0]
+            if "b64_json" in item:
+                image = base64.b64decode(item["b64_json"], validate=True)
+            else:
+                image = await _download_image(item["url"], timeout=timeout)
+            if image:
+                return image
+        except (ValueError, TypeError, LookupError, httpx.HTTPError):
+            pass
+        raise ImageGenerationOutcomeUnknown("Provider did not return a usable image")
 
     # 1) Пытаемся основной моделью
     try:
