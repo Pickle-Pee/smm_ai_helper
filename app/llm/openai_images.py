@@ -112,15 +112,13 @@ async def generate_image(
             pass
         raise ImageGenerationOutcomeUnknown("Provider did not return a usable image")
 
-    # 1) Пытаемся основной моделью
     try:
         return await _call(model)
-    except httpx.HTTPStatusError as e:
-        resp = e.response
-        body = resp.text if resp is not None else ""
-        # 2) Fallback: если gpt-image-* требует verification — пробуем dall-e-3
-        if resp is not None and resp.status_code == 403 and _is_verification_error(body):
-            fallback_model = getattr(settings, "FALLBACK_IMAGE_MODEL", "dall-e-3")
+    except httpx.HTTPStatusError as exc:
+        response = exc.response
+        fallback_model = settings.FALLBACK_IMAGE_MODEL.strip()
+        if (fallback_model and fallback_model != model and response.status_code == 403
+                and _is_verification_error(response.text)):
             log.warning("Falling back to %s because org is not verified for %s", fallback_model, model)
             return await _call(fallback_model)
         raise

@@ -116,5 +116,41 @@ def test_explicit_verification_rejection_allows_existing_fallback(monkeypatch):
         return httpx.Response(200, json={"data": [{"b64_json": "eA=="}]})
 
     install_transport(monkeypatch, respond)
-    assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1")) == b"x"
-    assert models == ["gpt-image-1", "dall-e-3"]
+    assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-2.5-flare")) == b"x"
+    assert models == ["gpt-image-2.5-flare", "dall-e-3"]
+
+
+def test_default_image_model_uses_the_current_openai_request_contract(monkeypatch):
+    monkeypatch.delenv("DEFAULT_IMAGE_MODEL", raising=False)
+    monkeypatch.delenv("FALLBACK_IMAGE_MODEL", raising=False)
+    defaults = type(settings)(_env_file=None)
+    payloads = []
+
+    def respond(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": [{"b64_json": "eA=="}]})
+
+    install_transport(monkeypatch, respond)
+    image = asyncio.run(generate_image("prompt", "1536x1024", defaults.DEFAULT_IMAGE_MODEL, user="fixture"))
+
+    assert image == b"x"
+    assert defaults.FALLBACK_IMAGE_MODEL == ""
+    assert payloads == [{
+        "model": "gpt-image-2.5-flare", "prompt": "prompt", "size": "1536x1024",
+        "quality": "auto", "user": "fixture",
+    }]
+
+
+@pytest.mark.parametrize("fallback", ["", "gpt-image-2.5-flare"])
+def test_verification_rejection_does_not_repeat_without_a_distinct_opt_in(monkeypatch, fallback):
+    monkeypatch.setattr(settings, "FALLBACK_IMAGE_MODEL", fallback)
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.method)
+        return httpx.Response(403, text="Organization must be verified. Verify organization.")
+
+    install_transport(monkeypatch, respond)
+    with pytest.raises(httpx.HTTPStatusError, match="403"):
+        asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-2.5-flare"))
+    assert attempts == ["POST"]
