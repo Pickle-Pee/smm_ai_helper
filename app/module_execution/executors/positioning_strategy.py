@@ -294,20 +294,23 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
                      "проверить формулировку по реальным рассказам о выборе.", audience, need)
             specific("value_proposition", f"Для {audience_label} проверить ценность {product_label} в задаче {job}; "
                      "в предложении указать полные условия, а результат проверить по реакции аудитории.", audience, need)
-            specific("positioning_statement", f"Для {audience_label}: {product_label} как рабочий вариант для задачи "
-                     f"{job}. Проверить связь этой задачи с выбором предложения, сохраняя полные условия владельца.",
+            specific("positioning_statement", f"Рабочая категория — {product_label}. Позиционирование для аудитории "
+                     f"{audience_label}: ценность для проверки — насколько предложение "
+                     f"помогает с задачей {job} на полных условиях владельца; результат пока не подтверждён.",
                      audience, need)
             if alternative:
                 current = _quoted(alternative[1])
-                specific("differentiation", f"Сравнить для {audience_label} интерес к {product_label} и к текущему "
-                         f"варианту {current} при задаче {job}; различимость предложения пока гипотеза.",
+                specific("differentiation", f"Гипотеза отличия {product_label} от текущего варианта {current}: "
+                         f"сделать главным акцентом задачу {job} для {audience_label}. Проверить, замечает ли аудитория "
+                         "это различие и влияет ли оно на выбор.",
                          audience, need, alternative)
                 specific("points_of_difference", f"Проверить, помогает ли описание {product_label} через задачу {job} "
                          f"отличить предложение от варианта {current}, не утверждая превосходства.", need, alternative)
             if message:
                 call_to_action = _quoted(message[1])
-                specific("message_hierarchy", f"Для {audience_label} начать с задачи {job}, затем представить "
-                         f"{product_label} с полными условиями владельца и завершить действием {call_to_action}.",
+                specific("message_hierarchy", f"Первое сообщение для {audience_label} — {job}. Затем показать "
+                         f"предложение {product_label} и разместить непосредственно под ним полные условия "
+                         f"из блока предложения, сохраняя ограничения. Завершить призывом {call_to_action}.",
                          audience, need, message)
                 specific("USP_directions", f"Проверить разные сообщения о {product_label}: начать с задачи {job}; "
                          f"представить предложение для {audience_label}; начать с действия {call_to_action}.",

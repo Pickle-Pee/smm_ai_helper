@@ -268,6 +268,10 @@ closed verdicts CLEAR, UNSUPPORTED and CONTRADICTED. Uncertainty about an actual
 premise, atomic completeness or usefulness can still veto via UNCERTAIN,
 atoms_complete false or output_fulfilled false. Never turn an unproven factual
 premise into a hypothesis. Source_fact and free_prose keep UNVERIFIABLE.
+Inspect the entire output. For an exact authorized prospective proposal with
+no separate factual premises or contradictions, use one whole span with CLEAR.
+Keep distinct material factual premises separate, including in an otherwise
+prospective output. Do not duplicate the whole-span verdict on its subspans.
 
 APPROVE requires complete meaningful outputs, all factual premises accounted for,
 no unsupported assertions and preserved conditions. REJECT for a violation;
@@ -353,7 +357,8 @@ def review_contract(rows, evidence):
             eligible_source(name, category, ReviewEvidence(**evidence[identity])) for category in categories
         ) or identity in strategy_ids]
         spans = draft_spans(row["text"])
-        prospective = any(row["text"].strip() == choice["text"] for choice in authorized_choices)
+        exact_choices = [choice for choice in authorized_choices if row["text"].strip() == choice["text"]]
+        prospective = bool(exact_choices)
         source_fact = any(row["text"] == evidence[identity]["text"] and any(
             eligible_source(name, category, ReviewEvidence(**evidence[identity])) for category in categories
         ) for identity in ids)
@@ -367,7 +372,7 @@ def review_contract(rows, evidence):
         outputs[name] = {"spans": {identity: "".join(tokens[start:end])
                                    for identity, (start, end) in spans.items()},
                          "units": {}, "evidence": source_view,
-                         "strategy_choices": authorized_choices,
+                         "strategy_choices": exact_choices if prospective else authorized_choices,
                          "audit_scope": scope,
                          "empirical_validation": "REQUIRED" if prospective else "NOT_ASSESSED",
                          "declared_kind": row.get("kind", "HYPOTHESIS"),
