@@ -17,6 +17,11 @@ _ACTION = re.compile(r"\b(?:one|single|один|одно)\s+(?:(?:specific|concr
 _ONLY_TABLE = re.compile(r"\b(?:только\s+таблиц\w*|(?:a\s+)?table\s+only|only\s+(?:a\s+)?table)\b")
 _ONLY_LIST = re.compile(r"\b(?:только\s+спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
 _DIRECT = re.compile(r"\b(?:кратко|коротко|краткое\s+резюме|короткое\s+резюме|без\s+(?:пояснений|уточнений)|briefly|brief\s+summary|short\s+summary|no\s+(?:explanations|follow-ups))\b")
+_CONCEPT_QUESTION = re.compile(
+    r"^(?:что\s+такое\b|what\s+(?:is|are)\b|"
+    r"объясни(?:те)?,?\s+(?:что\s+такое|зачем|как\s+работа\w*)\b|"
+    r"explain\s+(?:what|why|how)\b|(?:сравни(?:те)?|compare)\s+(?:\w+\s+){0,3}(?:метрик\w*|metrics?)\b)"
+)
 _FULL_STRATEGY = re.compile(
     r"\b(?:(?:full|detailed|comprehensive)\s+(?:marketing\s+)?strategy|"
     r"(?:подробн\w*|полноценн\w*|разв[её]рнут\w*)\s+(?:маркетингов\w*\s+)?стратеги\w*|"
@@ -58,6 +63,10 @@ class RequestedReplyFormat:
     @staticmethod
     def asks_for_full_strategy(text: str) -> bool:
         return bool(_FULL_STRATEGY.search(text.casefold()))
+
+    @staticmethod
+    def asks_about_a_concept(text: str) -> bool:
+        return bool(_CONCEPT_QUESTION.match(text.strip().casefold()))
 
     def instructions(self) -> str:
         parts = []

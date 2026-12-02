@@ -50,10 +50,14 @@ class ExecutionPolicy:
         def conversation(reason):
             return decision(ExecutionMode.CONVERSATION, reason)
 
-        if (intent.kind is IntentKind.MARKETING_STRATEGY and not intent.external_evidence_required
-                and not intent.provided_urls and RequestedReplyFormat.from_text(message) is not None
+        if (not intent.external_evidence_required and not intent.provided_urls
+                and RequestedReplyFormat.from_text(message) is not None
                 and not RequestedReplyFormat.asks_for_full_strategy(message)):
-            return conversation(ReasonCode.CONVERSATION_REQUEST)
+            if intent.kind is IntentKind.MARKETING_STRATEGY or (
+                intent.kind in {IntentKind.TEXT_EDITING, IntentKind.COMPETITOR_ANALYSIS, IntentKind.UNSUPPORTED}
+                and RequestedReplyFormat.asks_about_a_concept(message)
+            ):
+                return conversation(ReasonCode.CONVERSATION_REQUEST)
         if intent.ambiguous:
             return conversation(ReasonCode.AMBIGUOUS_INTENT)
         if intent.kind is IntentKind.UNSUPPORTED:

@@ -90,6 +90,17 @@ def test_requested_format_does_not_replace_a_named_single_marketing_task():
     assert decision.module_id is ModuleId.CREATOR
 
 
+@pytest.mark.parametrize("kind,message", [
+    (IntentKind.TEXT_EDITING, "Что такое UTM-метки в маркетинге? Ответь одним предложением."),
+    (IntentKind.COMPETITOR_ANALYSIS, "Сравни две метрики маркетинга: CTR и CPC. Ответь только таблицей."),
+])
+def test_concept_questions_with_a_format_do_not_launch_a_misclassified_module(kind, message):
+    proposal = intent(kind)
+    decision = ExecutionPolicy().decide(proposal, PlanningContext(), message=message)
+    assert decision.mode is ExecutionMode.CONVERSATION
+    assert decision.module_id is None
+
+
 def projected(**values):
     return NaturalLanguageContextProjection(facts=tuple(
         BusinessFactCandidate(key=k, value=v) for k, v in values.items()))

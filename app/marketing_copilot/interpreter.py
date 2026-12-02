@@ -36,6 +36,10 @@ For example, a café's goal of more orders plus a request for one action and thr
 is CONVERSATION. A detailed strategy with channels, experiments and measures is MARKETING_STRATEGY.
 Copy explicit response requirements (length, number of items, requested layout, no extras)
 into constraints. The format does not change the intent of a named single task, like a post.
+Explaining an existing marketing concept or comparing named metrics is CONVERSATION without
+external evidence. "Что такое UTM-метки? Ответь одним предложением" is not TEXT_EDITING.
+"Сравни CTR и CPC, только таблица" is not COMPETITOR_ANALYSIS. Only use TEXT_EDITING when the
+user asks to revise an existing text, and COMPETITOR_ANALYSIS for an external market subject.
 Set ambiguous=true when the requested work is unclear; use UNSUPPORTED for unlisted meanings.
 confidence measures confidence in the semantic intent classification itself only.
 It does not measure business-context sufficiency, business facts, external evidence,
