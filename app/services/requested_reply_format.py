@@ -68,7 +68,32 @@ class RequestedReplyFormat:
     def asks_about_a_concept(text: str) -> bool:
         return bool(_CONCEPT_QUESTION.match(text.strip().casefold()))
 
-    def instructions(self) -> str:
+    @property
+    def separates_action_and_points(self) -> bool:
+        return self.one_action and self.items is not None and not (self.table_only or self.list_only)
+
+    def response_properties(self) -> dict:
+        if not self.separates_action_and_points:
+            return {"reply": {"type": "string"}}
+        return {
+            "action": {"type": "string"},
+            "points": {"type": "array", "items": {"type": "string"},
+                       "minItems": self.items, "maxItems": self.items},
+        }
+
+    def render(self, response: dict) -> str:
+        if not self.separates_action_and_points:
+            reply = response.get("reply")
+            return reply if isinstance(reply, str) else ""
+        action, points = response.get("action"), response.get("points")
+        if not isinstance(points, list) or len(points) != self.items:
+            return ""
+        lines = [action, *points]
+        if any(not isinstance(line, str) or not line.strip() or len(line.splitlines()) != 1 for line in lines):
+            return ""
+        return "\n".join([action.strip(), *("- " + point.strip() for point in points)])
+
+    def instructions(self, *, structured_action: bool = False) -> str:
         parts = []
         if self.one_action:
             parts.append("Give exactly one concrete action or priority. Any requested bullets must explain or implement that same action.")
@@ -76,9 +101,14 @@ class RequestedReplyFormat:
             parts.append("Use exactly one sentence." if self.sentences == 1
                          else f"Use exactly {self.sentences} sentences.")
         if self.items is not None:
-            parts.append(f"Use exactly {self.items} list points with a dash at the beginning of each line.")
-            if self.one_action and not self.list_only:
-                parts.append("Write the action in one line before the list, with no other prose.")
+            if self.separates_action_and_points and structured_action:
+                parts.append(f"Use the action field for the single action and the points array for exactly {self.items} "
+                             "supporting points. Put each field on one line with no numbering, list marks, or preface; "
+                             "the server adds list marks.")
+            else:
+                parts.append(f"Use exactly {self.items} list points with a dash at the beginning of each line.")
+                if self.separates_action_and_points:
+                    parts.append("Write the action in one line before the list, with no other prose.")
         if self.max_words is not None:
             parts.append(f"Use at most {self.max_words} words in total.")
         if self.table_only:

@@ -108,9 +108,11 @@ execution receipt. Receipts expire opportunistically after 30 days. Never reuse 
 expired key. Unknown running/ambiguous outcomes fail closed; do not reset claims
 or tell users that an external call definitely failed. A new key is new work.
 
-This guarantee does not cache the reply generated after a CONVERSATION delegation
-or the initial `/tasks/start`. For legacy chat/task starts check their own saved
-history where available; an intentional resend can generate and charge again.
+The Copilot receipt records the CONVERSATION delegation. Telegram `/chat/message`
+stores the completed reply under the same keyed update in a separate chat receipt.
+Replaying that exact chat request returns the committed reply. Legacy unkeyed
+chat and the initial `/tasks/start` rely on their own history. A new request key
+can generate and charge again.
 
 ## Explicit reply format
 

@@ -32,7 +32,12 @@ class FakeLogger:
     ("Now answer in one short sentence.", "Start with the existing Telegram audience."),
 ])
 def test_explicit_format_uses_current_request_and_one_generation_without_extras(monkeypatch, message, reply):
-    model = AsyncMock(return_value=(json.dumps({"reply": reply}), {}))
+    if "одно действие" in message:
+        action, *points = reply.splitlines()
+        model_reply = {"action": action, "points": [point.removeprefix("- ") for point in points]}
+    else:
+        model_reply = {"reply": reply}
+    model = AsyncMock(return_value=(json.dumps(model_reply), {}))
     qc = AsyncMock()
     monkeypatch.setattr(assistant_core, "openai_chat", model)
     monkeypatch.setattr(chat_response_module, "qc_shorten", qc)
@@ -42,7 +47,10 @@ def test_explicit_format_uses_current_request_and_one_generation_without_extras(
     model.assert_awaited_once()
     qc.assert_not_called()
     call = model.call_args.kwargs
-    assert call["response_format"]["schema"]["required"] == ["reply"]
+    assert call["response_format"]["schema"]["required"] == list(model_reply)
+    if "points" in model_reply:
+        points_schema = call["response_format"]["schema"]["properties"]["points"]
+        assert points_schema["minItems"] == points_schema["maxItems"] == 3
     packet = json.loads(call["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
     assert packet["last_user_message"] == message and packet["last_messages"] == history
     assert packet["strategy_scaffold"] is None
@@ -61,6 +69,14 @@ def test_mismatched_response_is_neither_truncated_nor_regenerated(monkeypatch, m
     response = asyncio.run(ChatResponseService().generate(message, "", {}, []))
     assert response["reply"].startswith("Не удалось подготовить ответ в заданном формате.")
     assert response["actions"] == [] and response["follow_up_question"] is None
+    model.assert_awaited_once()
+
+
+def test_invalid_action_and_points_are_not_presented_as_a_valid_list(monkeypatch):
+    model = AsyncMock(return_value=(json.dumps({"action": "Test the title", "points": ["Use UTM", "Count orders"]}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", model)
+    response = asyncio.run(ChatResponseService().generate("Give one action and three short points", "", {}, []))
+    assert response["reply"].startswith("Не удалось подготовить ответ в заданном формате.")
     model.assert_awaited_once()
 
 
