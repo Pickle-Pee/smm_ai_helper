@@ -204,6 +204,44 @@ def test_no_raw_source_prose_or_numeric_identity_is_inserted_in_mixed_strategic_
     assert choices["value_proposition"]
 
 
+def test_specific_proposals_bind_the_real_task_alternative_and_action_without_authorizing_facts():
+    from app.orchestration_runtime.claim_verification import ReviewEvidence, eligible_source
+
+    evidence = choice_evidence(product="Сервис SMS-напоминаний", audience="Администраторы клиник")
+    evidence.update({
+        "evd_need": {"role": "customer_need", "text": "Сократить ручные звонки"},
+        "evd_alternative": {"role": "current_alternative", "text": "Звонить вручную"},
+        "evd_message": {"role": "business_message", "text": "Записаться на демонстрацию"},
+    })
+    old = build_strategy_choices(choice_evidence(product="Сервис SMS-напоминаний", audience="Администраторы клиник"))
+    proposed = build_strategy_choices(evidence, prefer_specific=True)
+    exact_hierarchy, = proposed["message_hierarchy"]
+    assert all(value in exact_hierarchy["text"] for value in (
+        "Сервис SMS-напоминаний", "Администраторы клиник", "Сократить ручные звонки", "Записаться на демонстрацию",
+    ))
+    assert set(exact_hierarchy["required_source_ids"]) == {
+        "evd_identity", "evd_audience", "evd_truth", "evd_need", "evd_message",
+    }
+    assert "Звонить вручную" in proposed["differentiation"][0]["text"]
+    assert "evd_alternative" in proposed["differentiation"][0]["required_source_ids"]
+    assert proposed["offer"] == proposed["RTB"] == ()
+    all_valid = build_strategy_choices(evidence)
+    assert all(row in all_valid["message_hierarchy"] for row in old["message_hierarchy"])
+    for role in ("customer_need", "current_alternative", "business_message"):
+        assert not eligible_source("value_proposition", "product", ReviewEvidence("Exact user text", role))
+
+
+def test_numbered_or_promotional_mixed_context_keeps_safe_legacy_choices():
+    evidence = choice_evidence()
+    old = build_strategy_choices(evidence)
+    evidence.update({
+        "evd_need": {"role": "customer_need", "text": "Уложиться в 6 недель"},
+        "evd_message": {"role": "business_message", "text": "Гарантируем успех"},
+    })
+    fresh = build_strategy_choices(evidence, prefer_specific=True)
+    assert fresh["message_hierarchy"] == old["message_hierarchy"]
+
+
 def test_ambiguous_identity_slots_do_not_select_an_arbitrary_product():
     evidence = choice_evidence()
     evidence["evd_another_product"] = {"role": "product_identity", "text": "Другой продукт"}
