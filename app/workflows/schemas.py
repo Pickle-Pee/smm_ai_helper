@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -132,3 +132,23 @@ class MentorInput(StrictModel):
 
 
 RESULT_TYPES = {"analysis": AnalysisResult, "creative": CreativeResult, "mentor": MentorResult}
+
+
+def provider_result_schema(
+    step: Step, *, outputs: tuple[str, ...], evidence_ids: list[str], parent_claim_ids: list[str],
+) -> dict[str, Any]:
+    """Restrict the provider grammar to references available for this step."""
+    schema = RESULT_TYPES[step].model_json_schema()
+    claim_fields = schema["$defs"]["Claim"]["properties"]
+    claim_fields["output_name"]["enum"] = list(outputs)
+    evidence = claim_fields["evidence_ids"]
+    parents = claim_fields["parent_claim_ids"]
+    if step == "analysis":
+        evidence["items"]["enum"] = evidence_ids
+        evidence["minItems"] = 1
+        parents["maxItems"] = 0
+    else:
+        evidence["maxItems"] = 0
+        parents["items"]["enum"] = parent_claim_ids
+        parents["minItems"] = 1
+    return schema

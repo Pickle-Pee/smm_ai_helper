@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from jsonschema import Draft202012Validator
 from PIL import Image, ImageDraw
 
 from app.config import settings
@@ -25,21 +26,33 @@ def item(step="analysis", artifacts=None):
         artifacts=artifacts or {})
 
 
-@pytest.mark.parametrize("defect", ["unknown_evidence", "unknown_output", "business_observation", "nul", "bad_lineage"])
-def test_untrusted_model_references_never_become_saved_evidence(defect):
+@pytest.mark.parametrize("defect, wire_valid", [
+    ("unknown_evidence", False), ("unknown_output", False), ("missing_evidence", False),
+    ("bad_lineage", False), ("business_observation", True), ("nul", True),
+])
+def test_untrusted_model_references_never_become_saved_evidence(defect, wire_valid):
     async def run():
         model = FakeModel()
         async def malformed(**kwargs):
             text, usage = await model(**kwargs)
             result = json.loads(text)
+            validator = Draft202012Validator(kwargs["response_format"]["schema"])
+            assert validator.is_valid(result)
             claim = result["claims"][0]
-            if defect == "unknown_evidence": claim["evidence_ids"] = ["invented"]
-            elif defect == "unknown_output": claim["output_name"] = "invented"
+            if defect == "unknown_evidence":
+                claim["evidence_ids"] = ["invented"]
+            elif defect == "unknown_output":
+                claim["output_name"] = "observed_positioning"
+            elif defect == "missing_evidence":
+                claim["evidence_ids"] = []
             elif defect == "business_observation":
                 claim["kind"] = "OBSERVATION"
                 claim["evidence_ids"] = [f"evd_{item().run_id}_business"]
-            elif defect == "nul": result["assumptions"] = ["bad\x00text"]
-            else: claim["parent_claim_ids"] = ["invented"]
+            elif defect == "nul":
+                result["assumptions"] = ["bad\x00text"]
+            else:
+                claim["parent_claim_ids"] = ["invented"]
+            assert validator.is_valid(result) == wire_valid
             return json.dumps(result), usage
         executors = MarketingExecutors(model_call=malformed, analyzer=FakeAnalyzer(), images=FakeImages())
         with pytest.raises(InvalidModelOutput): await executors.execute(item())

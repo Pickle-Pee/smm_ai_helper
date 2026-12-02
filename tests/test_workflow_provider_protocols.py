@@ -5,6 +5,7 @@ import io
 import json
 
 import httpx
+from jsonschema import Draft202012Validator
 from PIL import Image
 
 from app.config import settings
@@ -54,6 +55,18 @@ def test_real_provider_adapters_generate_three_artifacts_and_a_banner(monkeypatc
                             if isinstance(child, dict): check_schema(child)
             check_schema(fmt["schema"])
             result, _ = await model(messages=payload["input"], response_format=fmt)
+            validator = Draft202012Validator(fmt["schema"])
+            body = json.loads(result)
+            assert validator.is_valid(body)
+            if fmt["name"] in {"marketing_creative", "marketing_mentor"}:
+                claim = body["claims"][0]
+                parents = claim["parent_claim_ids"]
+                for invalid in ([], ["Foreign parent"]):
+                    claim["parent_claim_ids"] = invalid
+                    assert not validator.is_valid(body)
+                claim["parent_claim_ids"] = parents
+                claim["evidence_ids"] = ["Foreign evidence"]
+                assert not validator.is_valid(body)
         else:
             result = json.dumps({"mode": "template", "layout": "bottom", "background_prompt": "NO TEXT, dark studio with camera",
                                  "overlay": {}, "palette": ["#FFFFFF"], "confidence": "medium"})
