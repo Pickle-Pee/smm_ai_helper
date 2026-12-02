@@ -28,6 +28,7 @@ from .mentor_metrics import analyze_metrics
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
+from app.services.requested_reply_format import RequestedReplyFormat
 from .presentation import sources
 
 COMPANION_TYPE = "case_mentor.v1"
@@ -339,14 +340,25 @@ class CaseMentorService:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
         try:
-            instruction = ExpertInstructionComposer().compose(MENTOR_INSTRUCTIONS).rendered_text
+            reply_format = RequestedReplyFormat.from_text(request.question)
+            instruction = MENTOR_INSTRUCTIONS
+            if reply_format is not None:
+                instruction += (
+                    "\nHonor the format of the current question. Answer only what was asked. "
+                    "Put any essential uncertainty inside the requested format in paragraphs. "
+                    "Keep unknowns empty so they do not add a separate section. " + reply_format.instructions()
+                )
+            instruction = ExpertInstructionComposer().compose(instruction).rendered_text
             async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
                 raw = await self.model_call(instruction=instruction,
                     text=json.dumps(claimed, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
             generated = MentorGeneration.model_validate_json(raw)
             validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+            paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
+            if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
+                raise ProviderUnavailable()
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
-                paragraphs=[*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]])
+                paragraphs=paragraphs)
         except BaseException as exc:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
