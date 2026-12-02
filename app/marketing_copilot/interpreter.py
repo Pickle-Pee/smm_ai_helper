@@ -29,6 +29,13 @@ MARKETING_STRATEGY with deterministic_calculation_required=false.
 This boolean is advisory semantic metadata, never execution authority.
 POSITIONING means positioning/USP from existing context; COMPARATIVE_POSITIONING requires
 several market/competitor analyses. MARKETING_STRATEGY is a broader strategy request.
+Choose the intent by the primary deliverable, not the breadth of the background or goal.
+For a direct recommendation, one prioritized action, a short answer, or a short recap of a
+previous strategy, use CONVERSATION when the user is not requesting new research or a full plan.
+For example, a café's goal of more orders plus a request for one action and three short points
+is CONVERSATION. A detailed strategy with channels, experiments and measures is MARKETING_STRATEGY.
+Copy explicit response requirements (length, number of items, requested layout, no extras)
+into constraints. The format does not change the intent of a named single task, like a post.
 Set ambiguous=true when the requested work is unclear; use UNSUPPORTED for unlisted meanings.
 confidence measures confidence in the semantic intent classification itself only.
 It does not measure business-context sufficiency, business facts, external evidence,

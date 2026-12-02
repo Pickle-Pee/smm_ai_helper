@@ -3,6 +3,7 @@ from types import MappingProxyType
 
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey
 from app.module_registry import ModuleId, ModuleRegistry
+from app.services.requested_reply_format import RequestedReplyFormat
 
 from .context_resolver import has_value
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode, IntentKind, MarketingIntent, ReasonCode
@@ -35,7 +36,7 @@ class ExecutionPolicy:
         }
         return tuple(sorted(key.value for key in _POSITIONING_KEYS - keys))
 
-    def decide(self, intent: MarketingIntent, context: PlanningContext) -> ExecutionDecision:
+    def decide(self, intent: MarketingIntent, context: PlanningContext, *, message: str = "") -> ExecutionDecision:
         if type(intent) is not MarketingIntent or type(context) is not PlanningContext:
             raise CopilotContractError("Policy requires MarketingIntent and resolved PlanningContext")
         intent = MarketingIntent.model_validate(intent)
@@ -49,6 +50,10 @@ class ExecutionPolicy:
         def conversation(reason):
             return decision(ExecutionMode.CONVERSATION, reason)
 
+        if (intent.kind is IntentKind.MARKETING_STRATEGY and not intent.external_evidence_required
+                and not intent.provided_urls and RequestedReplyFormat.from_text(message) is not None
+                and not RequestedReplyFormat.asks_for_full_strategy(message)):
+            return conversation(ReasonCode.CONVERSATION_REQUEST)
         if intent.ambiguous:
             return conversation(ReasonCode.AMBIGUOUS_INTENT)
         if intent.kind is IntentKind.UNSUPPORTED:

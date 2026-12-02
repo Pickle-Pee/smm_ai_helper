@@ -112,6 +112,19 @@ This guarantee does not cache the reply generated after a CONVERSATION delegatio
 or the initial `/tasks/start`. For legacy chat/task starts check their own saved
 history where available; an intentional resend can generate and charge again.
 
+## Explicit reply format
+
+Choose execution depth from the requested deliverable. For example, a marketing goal
+followed by a request for one action and three short points uses the conversational
+path. A detailed strategy still uses the durable graph. Explicit answer-shape
+instructions in the current turn take priority over older format preferences.
+
+The constrained chat path generates the answer in the requested shape and checks
+recognized sentence, word, list and table contracts before presentation. It skips
+the generic rewrite and omits optional follow-up and suggestion messages. A response
+that misses a checked constraint produces a clear failure without a second model call.
+Case Mentor applies the same checks to new questions before saving an answer.
+
 ## Independent acceptance gates
 
 Before release inspect `../reviews/pr129-final-acceptance.md` for all 309 original

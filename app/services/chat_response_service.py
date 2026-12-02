@@ -4,8 +4,9 @@ import logging
 from typing import Any, Dict, List
 
 from app.services.assistant_core import generate_assistant_reply
-from app.services.assistant_normalizer import normalize_assistant_payload, normalize_payload_text
+from app.services.assistant_normalizer import normalize_assistant_payload, normalize_payload_text, normalize_plain_text
 from app.services.qc_shortener import qc_shorten
+from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.response_policy import enforce_policy
 
 
@@ -27,13 +28,22 @@ class ChatResponseService:
         last_messages: List[Dict[str, str]],
         url_summaries: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
+        reply_format = RequestedReplyFormat.from_text(user_message)
         assistant_raw = await generate_assistant_reply(
             user_message=user_message,
             summary=summary,
             facts_json=facts_json,
             last_messages=last_messages,
             url_summaries=url_summaries,
+            **({"reply_format": reply_format} if reply_format is not None else {}),
         )
+        if reply_format is not None:
+            raw_reply = assistant_raw.get("reply")
+            reply = normalize_plain_text(raw_reply).strip() if isinstance(raw_reply, str) else ""
+            if not reply_format.accepts(reply):
+                self.logger.info("Assistant result did not match the requested reply format")
+                reply = "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз."
+            return {"reply": reply, "actions": [], "follow_up_question": None}
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))
 
         try:

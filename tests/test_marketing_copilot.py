@@ -56,6 +56,40 @@ def positioning_context():
     return ContextResolver().resolve(brand_profile=facts)
 
 
+@pytest.mark.parametrize("message", [
+    "Кофейня, хочу больше предзаказов. Дай одно действие и три коротких пункта.",
+    "Дай один приоритет из всех доступных каналов.",
+    "Краткое резюме сохранённой стратегии, без пояснений.",
+    "What should we do about retention? Keep it under 20 words.",
+    "Сравни наши два канала. Только таблица.",
+])
+def test_short_deliverable_does_not_start_a_strategy_even_when_misclassified(message):
+    proposal = intent(IntentKind.MARKETING_STRATEGY, constraints=("Сохранить формат пользователя",))
+    decision = ExecutionPolicy().decide(proposal, PlanningContext(), message=message)
+    assert decision.mode is ExecutionMode.CONVERSATION
+    assert decision.reason_codes == (ReasonCode.CONVERSATION_REQUEST,)
+    assert decision.intent.constraints == proposal.constraints
+
+
+@pytest.mark.parametrize("message,overrides", [
+    ("Разработай подробную стратегию на 4 недели. Каналы представь таблицей.", {}),
+    ("Разработай подробную стратегию на месяц. Только таблица.", {}),
+    ("Сравни конкурентов и дай один приоритет.", {"external_evidence_required": True}),
+])
+def test_detailed_or_evidence_requiring_request_keeps_its_workflow(message, overrides):
+    decision = ExecutionPolicy().decide(intent(IntentKind.MARKETING_STRATEGY, **overrides),
+                                        PlanningContext(), message=message)
+    assert decision.mode is ExecutionMode.WORKFLOW
+    assert decision.scenario_key == "strategy_builder_v1"
+
+
+def test_requested_format_does_not_replace_a_named_single_marketing_task():
+    decision = ExecutionPolicy().decide(intent(IntentKind.POST_GENERATION), PlanningContext(),
+                                        message="Напиши пост одним предложением.")
+    assert decision.mode is ExecutionMode.SINGLE_MODULE
+    assert decision.module_id is ModuleId.CREATOR
+
+
 def projected(**values):
     return NaturalLanguageContextProjection(facts=tuple(
         BusinessFactCandidate(key=k, value=v) for k, v in values.items()))
