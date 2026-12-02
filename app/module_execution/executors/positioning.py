@@ -207,8 +207,8 @@ Use explicit test language such as "Тестировать акцент на п�
 or "Проверить, какие ситуации заставляют аудиторию искать альтернативу текущему выбору." Only include a factual premise
 when its actual cited source establishes it; HYPOTHESIS and RECOMMENDATION do
 not authorize new product properties or audience facts.
-The server supplies positioning_strategy_options for each output. For QUALITATIVE
-strategy choose one entire option for that output verbatim. These are prospective
+The server supplies positioning_strategy_options or positioning_strategy_selection
+for each output. For QUALITATIVE strategy choose one entire option verbatim. These are prospective
 research/marketing decisions, not established facts. Do not append product
 properties, combine options, or rewrite an option. Independent verification
 blocks prose outside this positive strategy contract. Preserve exact sourced
@@ -254,26 +254,26 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
     def model_input_for(self, request, data, evidence, parents):
         from .positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, strategy_evidence, strategy_selection_catalog
 
-        data["positioning_strategy_options"] = {
-            name: list(STRATEGY_OPTIONS[name]) for name in request.expected_outputs
-        }
-        sources = strategy_evidence(evidence)
-        choices = (build_strategy_choices(sources)
-                   if any(row["role"] == "product_identity" for row in sources.values()) else {})
-        if choices:
-            data["positioning_strategy_choices"] = {
-                name: list(choices.get(name, ())) for name in request.expected_outputs
-            }
-            data["positioning_strategy_options"] = {
-                name: [choice["text"] for choice in choices.get(name, ())] for name in request.expected_outputs
-            }
         if self._strategy_selection:
-            data["positioning_strategy_selection"] = strategy_selection_catalog(evidence)
+            catalog = strategy_selection_catalog(evidence)
+            data["positioning_strategy_selection"] = {name: catalog.get(name, {}) for name in request.expected_outputs}
             data["positioning_strategy_selection_usage"] = (
                 "For every output except offer and RTB select text mode STRATEGY and its request-scoped key. "
                 "The server renders the exact proposed text and binds its required sources. Never paraphrase. "
                 "Offer and RTB require SOURCE keys preserving complete owner conditions. "
                 "Assess the actual proposals for usefulness; membership alone is not semantic acceptance.")
+        else:
+            sources = strategy_evidence(evidence)
+            choices = (build_strategy_choices(sources)
+                       if any(row["role"] == "product_identity" for row in sources.values()) else {})
+            if choices:
+                data["positioning_strategy_choices"] = {
+                    name: list(choices.get(name, ())) for name in request.expected_outputs
+                }
+            data["positioning_strategy_options"] = {
+                name: [choice["text"] for choice in choices.get(name, ())] if choices else list(STRATEGY_OPTIONS[name])
+                for name in request.expected_outputs
+            }
         if self._support_selection_wire:
             context = data["context"]
             data = {**data, "context": {

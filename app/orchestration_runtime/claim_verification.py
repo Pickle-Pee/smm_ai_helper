@@ -59,7 +59,8 @@ class OutputReview(BaseModel):
 @dataclass(frozen=True, slots=True)
 class ReviewEvidence:
     text: str
-    role: Literal["product_truth", "product_identity", "demonstration", "audience", "competitor"]
+    role: Literal["product_truth", "product_identity", "demonstration", "audience", "competitor",
+                  "customer_need", "current_alternative", "business_message"]
     # None means the source has no machine-readable guarantee about fulfillment.
     requires_follow_up: bool | None = None
 
