@@ -28,7 +28,7 @@ def item(step="analysis", artifacts=None):
 
 @pytest.mark.parametrize("defect, wire_valid", [
     ("unknown_evidence", False), ("unknown_output", False), ("missing_evidence", False),
-    ("bad_lineage", False), ("business_observation", True), ("nul", True),
+    ("bad_lineage", False), ("business_observation", False), ("nul", True),
 ])
 def test_untrusted_model_references_never_become_saved_evidence(defect, wire_valid):
     async def run():
@@ -55,7 +55,38 @@ def test_untrusted_model_references_never_become_saved_evidence(defect, wire_val
             assert validator.is_valid(result) == wire_valid
             return json.dumps(result), usage
         executors = MarketingExecutors(model_call=malformed, analyzer=FakeAnalyzer(), images=FakeImages())
-        with pytest.raises(InvalidModelOutput): await executors.execute(item())
+        with pytest.raises(InvalidModelOutput) as caught:
+            await executors.execute(item())
+        if defect == "business_observation":
+            assert str(caught.value.__cause__) == "A page observation needs page evidence"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind, source_classes, wire_valid", [
+    ("OBSERVATION", {"EXTERNAL_PRIMARY"}, True),
+    ("HYPOTHESIS", {"FIRST_PARTY"}, True),
+    ("OBSERVATION", {"EXTERNAL_PRIMARY", "FIRST_PARTY"}, False),
+])
+def test_analysis_provider_separates_page_observations_from_business_hypotheses(kind, source_classes, wire_valid):
+    async def run():
+        model = FakeModel()
+
+        async def respond(**kwargs):
+            text, usage = await model(**kwargs)
+            result = json.loads(text)
+            sources = json.loads(kwargs["messages"][1]["content"])["input"]["sources"]
+            citations = [source["id"] for source in sources if source["source_class"] in source_classes]
+            result["claims"][0].update(kind=kind, evidence_ids=citations)
+            validator = Draft202012Validator(kwargs["response_format"]["schema"])
+            assert validator.is_valid(result) == wire_valid
+            return json.dumps(result), usage
+
+        artifact = await MarketingExecutors(model_call=respond, analyzer=FakeAnalyzer()).execute(item())
+        by_id = {entry["id"]: entry["source_class"] for entry in artifact["evidence"]}
+        claim = artifact["result"]["claims"][0]
+        assert claim["kind"] == kind
+        assert {by_id[eid] for eid in claim["evidence_ids"]} == source_classes
+
     asyncio.run(run())
 
 
