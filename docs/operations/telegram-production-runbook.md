@@ -15,6 +15,19 @@ does not authorize deployment. Keep one polling bot per Telegram token.
 4. Verify backend health/readiness and worker lanes before enabling Telegram ingress.
    Inspect bounded logs for error types, status codes and run IDs, not request bodies.
 
+### Image model for existing deployments
+
+For the official OpenAI endpoint, set `DEFAULT_IMAGE_MODEL=gpt-image-2.5-flare`
+in the production Compose environment used by backend and worker. The repository
+Compose file loads `.env` for both services. Check any deployment overrides as well,
+since their explicit values take precedence over the application default. Remove
+or clear a legacy `FALLBACK_IMAGE_MODEL=dall-e-3` override. The fallback is opt-in
+for a configured alternate model after an explicit organization-verification
+rejection. Recreate backend and worker through the release procedure to load the
+updated environment, then check a live image request before accepting the change.
+OpenAI lists the retirement dates and supported replacement models in its
+[image generation API reference](https://developers.openai.com/api/reference/resources/images/methods/generate).
+
 ## Normal use and recovery
 
 - New free text uses Copilot; `/copilot_runs` finds saved graph runs after restart.

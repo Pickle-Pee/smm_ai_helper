@@ -94,6 +94,43 @@ def test_start_all_menu_buttons_override_pending_state_without_generation(monkey
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("command", ["/start", "/menu"])
+@pytest.mark.parametrize("form", nav.NavigationStates.__all_states__)
+def test_home_command_leaves_unsubmitted_form_and_keeps_project(monkeypatch, command, form):
+    from app.config import settings
+    from bot.main import create_dispatcher
+
+    sent = AsyncMock(return_value=True)
+    fake = OfflineProjects()
+    fake.active = fake.catalog["g:" + RID]
+    monkeypatch.setattr(Bot, "__call__", sent)
+    monkeypatch.setattr(backend, "request", fake.request)
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", False)
+
+    async def check():
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        try:
+            state = dp.fsm.get_context(bot=bot, chat_id=123, user_id=123)
+            await state.set_state(form)
+            await state.update_data(navigation_profile={"product_description": "Unsaved"})
+
+            await dp.feed_update(bot, update(1, command))
+            assert isinstance(sent.call_args.args[0].reply_markup, types.ReplyKeyboardMarkup)
+            assert not fake.calls
+
+            followup = "Что уточнить в маркетинговой стратегии?"
+            await dp.feed_update(bot, update(2, followup))
+            assert len(fake.generations) == 1
+            public_id, payload = fake.generations[0]
+            assert public_id == fake.active["public_id"]
+            assert payload["text"] == followup
+            assert await state.get_data() == {}
+        finally:
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("public_id", ["g:" + RID, "w:" + "ab" * 16, "r:" + RID, "t:123", "l:chat", "c:0", "c:31"])
 def test_canonical_callbacks_fit_telegram_even_maximum_binding_version(public_id):
     data = nav.callback("a", public_id, 2**63 - 2)

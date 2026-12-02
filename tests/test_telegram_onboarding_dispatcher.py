@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 from aiogram import Bot
+from aiogram.types import ReplyKeyboardMarkup
 import pytest
 
 from app.config import settings
@@ -133,3 +134,61 @@ def test_startup_rejects_mismatched_backend_rollout(monkeypatch):
     request.assert_awaited_once_with("GET", "/workflows/onboarding/config", None)
     request.return_value = {"signature": "all-users"}
     asyncio.run(backend.validate_onboarding_configuration())
+
+
+@pytest.mark.parametrize("command", ["/start", "/menu", nav.BACK])
+@pytest.mark.parametrize("progress", ["name", "ready", "unavailable"])
+def test_busy_home_respects_onboarding_without_interrupting_save(monkeypatch, command, progress):
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_MODE", "all-users")
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        sent, requests = [], []
+        initial = "ready" if progress == "ready" else "name"
+
+        async def send(method):
+            sent.append(method)
+            return update(2 + len(sent), method.text).message
+
+        async def request(method, path, actor, *, payload=None):
+            requests.append((method, path, actor))
+            if method == "GET":
+                assert path.partition("?")[0] == "/workflows/onboarding"
+                if entered.is_set() and progress == "unavailable":
+                    raise backend.BackendError("Unavailable")
+                return {"step": initial}
+            assert method == "PUT" and path == "/workflows/onboarding/name"
+            assert payload["replace"] is (initial == "ready")
+            entered.set()
+            await release.wait()
+            return {"step": "ready" if initial == "ready" else "product"}
+
+        monkeypatch.setattr(Bot, "__call__", AsyncMock(side_effect=send))
+        monkeypatch.setattr(backend, "request", request)
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        pending = None
+        try:
+            await dp.feed_update(bot, update(1, "/name" if initial == "ready" else "/start"))
+            pending = asyncio.create_task(dp.feed_update(bot, update(5, "Анна")))
+            await asyncio.wait_for(entered.wait(), 2)
+
+            await asyncio.wait_for(dp.feed_update(bot, update(6, command)), 2)
+            assert not pending.done()
+            assert isinstance(sent[-1].reply_markup, ReplyKeyboardMarkup) is (initial == "ready")
+            assert [method for method, *_ in requests].count("PUT") == 1
+            if initial != "ready":
+                assert requests[-1] == ("GET", "/workflows/onboarding", 123)
+                assert "/start" in sent[-1].text
+
+            release.set()
+            await pending
+            expected = "Имя сохранено." if initial == "ready" else nav.ONBOARDING_QUESTIONS["product"]
+            assert sent[-1].text == expected
+        finally:
+            release.set()
+            if pending is not None:
+                await asyncio.gather(pending, return_exceptions=True)
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(run())

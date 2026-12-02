@@ -356,6 +356,7 @@ ONBOARDING_COMPLETE = (
     "Отлично, теперь я немного знаю о твоём бизнесе и могу давать более конкретные рекомендации.\n\n"
     "Всё готово! С чего начнём?"
 )
+ONBOARDING_UNAVAILABLE = "Анкета временно недоступна. Попробуйте /start ещё раз."
 # Replies to questions sent before deployment still carry their original text.
 ONBOARDING_REPLIES = {text: step for step, text in ONBOARDING_QUESTIONS.items()} | {
     WELCOME: "name",
@@ -373,6 +374,8 @@ async def onboarding_progress(actor: int, *, include_name=False, message_id=None
     elif message_id is not None:
         path += f"?message_id={message_id}"
     data = await backend.request("GET", path, actor)
+    if not isinstance(data, dict):
+        raise backend.BackendError("Unknown onboarding state")
     step = data.get("step")
     name = data.get("preferred_name")
     if (step not in {"name", "product", "audience", "goal", "ready", "replayed"}
@@ -386,6 +389,22 @@ async def ask_onboarding(message, state: FSMContext, step: str, *, welcome=False
                                   reply_markup=types.ForceReply(), parse_mode=None)
     # Plain text must have been sent after the prompt. PostgreSQL owns progress.
     await state.update_data(onboarding_prompt=(step, prompt.message_id))
+
+
+async def show_home_while_busy(message: types.Message):
+    if not await private(message):
+        return
+    actor = message.from_user.id
+    if settings.telegram_onboarding_enabled_for(actor):
+        try:
+            step, _ = await onboarding_progress(actor)
+        except backend.BackendError:
+            await send_text(message, ONBOARDING_UNAVAILABLE)
+            return
+        if step != "ready":
+            await send_text(message, "Анкета ещё не завершена. Дождитесь следующего вопроса или повторите /start.")
+            return
+    await show_menu(message)
 
 
 async def resume_onboarding(
@@ -409,7 +428,7 @@ async def resume_onboarding(
             await state.set_state(None)
         await ask_onboarding(message, state, step, welcome=welcome and step == "name")
     except backend.BackendError:
-        await message.answer("Анкета временно недоступна. Попробуйте /start ещё раз.")
+        await message.answer(ONBOARDING_UNAVAILABLE)
     return True
 
 
@@ -425,7 +444,11 @@ async def edit_preferred_name(message: types.Message, state: FSMContext):
 @router.message(CommandStart())
 @router.message(Command("menu"))
 async def start(message: types.Message, state: FSMContext):
-    if await private(message) and not await resume_onboarding(
+    if not await private(message):
+        return
+    if await state.get_state() in {item.state for item in NavigationStates.__all_states__}:
+        await state.clear()
+    if not await resume_onboarding(
             message, message.from_user.id, state,
             welcome=message.text.split()[0].split("@")[0] == "/start", greet=True):
         await show_menu(message)
