@@ -36,7 +36,8 @@ class ExecutionPolicy:
         }
         return tuple(sorted(key.value for key in _POSITIONING_KEYS - keys))
 
-    def decide(self, intent: MarketingIntent, context: PlanningContext, *, message: str = "") -> ExecutionDecision:
+    def decide(self, intent: MarketingIntent, context: PlanningContext, *, message: str = "",
+               has_prior_chat: bool = False) -> ExecutionDecision:
         if type(intent) is not MarketingIntent or type(context) is not PlanningContext:
             raise CopilotContractError("Policy requires MarketingIntent and resolved PlanningContext")
         intent = MarketingIntent.model_validate(intent)
@@ -56,6 +57,9 @@ class ExecutionPolicy:
             if intent.kind is IntentKind.MARKETING_STRATEGY or (
                 intent.kind in {IntentKind.TEXT_EDITING, IntentKind.COMPETITOR_ANALYSIS, IntentKind.UNSUPPORTED}
                 and RequestedReplyFormat.asks_about_a_concept(message)
+            ) or (
+                intent.kind is IntentKind.CONVERSATION and has_prior_chat and not intent.deterministic_calculation_required
+                and RequestedReplyFormat.asks_to_reformat_prior_answer(message)
             ):
                 return conversation(ReasonCode.CONVERSATION_REQUEST)
         if intent.ambiguous:

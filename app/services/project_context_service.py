@@ -21,6 +21,7 @@ from app.services.chat_execution_service import ChatExecutionService
 from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion
 from app.marketing_copilot.provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
+from app.telegram_request_identity import image_workflow_id
 
 
 class ProjectReply(StrictDTO):
@@ -221,7 +222,8 @@ class ProjectContextService:
                 return thread, old, True
             if binding is None or thread is None or binding.version != expected_version:
                 raise CopilotAPIError(409, "stale_context")
-            receipts = (ExecutionStore.identity(owner, request_key), ChatExecutionService.identity(actor, request_key))
+            receipts = (ExecutionStore.identity(owner, request_key), ChatExecutionService.identity(actor, request_key),
+                        image_workflow_id(owner, request_key))
             used = await db.scalar(select(MarketingRun.run_id).where(
                 MarketingRun.user_id == owner, MarketingRun.run_id.in_(receipts)).limit(1))
             if used is not None:

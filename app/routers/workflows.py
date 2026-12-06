@@ -13,7 +13,7 @@ from app.telegram_admission import require_ready_profile
 from app.security import require_actor, require_bot
 from app.workflows.delivery import DeliveryService
 from app.workflows.queue import RedisWakeups
-from app.workflows.schemas import BusinessInput, ContinueRequest, StartRequest, Step
+from app.workflows.schemas import BusinessInput, ContinueRequest, StartImageRequest, StartRequest, WorkflowStep
 from app.workflows.service import MarketingWorkflowService, WorkflowError
 
 router = APIRouter(prefix="/workflows", tags=["marketing-workflow"])
@@ -34,6 +34,12 @@ async def call(operation):
 @router.post("", status_code=202, dependencies=[Depends(require_ready_profile)])
 async def start(payload: StartRequest, actor: int = Depends(require_actor)):
     return await call(workflow.start(actor, payload))
+
+
+@router.post("/image", status_code=202)
+async def start_image(payload: StartImageRequest, actor: int = Depends(require_actor),
+                      brand: dict = Depends(require_ready_profile)):
+    return await call(workflow.start_image(actor, payload, brand))
 
 
 @router.get("")
@@ -126,7 +132,7 @@ async def continue_run(run_id: OpaqueId, payload: ContinueRequest, actor: int = 
 
 
 @router.get("/{run_id}/artifacts/{step}")
-async def artifact(run_id: OpaqueId, step: Step, actor: int = Depends(require_actor)):
+async def artifact(run_id: OpaqueId, step: WorkflowStep, actor: int = Depends(require_actor)):
     result = await call(workflow.status(actor, run_id))
     if step not in result["artifacts"]:
         raise HTTPException(404, "Результат ещё не готов.")

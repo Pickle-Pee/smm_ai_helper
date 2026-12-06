@@ -1,5 +1,6 @@
 """Request-specific positioning choices retain source scope through review."""
 import asyncio
+from dataclasses import replace
 import json
 from types import SimpleNamespace
 
@@ -375,6 +376,39 @@ def test_closed_strategy_generation_renders_exact_authorized_proposals_and_binds
             choice = next(choice for choice in choices[row["output_name"]] if choice["text"] == row["text"])
             assert set(choice["required_source_ids"]) <= set(row["evidence_ids"])
     decision, _ = run_review(rows, evidence)
+    assert decision["status"] == "verified", decision
+
+
+@pytest.mark.parametrize("product,audience", [
+    ("Первичная консультация и профессиональная гигиена", "Взрослые 25–55 лет из ближайших районов"),
+    ("Аудит посадочной страницы", "Руководители маркетинга малых B2B-компаний"),
+    ("Выездная оцифровка фотонегативов 35 мм", "Семьи с домашними архивами"),
+    ("Группа для детей 3–5 лет", "Родители детей 3–5 лет"),
+])
+def test_closed_strategy_generation_preserves_complete_wire_for_numeric_source_labels(product, audience):
+    request = invocation("course")
+    truth = f"{product}. Приём по предварительной записи."
+    packet = replace(request.context_packet, known_facts=(
+        fact("product", product), fact("target_or_target_hypothesis", audience), fact("product_truth", truth),
+    ))
+    request = replace(request, context_packet=packet)
+    evidence = verification_inputs(request)
+    model = SelectionModel()
+
+    result = asyncio.run(PositioningExecutor(model_call=model, support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(request))
+
+    rows = {row["output_name"]: row for row in result.payload["outputs"]}
+    source_ids = {row["role"]: identity for identity, row in evidence.items()}
+    assert len(model.calls) == 1
+    assert set(rows) == set(request.expected_outputs)
+    assert evidence[source_ids["audience"]]["text"] == audience
+    assert evidence[source_ids["product_identity"]]["text"] == product
+    for name in ("target", "positioning_statement"):
+        assert {source_ids["audience"], source_ids["product_identity"]} <= set(rows[name]["evidence_ids"])
+        assert not any(character.isdigit() for character in rows[name]["text"])
+    assert rows["offer"]["text"] == rows["RTB"]["text"] == truth
+    decision, _ = run_review(list(rows.values()), evidence)
     assert decision["status"] == "verified", decision
 
 

@@ -7,10 +7,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import httpx
 
 from app.config import settings
-from bot.backend import ONBOARDING_REQUIRED, needs_onboarding, actor_headers, fetch_image, BackendError
+from bot import backend
+from bot.backend import ONBOARDING_REQUIRED, needs_onboarding, actor_headers, BackendError
 from bot.rendering import send_text
-from bot.copilot_flow import seen
-from aiogram.exceptions import TelegramAPIError
+from bot.copilot_flow import request_key, seen
 
 router = Router()
 
@@ -259,32 +259,17 @@ async def image_overlay(message: types.Message, state: FSMContext):
     overlay = parse_overlay(message.text)
     if overlay:
         payload["overlay"] = overlay
+    actor = message.from_user.id
+    payload["request_key"] = request_key(actor, message.chat.id, message.message_id)
     await state.update_data(image_payload=payload)
     await state.set_state(ImageStates.running_image)
-    await message.answer("Генерирую изображение 🤖...")
 
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
-            resp = await client.post(f"{settings.API_BASE_URL}/images/generate", json=payload,
-                                     headers=actor_headers(message.from_user.id))
-            if needs_onboarding(resp):
-                await message.answer(ONBOARDING_REQUIRED)
-                return
-            resp.raise_for_status()
-            resp_data = resp.json()
-        if not isinstance(resp_data, dict) or not isinstance(resp_data.get("images"), list) or not resp_data["images"]:
-            raise ValueError()
-        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-            for image in resp_data["images"]:
-                try:
-                    if not isinstance(image, dict) or not isinstance(image.get("url"), str):
-                        raise BackendError("Invalid image")
-                    content = await fetch_image(client, image["url"], message.from_user.id)
-                    await message.answer_photo(types.BufferedInputFile(content, filename="image.png"))
-                except (BackendError, httpx.HTTPError, TelegramAPIError):
-                    await message.answer("Изображение создано, но доставить его не удалось. Повторная генерация не запускается автоматически.")
-    except (httpx.HTTPError, ValueError, TypeError):
-        await message.answer("Не удалось подтвердить генерацию изображения. Запрос мог быть обработан; повторный запуск создаёт новую генерацию.")
+        saved = await backend.request("POST", "/workflows/image", actor, payload=payload)
+        from .workflow import display_status
+        await display_status(message, saved)
+    except BackendError as exc:
+        await message.answer(str(exc))
     finally:
         await clear_flow(state)
 

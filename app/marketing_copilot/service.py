@@ -87,7 +87,7 @@ class MarketingCopilotService:
             authorized_upstream_findings=request.authorized_upstream_findings,
             available_tools=request.available_tools, assumptions=request.assumptions, constraints=request.constraints,
         )
-        decision = self.policy.decide(intent, context, message=request.message)
+        decision = self.policy.decide(intent, context, message=request.message, has_prior_chat=request.has_prior_chat)
 
         def result(kind, **payload):
             return CopilotExecutionResult(request_id=request.request_id,

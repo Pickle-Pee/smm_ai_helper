@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timezone
 
 from app.config import settings
+from app.llm.openai_images import ImageGenerationOutcomeUnknown
 from app.llm.openai_text import chat
 from app.module_registry import ModuleRegistry
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -36,7 +37,9 @@ class MarketingExecutors:
         self.images = images or ImageOrchestrator()
         self.composer = ExpertInstructionComposer()
 
-    async def execute(self, item):
+    async def execute(self, item, *, before_image=None):
+        if item.step == "image":
+            return await self._standalone_image(item)
         now = datetime.now(timezone.utc).isoformat()
         evidence = []
         if item.step == "analysis":
@@ -122,8 +125,24 @@ class MarketingExecutors:
                      "audience": item.snapshot["audience"], "goals": [item.snapshot["goal"]]}
             images = await self.images.generate(platform="telegram", use_case="banner", message=result["image_brief"],
                 brand=brand, overlay={"headline": result["headline"], "cta": result["cta"]}, render_overlay=True,
-                variants=1, user_id=str(item.snapshot["telegram_id"]), request_id=item.job_id)
+                  variants=1, user_id=str(item.snapshot["telegram_id"]), request_id=item.job_id,
+                  before_generation=before_image)
             if not images.get("image_ids"):
                 raise RuntimeError("Image provider returned no image")
             artifact["images"] = [{"image_id": image_id, "url": f"/images/{image_id}.png"} for image_id in images["image_ids"]]
         return artifact
+
+    async def _standalone_image(self, item):
+        snapshot = item.snapshot
+        result = await self.images.generate(
+            platform=snapshot["platform"], use_case=snapshot["use_case"], message=snapshot["message"],
+            brand=snapshot["brand"], overlay=snapshot.get("overlay"), variants=snapshot["variants"],
+            user_id=str(snapshot["telegram_id"]), request_id=item.job_id,
+        )
+        image_ids = result.get("image_ids")
+        if not image_ids:
+            raise ImageGenerationOutcomeUnknown("Image provider returned no image")
+        return {
+            "schema_version": "telegram_image_artifact.v1", "run_id": item.run_id, "step": "image",
+            "images": [{"image_id": image_id, "url": f"/images/{image_id}.png"} for image_id in image_ids],
+        }

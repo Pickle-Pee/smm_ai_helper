@@ -16,6 +16,8 @@ def split_text(text: str, limit=3500):
 
 
 def render_artifact(artifact):
+    if artifact["step"] == "image":
+        return "Сохранённые изображения"
     result, step = artifact["result"], artifact["step"]
     title = {"analysis": "Анализ конкурента", "creative": "Коммерческий креативный пакет", "mentor": "Почему предложено это решение"}[step]
     sections = [title]
@@ -45,6 +47,8 @@ def render_artifact(artifact):
 
 
 def delivery_parts(artifact):
+    if artifact["step"] == "image":
+        return [{"kind": "image", "image_id": image["image_id"]} for image in artifact["images"]]
     parts = [{"kind": "text", "text": chunk} for chunk in split_text(render_artifact(artifact))]
     step, run_id = artifact["step"], artifact["run_id"]
     if step in {"analysis", "creative"}:

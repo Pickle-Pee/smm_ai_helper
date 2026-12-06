@@ -12,10 +12,17 @@ _NUMBERS = {
 _NUMBER = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
 _SENTENCES = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|коротк\w*)\s+)?(?:sentences?|предложени\w*)\b")
 _ITEMS = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|bullet|коротк\w*|кратк\w*)\s+)?(?:points?|bullets?|items?|пункт\w*)\b")
-_WORDS = re.compile(r"\b(?:до|не более|up to|at most|no more than|under)\s+([1-9][0-9]{0,2})\s+(?:слов\w*|words?)\b")
+_WORDS = re.compile(r"\b(?:до|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+([1-9][0-9]{0,2})\s+(?:слов\w*|words?)\b")
 _ACTION = re.compile(r"\b(?:one|single|один|одно)\s+(?:(?:specific|concrete|конкретн\w*|главн\w*|приоритетн\w*)\s+)?(?:action|recommendation|priority|tip|действие|совет|приоритет|шаг)\b")
 _ONLY_TABLE = re.compile(r"\b(?:только\s+таблиц\w*|(?:a\s+)?table\s+only|only\s+(?:a\s+)?table)\b")
-_ONLY_LIST = re.compile(r"\b(?:только\s+спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
+_TABLE_NUMBERS = {**_NUMBERS, "одного": 1, "одной": 1, "двух": 2, "трех": 3, "трёх": 3,
+                  "четырех": 4, "четырёх": 4, "пяти": 5}
+_TABLE_NUMBER = r"[1-9][0-9]?|" + "|".join(_TABLE_NUMBERS)
+_TABLE_DIMENSIONS = re.compile(r"^\s*,?\s*(?:из|на|с|в|with|of)\s+([^.!?;\n]+)")
+_TABLE_COLUMNS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:columns?|столб\w*)\b")
+_TABLE_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:rows?|строк\w*)\b")
+_TABLE_DATA_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:data\s+rows?|строк\w*\s+данных)\b")
+_ONLY_LIST = re.compile(r"\b(?:только\s+(?:маркированн\w*\s+)?спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
 _DIRECT = re.compile(r"\b(?:кратко|коротко|краткое\s+резюме|короткое\s+резюме|без\s+(?:пояснений|уточнений)|briefly|brief\s+summary|short\s+summary|no\s+(?:explanations|follow-ups))\b")
 _CONCEPT_QUESTION = re.compile(
     r"^(?:что\s+такое\b|what\s+(?:is|are)\b|"
@@ -28,17 +35,26 @@ _FULL_STRATEGY = re.compile(
     r"(?:составь|разработай|подготовь)\s+(?:маркетингов\w*\s+)?стратеги\w*|"
     r"(?:build|develop|write|create)\s+(?:a\s+)?(?:marketing\s+)?strategy)\b"
 )
+_CHANGE_FORMAT = re.compile(
+    r"^(?:(?:теперь|now)[,\s]+)?(?:(?:смени(?:те)?|измени(?:те)?|поменяй(?:те)?)\s+формат|"
+    r"(?:change|switch)\s+(?:the\s+)?format)\b"
+)
+_SAME_TASK = re.compile(
+    r"\b(?:по\s+той\s+же\s+задаче|на\s+ту\s+же\s+тему|предыдущ\w*\s+ответ\w*|"
+    r"(?:the\s+)?same\s+(?:task|topic)|(?:the\s+)?previous\s+answer)\b"
+)
+_PLAIN_PROSE = re.compile(r"\b(?:без\s+таблиц\w*,\s*списк\w*|without\s+tables?\s+(?:or|and)\s+lists?)\b")
 _LIST_ITEM = re.compile(r"^(?:[-•*]|\d{1,2}[.)])\s+\S")
 _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)")
 _TABLE_RULE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*)?$")
 
 
-def _quantity(pattern: re.Pattern, text: str) -> int | None:
+def _quantity(pattern: re.Pattern, text: str, numbers: dict[str, int] = _NUMBERS) -> int | None:
     match = pattern.search(text)
     if match is None:
         return None
     count = match.group(1)
-    return int(count) if count.isdigit() else _NUMBERS[count]
+    return int(count) if count.isdigit() else numbers[count]
 
 
 @dataclass(frozen=True)
@@ -49,14 +65,24 @@ class RequestedReplyFormat:
     one_action: bool = False
     table_only: bool = False
     list_only: bool = False
+    plain_prose: bool = False
+    table_columns: int | None = None
+    table_rows: int | None = None
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
         text = text.casefold()
+        table = _ONLY_TABLE.search(text)
+        dimensions = _TABLE_DIMENSIONS.match(text[table.end():]) if table else None
+        sizes = dimensions.group(1) if dimensions else ""
+        data_rows = _quantity(_TABLE_DATA_ROWS, sizes, _TABLE_NUMBERS)
         shape = cls(
             sentences=_quantity(_SENTENCES, text), items=_quantity(_ITEMS, text),
             max_words=_quantity(_WORDS, text), one_action=bool(_ACTION.search(text)),
-            table_only=bool(_ONLY_TABLE.search(text)), list_only=bool(_ONLY_LIST.search(text)),
+            table_only=bool(table), list_only=bool(_ONLY_LIST.search(text)),
+            plain_prose=bool(_PLAIN_PROSE.search(text)),
+            table_columns=_quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS),
+            table_rows=data_rows + 1 if data_rows is not None else _quantity(_TABLE_ROWS, sizes, _TABLE_NUMBERS),
         )
         return shape if shape != cls() or _DIRECT.search(text) else None
 
@@ -67,6 +93,11 @@ class RequestedReplyFormat:
     @staticmethod
     def asks_about_a_concept(text: str) -> bool:
         return bool(_CONCEPT_QUESTION.match(text.strip().casefold()))
+
+    @staticmethod
+    def asks_to_reformat_prior_answer(text: str) -> bool:
+        normalized = text.strip().casefold()
+        return bool(_CHANGE_FORMAT.match(normalized) and _SAME_TASK.search(normalized))
 
     @property
     def separates_action_and_points(self) -> bool:
@@ -113,8 +144,14 @@ class RequestedReplyFormat:
             parts.append(f"Use at most {self.max_words} words in total.")
         if self.table_only:
             parts.append("Return only one plain-text pipe-delimited table, including its header and rows.")
+            if self.table_columns is not None:
+                parts.append(f"Use exactly {self.table_columns} columns.")
+            if self.table_rows is not None:
+                parts.append(f"Use exactly {self.table_rows} rows counting the header and excluding any delimiter.")
         if self.list_only:
             parts.append("Return only list items, starting each line with a dash.")
+        if self.plain_prose:
+            parts.append("Use plain prose without a table, list, or heading.")
         return " ".join(parts)
 
     def accepts(self, reply: str) -> bool:
@@ -125,6 +162,11 @@ class RequestedReplyFormat:
             return False
         if not lines or units > 3500:
             return False
+        if self.plain_prose:
+            if self.sentences == 1 and len(lines) != 1:
+                return False
+            if any("|" in line or line.startswith("#") or _LIST_ITEM.match(line) for line in lines):
+                return False
         if self.max_words is not None and len(re.findall(r"\b\w+(?:[-–]\w+)*\b", reply)) > self.max_words:
             return False
         if self.sentences is not None:
@@ -132,8 +174,14 @@ class RequestedReplyFormat:
             if len(_SENTENCE_END.findall(plain)) + int(bool(plain) and plain[-1] not in ".!?") != self.sentences:
                 return False
         if self.table_only:
-            rows = [line.strip().strip("|").split("|") for line in lines if not _TABLE_RULE.fullmatch(line)]
-            return len(rows) >= 2 and len(rows[0]) >= 2 and all(len(row) == len(rows[0]) for row in rows)
+            content = [line for line in lines if not _TABLE_RULE.fullmatch(line)]
+            rows = [line.strip("|").split("|") for line in content]
+            if len(rows) < (1 if self.table_rows == 1 else 2) or not all("|" in line for line in content):
+                return False
+            width = self.table_columns if self.table_columns is not None else len(rows[0])
+            return ((self.table_columns == 1 or width >= 2)
+                    and (self.table_rows is None or len(rows) == self.table_rows)
+                    and all(len(row) == width for row in rows))
         if self.items is not None or self.list_only:
             bullets = [bool(_LIST_ITEM.match(line)) for line in lines]
             count = sum(bullets)

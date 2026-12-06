@@ -252,6 +252,9 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
             (audience_id,))
     else:
         add("target", "Предлагаем проверить, какие группы аудитории уже решают задачу, на которую направлено предложение.")
+    if not choices["target"] and audience:
+        add("target", "Предлагаем проверить предложение среди аудитории, указанной владельцем, "
+            "сохранив её исходные границы.", (audience[0],))
 
     # Feature-free angles reference the owner's terms as a whole; they never
     # restate, strengthen or select a fragment of those terms.
@@ -322,4 +325,9 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
                 choices[name] = specific_options
+    # Exact numbered source text remains available as evidence and in SOURCE terms.
+    # A rejected mixed strategy proposal must not leave the required enum empty.
+    if not choices["positioning_statement"] and audience:
+        add("positioning_statement", f"Для аудитории, указанной владельцем, предлагаем проверить позиционирование "
+            f"с акцентом на теме «{angle}»; ценность акцента требует проверки.", (*terms, audience[0]))
     return {name: tuple(options) for name, options in choices.items()}

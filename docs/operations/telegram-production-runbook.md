@@ -64,7 +64,7 @@ OpenAI lists the retirement dates and supported replacement models in its
 | bot disconnected | Telegram reachability, polling conflict, bounded API errors; one poller per token |
 | backend unavailable / timeout | readiness and DB connectivity; inspect `/copilot_runs`, `/runs`, `/history` before regeneration |
 | analysis queued | worker lane enabled, drain/pause status, due jobs/leases; Redis wakeup loss alone must not lose PostgreSQL jobs |
-| delivery pending/failed | claim lease, claim token, retry count/backoff, Telegram access; `/redeliver ID` for fixed workflow, no generation |
+| delivery pending/failed | claim lease, claim token, retry count/backoff, Telegram access; `/redeliver ID` requeues delivery for a fixed workflow or standalone image |
 | image unavailable | ownership, persistent shared image volume, allowed backend `/images/*.png`, 10 MiB download cap; reopen saved result |
 | mentor unavailable | source must have accepted VIRTUAL_CMO; check backend/DB and provider. Opening a saved explanation/history needs no provider. A new question may have unknown outcome; never clear its claim to force regeneration |
 | malformed result | safe user error, run ID/status and deployment SHA for investigation; do not fabricate successful output |
@@ -72,6 +72,25 @@ OpenAI lists the retirement dates and supported replacement models in its
 Telegram may accept a message before the database ACK is lost. Lease recovery may
 show a duplicate message; at-least-once delivery is not exactly-once visible delivery.
 The accepted result remains in history. Never repair this by rerunning generation.
+
+The Telegram image wizard submits `POST /workflows/image` with a stable update
+key. After its HTTP 202, the accepted image job is visible in `/runs` and `/status ID`.
+The fixed worker stores the result and photo delivery rows together. `/result ID`
+reads the saved PNGs, and `/redeliver ID` retries failed delivery rows. An expired
+image-generation claim after a worker crash leaves an unknown provider outcome.
+The worker records the uncertainty and sends a status message without submitting
+the same image job again. The backend, worker and bot must be updated together.
+
+Creative retains bounded retries until its image-generation reservation commits.
+Once reserved, an expired lease or ambiguous outcome ends the step and leaves
+the previously accepted analysis intact. The worker does not submit a second image
+for that job. Drain older workers before rollout so unmarked Creative claims can
+finish with the worker version that admitted them.
+
+Fixed-workflow Responses calls also reserve their operation before the POST.
+The worker can retry a confirmed HTTP 429 or a connection failure before send
+when this job has no earlier potentially billable call. Loss of the response or
+of a completed result commit ends the attempt without another submission.
 
 ## Graceful stop and restart
 
@@ -97,6 +116,13 @@ recorded code/images/config, retain schema and persistent volumes, restart backe
 workers / bot. Companion mentor artifacts use existing storage; old code ignores
 their workflow type. Do not downgrade migrations or delete runs/artifacts. Capture
 SHA, migration head, failing command, status and sanitized IDs when escalating.
+
+Before reverting to a worker predating standalone images and these reservations,
+stop Telegram ingress and let the current release settle the fixed queue before
+pausing claims. Verify no queued or running `marketing.step` jobs remain. An old
+worker cannot execute the new image step or honor the newer paid-call fences.
+If the queue cannot settle, keep the worker claim gate paused throughout rollback until
+the compatible worker returns. Preserve all queued jobs, results and deliveries.
 
 ## Synchronous result recovery and retention
 
