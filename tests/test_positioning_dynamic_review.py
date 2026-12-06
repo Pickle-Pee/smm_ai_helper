@@ -412,6 +412,33 @@ def test_closed_strategy_generation_preserves_complete_wire_for_numeric_source_l
     assert decision["status"] == "verified", decision
 
 
+@pytest.mark.parametrize("audience", ["Клиенты из ближайших районов", "Клиенты 22–40 лет из ближайших районов"])
+def test_closed_hierarchy_uses_the_product_without_optional_need_or_message(audience):
+    product = "Окрашивание и укладки по записи"
+    truth = product + "."
+    invocation_request = request(ModuleId.POSITIONING, facts=(
+        fact("product", product), fact("target_or_target_hypothesis", audience), fact("product_truth", truth),
+    ), outputs=("message_hierarchy", "offer", "RTB"))
+    model = SelectionModel()
+
+    result = asyncio.run(PositioningExecutor(model_call=model, support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(invocation_request))
+
+    rows = {row["output_name"]: row for row in result.payload["outputs"]}
+    hierarchy = rows["message_hierarchy"]
+    assert f"«{product}»" in hierarchy["text"]
+    assert "полные условия из блока предложения" in hierarchy["text"]
+    assert "«Уточнить условия предложения»" in hierarchy["text"]
+    assert rows["offer"]["text"] == rows["RTB"]["text"] == truth
+    evidence = verification_inputs(invocation_request)
+    assert {row["role"] for eid, row in evidence.items() if eid in hierarchy["evidence_ids"]} >= {
+        "product_identity", "product_truth",
+    }
+    decision, captured = run_review(list(rows.values()), evidence)
+    assert captured["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
+    assert decision["status"] == "verified", decision
+
+
 @pytest.mark.parametrize("selection", [
     {"mode": "QUALITATIVE", "value": "The course is accredited."},
     {"mode": "STRATEGY", "value": "strategy_unknown"},

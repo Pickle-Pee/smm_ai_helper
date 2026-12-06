@@ -321,6 +321,9 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
                 specific("claim_risks", f"Перед публикацией призыва {call_to_action} для {product_label} проверить, "
                          f"не подана ли задача {job} как обещанный результат, и сверить полные условия владельца.",
                          need, message)
+        if truth and len(choices["message_hierarchy"]) == legacy_lengths["message_hierarchy"]:
+            specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
+                     "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
