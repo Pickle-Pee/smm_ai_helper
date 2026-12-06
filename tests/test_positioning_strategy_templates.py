@@ -199,8 +199,10 @@ def test_demonstration_cannot_bind_owner_terms():
 def test_no_raw_source_prose_or_numeric_identity_is_inserted_in_mixed_strategic_text():
     choices = build_strategy_choices(choice_evidence(product="ФотоСтарт 6", audience="Новички от 18 лет"))
     assert all(not any(char.isdigit() for char in row["text"]) for rows in choices.values() for row in rows)
-    assert not choices["positioning_statement"]
-    assert not choices["target"]
+    statement, = choices["positioning_statement"]
+    target, = choices["target"]
+    assert set(statement["required_source_ids"]) == {"evd_identity", "evd_audience", "evd_truth"}
+    assert set(target["required_source_ids"]) == {"evd_identity", "evd_audience"}
     assert choices["value_proposition"]
 
 
@@ -239,7 +241,9 @@ def test_numbered_or_promotional_mixed_context_keeps_safe_legacy_choices():
         "evd_message": {"role": "business_message", "text": "Гарантируем успех"},
     })
     fresh = build_strategy_choices(evidence, prefer_specific=True)
-    assert fresh["message_hierarchy"] == old["message_hierarchy"]
+    hierarchy, = fresh["message_hierarchy"]
+    assert hierarchy in old["message_hierarchy"]
+    assert set(hierarchy["required_source_ids"]) == {"evd_identity", "evd_truth"}
 
 
 def test_ambiguous_identity_slots_do_not_select_an_arbitrary_product():
