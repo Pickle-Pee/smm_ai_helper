@@ -184,7 +184,7 @@ async def new_request(message, state):
     await state.clear()
     clear_old_actions(message.from_user.id)
     await message.answer("Напишите новый запрос одним сообщением. Предыдущие проекты сохранены в истории.",
-                         reply_markup=main_keyboard(), parse_mode=None)
+                         reply_markup=inline([("🖼 Сгенерировать картинку", "generate_image")]), parse_mode=None)
 
 
 async def show_history(message, actor, *, offset=0, source="all", status="all", query=None):
