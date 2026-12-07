@@ -41,7 +41,7 @@ def test_closed_strategy_choices_do_not_turn_verbatim_product_terms_into_unsuppo
         fact("target_or_target_hypothesis", "Взрослые 25–55 лет из ближайших районов, которые ищут плановый визит."),
         fact("product_truth", product),
     )
-    names = ("category", "value_proposition", "message_hierarchy", "offer", "RTB")
+    names = ("category", "value_proposition", "offer", "RTB")
 
     def select(payload, data):
         aliases = data["positioning_support_selection_catalog"]["evidence"]

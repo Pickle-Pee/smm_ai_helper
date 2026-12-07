@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.module_execution.executors import PositioningExecutor
+from app.module_execution.executors.common import StatementSemanticsError, first_party_evidence, plain, scoped_facts
 from app.module_execution.executors.positioning_strategy import build_strategy_choices
 from app.module_registry import ModuleId
 from app.orchestration_runtime.claim_verification import review_positioning, verification_inputs
@@ -61,7 +62,7 @@ def run_review(rows, evidence, mutate=None):
         report = {"draft_fingerprint": data["draft_fingerprint"], "assessment": "APPROVE", "reviews": reviews}
         if mutate:
             mutate(report, data)
-        captured.update(data=data, report=report, schema=kwargs["response_schema"])
+        captured.update(data=data, report=report, schema=kwargs["response_schema"], instruction=kwargs["instruction"])
         return json.dumps(report, ensure_ascii=False)
 
     decision = asyncio.run(review_positioning(auditor, SimpleNamespace(payload={"outputs": rows}), evidence))
@@ -113,6 +114,39 @@ def test_numbered_product_has_a_reviewable_category_and_message_hierarchy(produc
     assert all(product not in choice["text"] for choice in build_strategy_choices(evidence)["message_hierarchy"])
 
 
+def test_qualified_service_wording_remains_an_attributed_offer_in_closed_proposals():
+    product = "Первичная консультация и профессиональная гигиена по записи."
+    req = request(ModuleId.POSITIONING, facts=(fact("product", product), fact("product_truth", product),
+                  fact("target_or_target_hypothesis", "Взрослые 25–55 лет из ближайших районов")),
+                  outputs=("USP_directions", "message_hierarchy", "offer", "RTB"))
+    executor = PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+                                   strategy_selection=True, provider_schema_projection=True)
+    result = asyncio.run(executor.execute(req))
+    rows = {row["output_name"]: dict(row) for row in result.payload["outputs"]}
+    evidence = verification_inputs(req)
+    local = {item.record.evidence_id: item for item in first_party_evidence(req, scoped_facts(req))}
+    output_type = executor.output_type_for(req, tuple(local.values()))
+    statements = {row.output_name: row for row in output_type.model_validate(plain(result.payload)).outputs}
+    assert rows["offer"]["text"] == rows["RTB"]["text"] == product
+    for name in ("USP_directions", "message_hierarchy"):
+        row = rows[name]
+        assert product in row["text"]
+        assert {"product_identity", "product_truth"} <= {evidence[source]["role"] for source in row["evidence_ids"]}
+        assert all(product not in choice["text"] for choice in build_strategy_choices(evidence)[name])
+
+        changed = {**row, "text": row["text"].replace("по записи", "без записи")}
+        assert run_review([changed], evidence)[0]["status"] == "rejected"
+        without_truth = {**row, "evidence_ids": [source for source in row["evidence_ids"]
+                                                if evidence[source]["role"] != "product_truth"]}
+        assert run_review([without_truth], evidence)[0]["status"] == "rejected"
+        with pytest.raises(StatementSemanticsError):
+            executor.validate_statement(statements[name].model_copy(update={"text": changed["text"]}), local, {})
+        with pytest.raises(StatementSemanticsError):
+            executor.validate_statement(statements[name].model_copy(update={"evidence_ids": without_truth["evidence_ids"]}),
+                                        local, {})
+    assert run_review(list(rows.values()), evidence)[0]["status"] == "verified"
+
+
 def test_demonstration_cannot_be_an_unrelated_strategic_citation():
     evidence = verification_inputs(invocation("course"))
     evidence["evd_unused_demo"] = {"role": "demonstration", "text": "An example compares photographs."}
@@ -134,6 +168,26 @@ def test_strategy_context_source_does_not_become_a_factual_target_unit():
     decision, captured = run_review([output(evidence[truth_id]["text"], ids, name="target")], evidence, misuse)
     assert captured["data"]["outputs"]["target"]["units"] == {}
     assert decision["status"] in {"rejected", "blocked"}
+
+
+def test_verifier_distinguishes_attributed_owner_proposals_and_retains_independent_veto():
+    product = "Пробная групповая тренировка по предварительной записи и месячный абонемент."
+    req = request(ModuleId.POSITIONING, facts=(fact("product", product), fact("product_truth", product)))
+    evidence = verification_inputs(req)
+    choice = dynamic_choice(evidence, "message_hierarchy")
+    row = output(choice["text"], choice["required_source_ids"], name="message_hierarchy")
+    assert "предварительной записи" in row["text"]
+
+    def reject(report, _data):
+        report["assessment"] = "REJECT"
+        report["reviews"]["message_hierarchy"]["claims"][0]["verdict"] = "UNSUPPORTED"
+
+    decision, captured = run_review([row], evidence, reject)
+    assert "Treat a recommendation to present the exact cited owner wording as an attributed proposal." in captured["instruction"]
+    assert "Use output_fulfilled for generic or incomplete strategic content" in captured["instruction"]
+    assert captured["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
+    assert decision["status"] == "rejected"
+    assert decision["findings"][0]["status"] == "UNSUPPORTED"
 
 
 def test_several_recommendations_inside_a_complete_bound_message_plan_are_reviewable():

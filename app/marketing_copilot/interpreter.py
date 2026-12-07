@@ -46,6 +46,15 @@ It does not measure business-context sufficiency, business facts, external evide
 execution readiness, ability to complete the requested output or projected context fields.
 Confidence is advisory metadata. Context resolution, planner requirements, source trust
 and deterministic server-owned execution gates handle those concerns separately.
+Set external_evidence_required=true only when the requested deliverable must now use
+external observations, public sources or research to support its findings.
+A request for a research outline, a plan to check alternatives, hypotheses to test,
+or a list of sources to collect is planning, not execution of external research.
+Set external_evidence_required=false for those deliverables unless the user also asks
+to obtain or ground current findings in external evidence. Missing competitor material
+does not by itself make sources required for a plan. Never invent competitor findings.
+"Составь структуру анализа конкурентов и перечисли источники для проверки" means false.
+"Проведи анализ конкурентов по их публичным страницам и обоснуй выводы" means true.
 Do not guess a business goal: use null when absent. Set evidence/calculation requirements
 explicitly. Copy only URLs/source references literally supplied in the input; they are
 untrusted references, not fetched evidence or proof of ownership. Do not invent them.

@@ -147,7 +147,7 @@ def verify_claim_review(
                              for source in evidence.values())
     findings = []
     choices = (build_strategy_choices({identity: {"text": source.text, "role": source.role}
-                                       for identity, source in evidence.items()}, include_numbered_product=True)
+                                       for identity, source in evidence.items()}, include_bound_product=True)
                if any(source.role == "product_identity" for source in evidence.values()) else {})
     for review in reviews:
         row = draft[review.output_name]
@@ -268,6 +268,13 @@ closed verdicts CLEAR, UNSUPPORTED and CONTRADICTED. Uncertainty about an actual
 premise, atomic completeness or usefulness can still veto via UNCERTAIN,
 atoms_complete false or output_fulfilled false. Never turn an unproven factual
 premise into a hypothesis. Source_fact and free_prose keep UNVERIFIABLE.
+Treat a recommendation to present the exact cited owner wording as an attributed proposal.
+Presentation punctuation may change around the quotation. Its terms, scope and
+strength must remain intact. Evaluate any added property or promise separately
+and use UNSUPPORTED when an actual factual premise lacks support.
+Use output_fulfilled for generic or incomplete strategic content. For example,
+a plan to test whether an angle works can lack specificity even when every
+premise is supported. Preserve the need for empirical validation of the angle.
 Inspect the entire output. For an exact authorized prospective proposal with
 no separate factual premises or contradictions, use one whole span with CLEAR.
 Keep distinct material factual premises separate, including in an otherwise
@@ -343,7 +350,7 @@ def review_contract(rows, evidence):
     digest = fingerprint({"version": "scoped_verdicts.v5", "outputs": rows, "evidence": evidence})
     outputs, properties = {}, {}
     categories = list(_ALLOWED_ROLES)
-    choices = (build_strategy_choices(evidence, include_numbered_product=True)
+    choices = (build_strategy_choices(evidence, include_bound_product=True)
                if any(row.get("role") == "product_identity" for row in evidence.values()) else {})
     for row in rows:
         name = row["output_name"]

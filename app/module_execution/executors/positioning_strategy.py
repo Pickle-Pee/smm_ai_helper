@@ -8,6 +8,7 @@ semantic acceptance must still assess relevance and distinctness separately.
 
 import re
 
+from .numeric_quantity import has_numeric_quantity
 from .positioning_assurance import has_product_assurance
 
 
@@ -43,7 +44,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True, include_numbered_product=True).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True, include_bound_product=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -199,23 +200,38 @@ _NUMBERED_PRODUCT_TEMPLATES = {
 }
 
 
+_QUALIFIED_PRODUCT_TEMPLATES = {
+    "USP_directions": "Проверить разные подачи предложения владельца «{product}» "
+                      "с сохранением всех условий. Подача через вопрос: «Вам подходят эти условия?» "
+                      "и затем полное предложение. Прямая подача: начать с дословного предложения, "
+                      "затем предложить действие «Уточнить условия предложения».",
+    "message_hierarchy": _NUMBERED_PRODUCT_TEMPLATES["message_hierarchy"],
+}
+BOUND_PRODUCT_OUTPUTS = _NUMBERED_PRODUCT_TEMPLATES.keys() | _QUALIFIED_PRODUCT_TEMPLATES.keys()
+
+
 def _single_source(evidence, role):
     rows = [(identity, row["text"]) for identity, row in sorted(evidence.items())
             if row.get("role") == role and type(row.get("text")) is str and row["text"].strip()]
     return rows[0] if len(rows) == 1 else None
 
 
-def numbered_product_choice(evidence, output_name):
+def bound_product_choice(evidence, output_name):
     """Quote an entire owner assertion in a fixed proposal bound to both sources."""
-    template = _NUMBERED_PRODUCT_TEMPLATES.get(output_name)
-    if template is None:
+    if output_name not in BOUND_PRODUCT_OUTPUTS:
         return None
     product = _single_source(evidence, "product_identity")
     truth = _single_source(evidence, "product_truth")
     if not product or not truth or product[1] != truth[1]:
         return None
     value = truth[1]
-    if not any(char.isdigit() for char in value) or has_product_assurance(value):
+    if has_product_assurance(value):
+        if has_numeric_quantity(value) or any(mark in value for mark in "«»\n\r"):
+            return None
+        template = _QUALIFIED_PRODUCT_TEMPLATES.get(output_name)
+    else:
+        template = _NUMBERED_PRODUCT_TEMPLATES.get(output_name) if any(char.isdigit() for char in value) else None
+    if template is None or has_product_assurance(template) or has_numeric_quantity(template):
         return None
     text = template.format(product=value)
     if len(text) > 4000:
@@ -224,7 +240,7 @@ def numbered_product_choice(evidence, output_name):
 
 
 def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
-                           include_numbered_product=False) -> dict[str, tuple[dict, ...]]:
+                           include_bound_product=False) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -356,10 +372,10 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
-    if include_numbered_product:
-        for name in _NUMBERED_PRODUCT_TEMPLATES:
-            if numbered_choice := numbered_product_choice(evidence, name):
-                choices[name].append(numbered_choice)
+    if include_bound_product:
+        for name in BOUND_PRODUCT_OUTPUTS:
+            if choice := bound_product_choice(evidence, name):
+                choices[name].append(choice)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
