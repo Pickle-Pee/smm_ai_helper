@@ -396,7 +396,8 @@ class GraphExecutionService:
         if finished:
             names += ("outcome", "outcome_unknown", "status", "request_id", "response_id", "incomplete_reason", "failure_reason",
                       "usage_state", "token_usage_state", "input_tokens", "output_tokens", "reasoning_tokens",
-                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state", "duration_ms", "http_status")
+                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state",
+                      "duration_ms", "http_status", "request_not_sent")
         receipt = {name: fields[name] for name in names if name in fields}
         async with self.sessions() as session, session.begin():
             active = await self._active(session, item)

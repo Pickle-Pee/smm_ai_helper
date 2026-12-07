@@ -77,7 +77,7 @@ async def invoke(service, store):
         return await chat([{"role": "user", "content": SECRET}], "test-model", max_output_tokens=4000)
 
 
-@pytest.mark.parametrize("mode", [503, 408, "timeout", "network", "incomplete"])
+@pytest.mark.parametrize("mode", [429, 500, 502, 503, 504, 408, "connect", "timeout", "network", "incomplete"])
 def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
     store = Storage()
     sends = []
@@ -85,6 +85,8 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
         assert store.active_transactions == 0
         assert store.run.input_json["responses_retry"]["calls"][-1]["outcome"] == "reserved"
         sends.append(request)
+        if mode == "connect":
+            raise httpx.ConnectError(SECRET, request=request)
         if mode == "timeout":
             raise httpx.ReadTimeout(SECRET, request=request)
         if mode == "network":
@@ -99,7 +101,7 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
             await invoke(service, store)
         assert len(sends) == 1
         retry, reason = await service.retry_decision(store.item, caught.value, True)
-        assert retry is (mode in (503, "incomplete"))
+        assert retry is (mode in (429, "connect", "incomplete"))
         if retry:
             for _ in range(2):
                 service = store.restart()
@@ -122,6 +124,10 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
         assert all(c["node_id"] == "node" and c["module_execution_id"] == store.item.job_id for c in calls)
         if mode == "incomplete":
             assert calls[0]["output_tokens_usage_state"] == "reported_zero"
+        if mode == "connect":
+            assert calls[0]["request_not_sent"] is True
+        if mode in (500, 502, 503, 504):
+            assert calls[0]["outcome"] == "unknown"
         if mode == 408:
             assert calls[0]["request_id"] == "req_governance"
         assert SECRET not in str(calls) and SECRET not in caplog.text
@@ -215,7 +221,7 @@ def test_contract_error_cannot_reveal_transient_cause():
     assert not decision(error)[0]
 
 
-@pytest.mark.parametrize("mode", [400, 401, "refusal", "ordinary_incomplete", "invalid"])
+@pytest.mark.parametrize("mode", [400, 401, 503, "refusal", "ordinary_incomplete", "invalid"])
 def test_restart_after_terminal_receipt_never_repeats(monkeypatch, mode):
     store = Storage()
     sends = []
@@ -243,7 +249,7 @@ def test_persisted_stop_decision_is_respected_after_restart(monkeypatch):
     sends = []
     def respond(request):
         sends.append(request)
-        return httpx.Response(503, json={})
+        return httpx.Response(429, json={})
     install_transport(monkeypatch, respond)
     async def exercise():
         service = store.service()
@@ -255,6 +261,15 @@ def test_persisted_stop_decision_is_respected_after_restart(monkeypatch):
             await invoke(store.restart(), store)
         assert len(sends) == 1
     asyncio.run(exercise())
+
+
+def test_legacy_gateway_error_receipt_blocks_replay():
+    policy = new_policy(1, 12000)
+    policy["calls"].append({"node_id": "node", "outcome": "http_error", "http_status": 503,
+                            "outcome_unknown": False, "retry_decision": "retry_explicit_http",
+                            "max_output_tokens": 4000})
+    with pytest.raises(RetryGovernanceError, match="requires_owner_decision"):
+        reserve(policy, {"node_id": "node", "max_output_tokens": 4000})
 
 
 def test_reservation_database_failure_prevents_send(monkeypatch):

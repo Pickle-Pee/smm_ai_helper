@@ -17,6 +17,7 @@ from .positioning_assurance import (
     supports_no_equipment_purchase,
 )
 from .intelligence_common import require_supported_numbers, supported_text
+from .positioning_strategy import numbered_product_choice, strategy_evidence
 from .claim_support import assertion_support
 from .schemas import (
     PositioningOutput, PositioningWithoutAlternativeOutput, PositioningWithoutJobOutput,
@@ -252,7 +253,7 @@ demonstration support flags are required false; false never cancels a primary
 selection. Keep RTB's separate source and additional-support choices explicit."""
 
     def model_input_for(self, request, data, evidence, parents):
-        from .positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, strategy_evidence, strategy_selection_catalog
+        from .positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, strategy_selection_catalog
 
         if self._strategy_selection:
             catalog = strategy_selection_catalog(evidence)
@@ -425,7 +426,16 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if statement.output_name in PRODUCT_OUTPUTS:
             if not any(local[e].input_key in PRODUCT_CATEGORIES for e in statement.evidence_ids):
                 raise StatementSemanticsError(SemanticRule.PRODUCT_CLAIM_REQUIRES_TRUTH)
-        require_supported_numbers(statement.text, supported_text(statement, local, parents))
+        try:
+            require_supported_numbers(statement.text, supported_text(statement, local, parents))
+        except StatementSemanticsError:
+            # In the closed strategy wire every digit in this exact server-rendered
+            # proposal comes from the complete cited owner assertion.
+            choice = (numbered_product_choice(strategy_evidence(local.values()), statement.output_name)
+                      if self._strategy_selection else None)
+            if (choice is None or statement.text != choice["text"]
+                    or not set(choice["required_source_ids"]).issubset(statement.evidence_ids)):
+                raise
         if statement.output_name == "RTB" or has_product_assurance(statement.text):
             proof = statement.model_copy(update={
                 "evidence_ids": [e for e in statement.evidence_ids if local[e].input_key in PRODUCT_CATEGORIES],

@@ -210,16 +210,16 @@ def test_success_or_cancellation_receipt_failure_retains_lease_then_fences_old_o
 
 
 @pytest.mark.parametrize("stage", ["decision", "failure"])
-def test_explicit_503_retry_after_rollback_is_bounded_and_releases_lease(mvp_database, monkeypatch, stage):
+def test_explicit_429_retry_after_rollback_is_bounded_and_releases_lease(mvp_database, monkeypatch, stage):
     async def exercise():
         service, clock, rid, owner = await setup(mvp_database, production_model_call, responses_governance=True)
         jid = module_job_id(rid, 1, "competitor_analysis")
-        sends = provider(monkeypatch, 503)
+        sends = provider(monkeypatch, 429)
         try:
             async with fault(mvp_database, rid, stage, "commit"):
                 with pytest.raises(httpx.HTTPStatusError) as caught:
                     await ModuleGraphWorker(service).once(jid)
-            assert caught.value.response.status_code == 503
+            assert caught.value.response.status_code == 429
             assert (await persisted(mvp_database, rid, jid))[0].status == "running"
             replacement = restarted(mvp_database, service, clock)
             assert await replacement.claim(jid) is None

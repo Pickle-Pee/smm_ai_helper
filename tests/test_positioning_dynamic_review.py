@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -76,6 +77,40 @@ def test_dynamic_choice_with_all_dependencies_is_reviewable(case):
     assert decision["status"] == "verified"
     assert choice in captured["data"]["outputs"]["value_proposition"]["strategy_choices"]
     assert set(choice["required_source_ids"]) <= captured["data"]["outputs"]["value_proposition"]["evidence"].keys()
+
+
+@pytest.mark.parametrize("product", [
+    "Группа неполного дня для детей 3–5 лет. Пробный визит по записи.",
+    "Ремонт коммерческих помещений 50–300 м² с выездом на замер.",
+    "Набор многоразовых сетчатых мешочков для покупок, 4 штуки в наборе.",
+    "Выездная оцифровка семейных фотонегативов 35 мм с выдачей защищённой ссылки.",
+])
+def test_numbered_product_has_a_reviewable_category_and_message_hierarchy(product):
+    req = request(ModuleId.POSITIONING, facts=(fact("product", product), fact("product_truth", product),
+                  fact("target_or_target_hypothesis", "Владельцы, которым подходят условия предложения")),
+                  outputs=("category", "message_hierarchy", "offer", "RTB"))
+    executor = PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+                                   strategy_selection=True, provider_schema_projection=True)
+    result = asyncio.run(executor.execute(req))
+    rows = [dict(row) for row in result.payload["outputs"]]
+    evidence = verification_inputs(req)
+    required_roles = {"product_identity", "product_truth"}
+    for row in rows[:2]:
+        assert product in row["text"]
+        assert required_roles <= {evidence[source]["role"] for source in row["evidence_ids"]}
+    assert rows[2]["text"] == rows[3]["text"] == product
+    decision, _ = run_review(rows, evidence)
+    assert decision["status"] == "verified"
+
+    changed_hierarchy = {**rows[1], "text": re.sub(r"\d", "9", rows[1]["text"], count=1)}
+    decision, _ = run_review([changed_hierarchy], evidence)
+    assert decision["status"] == "rejected"
+
+    without_truth = {**rows[1], "evidence_ids": [source for source in rows[1]["evidence_ids"]
+                                                if evidence[source]["role"] != "product_truth"]}
+    decision, _ = run_review([without_truth], evidence)
+    assert decision["status"] == "rejected"
+    assert all(product not in choice["text"] for choice in build_strategy_choices(evidence)["message_hierarchy"])
 
 
 def test_demonstration_cannot_be_an_unrelated_strategic_citation():

@@ -8,6 +8,8 @@ semantic acceptance must still assess relevance and distinctness separately.
 
 import re
 
+from .positioning_assurance import has_product_assurance
+
 
 STRATEGY_SOURCE_ROLES = {
     "product": "product_identity",
@@ -41,7 +43,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True, include_numbered_product=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -188,7 +190,41 @@ def _quoted(text: str) -> str:
     return "«" + text.strip().removesuffix(".").rstrip() + "»"
 
 
-def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) -> dict[str, tuple[dict, ...]]:
+_NUMBERED_PRODUCT_TEMPLATES = {
+    "category": "Рабочая категория по формулировке владельца — «{product}». "
+                "Проверить, так ли аудитория описывает предложение при поиске.",
+    "message_hierarchy": "Начать сообщение с предложения владельца: «{product}». "
+                         "Затем показать полные условия из блока предложения. "
+                         "Завершить призывом «Уточнить условия предложения».",
+}
+
+
+def _single_source(evidence, role):
+    rows = [(identity, row["text"]) for identity, row in sorted(evidence.items())
+            if row.get("role") == role and type(row.get("text")) is str and row["text"].strip()]
+    return rows[0] if len(rows) == 1 else None
+
+
+def numbered_product_choice(evidence, output_name):
+    """Quote an entire owner assertion in a fixed proposal bound to both sources."""
+    template = _NUMBERED_PRODUCT_TEMPLATES.get(output_name)
+    if template is None:
+        return None
+    product = _single_source(evidence, "product_identity")
+    truth = _single_source(evidence, "product_truth")
+    if not product or not truth or product[1] != truth[1]:
+        return None
+    value = truth[1]
+    if not any(char.isdigit() for char in value) or has_product_assurance(value):
+        return None
+    text = template.format(product=value)
+    if len(text) > 4000:
+        return None
+    return {"text": text, "required_source_ids": sorted((product[0], truth[0]))}
+
+
+def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
+                           include_numbered_product=False) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -205,20 +241,17 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
     identity_dependencies = ()
 
     def add(name, text, identities=()):
-        # Existing executor numeric provenance rules still apply. Avoid creating
-        # a known-invalid mixed strategic sentence from numbered product names.
-        if len(text) > 4000 or any(char.isdigit() for char in text):
+        # Mixed strategy prose cannot serve as the verbatim source required
+        # by the executor for product assurances. Keep those terms in SOURCE.
+        if len(text) > 4000 or any(char.isdigit() for char in text) or has_product_assurance(text):
             return
         item = {"text": text, "required_source_ids": sorted(set((*identity_dependencies, *identities)))}
         if item not in choices[name]:
             choices[name].append(item)
 
-    def single(role):
-        rows = [(identity, row["text"]) for identity, row in sorted(evidence.items())
-                if row.get("role") == role and type(row.get("text")) is str and row["text"].strip()]
-        return rows[0] if len(rows) == 1 else None
-
-    product, audience, truth = single("product_identity"), single("audience"), single("product_truth")
+    product, audience, truth = (_single_source(evidence, role) for role in (
+        "product_identity", "audience", "product_truth",
+    ))
     if product:
         identity_dependencies = (product[0],)
     terms = (truth[0],) if truth else ()
@@ -274,16 +307,13 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
         add("positioning_statement", f"Рекомендуемая территория позиционирования для проверки — {angle}.", terms)
 
     legacy_lengths = {name: len(options) for name, options in choices.items()}
-    need, alternative, message = (single(role) for role in (
+    need, alternative, message = (_single_source(evidence, role) for role in (
         "customer_need", "current_alternative", "business_message",
     ))
     # These are prospective uses of literal owner inputs. None of the three
     # context roles authorizes an independently observed or product fact.
-    from .positioning_assurance import has_product_assurance
-
     def specific(name, text, *sources):
-        if not has_product_assurance(text):
-            add(name, text, (*terms, *(source[0] for source in sources)))
+        add(name, text, (*terms, *(source[0] for source in sources)))
 
     if product:
         product_label = _quoted(product[1])
@@ -326,6 +356,10 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
+    if include_numbered_product:
+        for name in _NUMBERED_PRODUCT_TEMPLATES:
+            if numbered_choice := numbered_product_choice(evidence, name):
+                choices[name].append(numbered_choice)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
