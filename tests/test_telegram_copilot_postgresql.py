@@ -223,9 +223,9 @@ def test_telegram_sync_real_api_saves_receipt_without_graph_run(mvp_database, mo
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("requires_scope_classification", [False, True])
+@pytest.mark.parametrize("format_case", ["with_heading", "without_heading", "production_retest"])
 def test_followup_changes_telegram_reply_format_using_saved_chat_context(
-    mvp_database, monkeypatch, requires_scope_classification,
+    mvp_database, monkeypatch, format_case,
 ):
     import importlib
 
@@ -244,13 +244,18 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
     first = "Обсудим продвижение библиотеки: сравни два способа отправить уведомления. Только таблица."
     revision = ("Теперь смени формат: по той же задаче дай один совет одним предложением "
                 "и не длиннее 12 слов. Без таблицы, списка, заголовка и пояснений.")
-    if requires_scope_classification:
+    if format_case == "without_heading":
         revision = revision.replace(", заголовка", "")
     table = "Канал | Когда\nПочта | За сутки"
+    if format_case == "production_retest":
+        first = ("Для вымышленной службы доставки книг сравни Telegram и электронную почту. "
+                 "Ответь только таблицей из 3 столбцов и 2 строк данных.")
+        revision = "Теперь смени формат по той же задаче: один совет одним предложением до 12 слов."
+        table = "Канал | Плюс | Минус\nTelegram | Скорость | Подписка\nПочта | Охват | Задержка"
     advice = "Отправляйте читателям одно письмо за сутки до события."
     initial_intent = intent_model(IntentKind.CONVERSATION)
     unclear_intent = intent_model(IntentKind.CONVERSATION, ambiguous=True)
-    classifier = AsyncMock(side_effect=[initial_intent.return_value, unclear_intent.return_value, unclear_intent.return_value])
+    classifier = AsyncMock(side_effect=[initial_intent.return_value] + [unclear_intent.return_value] * 3)
     api = build_production_copilot_api(sessions=mvp_database, queue=queue(), intent_model=classifier)
     app = application(api)
     chat_router = importlib.import_module("app.routers.chat_router")
@@ -267,7 +272,8 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
     monkeypatch.setattr("bot.handlers.chat._chat_action_indicator", AsyncMock())
     async def classify_scope(*, messages, **kwargs):
         context = json.loads(messages[1]["content"])
-        return json.dumps({"in_scope": context.get("previous_user_text") == first}), None
+        return json.dumps({"in_scope": format_case != "production_retest"
+                           and context.get("previous_user_text") == first}), None
 
     scope_model = AsyncMock(side_effect=classify_scope)
     monkeypatch.setattr("app.services.scope_guard.openai_chat", scope_model)
@@ -279,6 +285,7 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
 
     async def check():
         actor = int(uuid.uuid4().hex[:12], 16)
+        other_actor = int(uuid.uuid4().hex[:12], 16)
         fsm = context(actor)
         first_msg, second_msg = message(first, mid=1, actor=actor), message(revision, mid=2, actor=actor)
         scope = f"tg:{actor}:new:0"
@@ -291,7 +298,9 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
             await flow.receive(second_msg, fsm)
             assert second_msg.answer.await_count == 2
             assert classifier.await_count == answer_model.await_count == 2
-            if requires_scope_classification:
+            if format_case == "production_retest":
+                scope_model.assert_not_awaited()
+            elif format_case == "without_heading":
                 scope_model.assert_awaited_once()
                 assert json.loads(scope_model.call_args.kwargs["messages"][1]["content"]) == {
                     "user_text": revision, "previous_user_text": first,
@@ -314,11 +323,19 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
             await flow.receive(new_turn, fsm)
             assert "пришлите уточнённый запрос" in text_sent(new_turn)
             assert answer_model.await_count == 2
+            if format_case == "production_retest":
+                await brand(mvp_database, other_actor, CONTEXT)
+                foreign_turn = message(revision, mid=1, actor=other_actor)
+                await flow.receive(foreign_turn, context(other_actor))
+                assert "пришлите уточнённый запрос" in text_sent(foreign_turn)
+                assert answer_model.await_count == 2
+                scope_model.assert_not_awaited()
         finally:
             async with mvp_database() as db, db.begin():
                 await db.execute(delete(Message).where(Message.user_id == scope))
                 await db.execute(delete(Conversation).where(Conversation.user_id == scope))
             await remove_actor(mvp_database, actor)
+            await remove_actor(mvp_database, other_actor)
 
     asyncio.run(check())
 

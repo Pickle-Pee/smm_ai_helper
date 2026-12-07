@@ -43,6 +43,11 @@ _SAME_TASK = re.compile(
     r"\b(?:по\s+той\s+же\s+задаче|на\s+ту\s+же\s+тему|предыдущ\w*\s+ответ\w*|"
     r"(?:the\s+)?same\s+(?:task|topic)|(?:the\s+)?previous\s+answer)\b"
 )
+_FORMAT_ONLY_FOLLOWUP = re.compile(
+    r"(?:теперь[\s,]+)?(?:смени|измени|поменяй)(?:те)?\s+формат"
+    r"(?:\s+по той же задаче\s*:\s*|\s*:\s*по той же задаче\s+)"
+    r"(?:дай(?:те)?\s+)?один\s+совет\s+одним\s+предложением\s+до\s+[1-9][0-9]{0,2}\s+слов\.?"
+)
 _PLAIN_PROSE = re.compile(r"\b(?:без\s+таблиц\w*,\s*списк\w*|without\s+tables?\s+(?:or|and)\s+lists?)\b")
 _LIST_ITEM = re.compile(r"^(?:[-•*]|\d{1,2}[.)])\s+\S")
 _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)")
@@ -98,6 +103,10 @@ class RequestedReplyFormat:
     def asks_to_reformat_prior_answer(text: str) -> bool:
         normalized = text.strip().casefold()
         return bool(_CHANGE_FORMAT.match(normalized) and _SAME_TASK.search(normalized))
+
+    @staticmethod
+    def is_format_only_followup(text: str) -> bool:
+        return bool(_FORMAT_ONLY_FOLLOWUP.fullmatch(text.strip().casefold()))
 
     @property
     def separates_action_and_points(self) -> bool:

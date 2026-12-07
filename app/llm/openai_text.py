@@ -20,7 +20,6 @@ log = logging.getLogger(__name__)
 # HTTP 408 may describe an unknown execution outcome; leave retry to the owner.
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_LEGACY_POSTS = 3
-PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class ModelResponseFailureReason(str, Enum):
@@ -307,7 +306,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             try:
                 # Connect/pool faults occur before any request can reach the
                 # provider. Other transport failures leave completion unknown.
-                receipt = {**fields, "request_not_sent": isinstance(primary_error, PRE_SEND_ERRORS)}
+                receipt = {**fields, "request_not_sent": isinstance(
+                    primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
                 if len(hooks) == 3 and outcome == "success":
                     await hooks[1](receipt, _single_attempt_output(data), payload)
                 else:

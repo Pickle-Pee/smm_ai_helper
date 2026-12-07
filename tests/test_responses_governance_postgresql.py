@@ -210,22 +210,29 @@ def test_success_or_cancellation_receipt_failure_retains_lease_then_fences_old_o
 
 
 @pytest.mark.parametrize("stage", ["decision", "failure"])
-def test_explicit_429_retry_after_rollback_is_bounded_and_releases_lease(mvp_database, monkeypatch, stage):
+@pytest.mark.parametrize("status", [429, 503])
+def test_http_retry_after_rollback_preserves_submission_fence(mvp_database, monkeypatch, stage, status):
     async def exercise():
         service, clock, rid, owner = await setup(mvp_database, production_model_call, responses_governance=True)
         jid = module_job_id(rid, 1, "competitor_analysis")
-        sends = provider(monkeypatch, 429)
+        sends = provider(monkeypatch, status)
         try:
             async with fault(mvp_database, rid, stage, "commit"):
                 with pytest.raises(httpx.HTTPStatusError) as caught:
                     await ModuleGraphWorker(service).once(jid)
-            assert caught.value.response.status_code == 429
+            assert caught.value.response.status_code == status
             assert (await persisted(mvp_database, rid, jid))[0].status == "running"
             replacement = restarted(mvp_database, service, clock)
             assert await replacement.claim(jid) is None
             clock.tick()
             assert await ModuleGraphWorker(replacement).once(jid)
             run, lease, markers = await persisted(mvp_database, rid, jid)
+            if status == 503:
+                assert run.status == "failed" and lease.attempts == 2 and markers == 0
+                assert lease.claim_token is lease.lease_until is None and len(sends) == 1
+                call, = run.input_json["responses_retry"]["calls"]
+                assert call["outcome"] == "unknown" and call["outcome_unknown"] is True
+                return
             assert run.status == "queued" and lease.claim_token is lease.lease_until is None and markers == 0
             assert not await ModuleGraphWorker(replacement).once(jid)
             clock.tick(11)

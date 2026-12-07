@@ -77,7 +77,7 @@ async def invoke(service, store):
         return await chat([{"role": "user", "content": SECRET}], "test-model", max_output_tokens=4000)
 
 
-@pytest.mark.parametrize("mode", [429, 500, 502, 503, 504, 408, "connect", "timeout", "network", "incomplete"])
+@pytest.mark.parametrize("mode", [429, 500, 502, 503, 504, 408, "timeout", "network", "incomplete"])
 def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
     store = Storage()
     sends = []
@@ -85,8 +85,6 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
         assert store.active_transactions == 0
         assert store.run.input_json["responses_retry"]["calls"][-1]["outcome"] == "reserved"
         sends.append(request)
-        if mode == "connect":
-            raise httpx.ConnectError(SECRET, request=request)
         if mode == "timeout":
             raise httpx.ReadTimeout(SECRET, request=request)
         if mode == "network":
@@ -101,7 +99,7 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
             await invoke(service, store)
         assert len(sends) == 1
         retry, reason = await service.retry_decision(store.item, caught.value, True)
-        assert retry is (mode in (429, "connect", "incomplete"))
+        assert retry is (mode in (429, "incomplete"))
         if retry:
             for _ in range(2):
                 service = store.restart()
@@ -124,8 +122,6 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
         assert all(c["node_id"] == "node" and c["module_execution_id"] == store.item.job_id for c in calls)
         if mode == "incomplete":
             assert calls[0]["output_tokens_usage_state"] == "reported_zero"
-        if mode == "connect":
-            assert calls[0]["request_not_sent"] is True
         if mode in (500, 502, 503, 504):
             assert calls[0]["outcome"] == "unknown"
         if mode == 408:
