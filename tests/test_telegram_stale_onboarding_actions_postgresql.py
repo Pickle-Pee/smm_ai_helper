@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 from aiogram import Bot, types
 from aiogram.methods import EditMessageText, SendMessage
 from sqlalchemy import delete, func, select
@@ -14,6 +15,7 @@ from app.main import app
 from app.models import BrandProfile, Job, User
 from app.routers.workflows import workflow
 from bot import backend, project_navigation as nav
+from bot.keyboards import main_menu_kb
 from bot.main import create_dispatcher
 from tests.postgresql_support import mvp_database
 from tests.test_telegram_navigation import OfflineProjects, close_dispatcher, update
@@ -21,7 +23,8 @@ from tests.test_web_auth_postgresql import actors
 from tests.test_web_session_http import client
 
 
-def test_previously_issued_image_button_resumes_partial_onboarding(mvp_database, actors, monkeypatch):
+@pytest.mark.parametrize("action", ["generate_image", "agent_strategy"])
+def test_previously_issued_action_resumes_partial_onboarding(mvp_database, actors, monkeypatch, action):
     actor = actors[0]
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "onboarding-test-bot")
     monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", False)
@@ -63,13 +66,18 @@ def test_previously_issued_image_button_resumes_partial_onboarding(mvp_database,
             dispatcher, bot = create_dispatcher(), Bot("123456:offline-token")
             state = dispatcher.fsm.get_context(bot=bot, chat_id=actor, user_id=actor)
             try:
-                # The previously valid UI creates the markup itself.
-                new = update(1, "/new", actor=actor)
-                await dispatcher.feed_update(bot, new)
-                button = next(button for row in sent[-1].reply_markup.inline_keyboard for button in row)
-                sent_message = new.message.model_copy(update={
+                entry = update(1, "/new" if action == "generate_image" else "/start", actor=actor)
+                if action == "generate_image":
+                    await dispatcher.feed_update(bot, entry)
+                    markup = sent[-1].reply_markup
+                else:
+                    # The old /start handler emitted this keyboard before the project menu.
+                    markup = main_menu_kb()
+                button = next(button for row in markup.inline_keyboard for button in row
+                              if button.callback_data == action)
+                sent_message = entry.message.model_copy(update={
                     "message_id": 41, "from_user": types.User(id=bot.id, is_bot=True, first_name="Bot"),
-                    "reply_markup": sent[-1].reply_markup,
+                    "reply_markup": markup,
                 })
 
                 monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", True)
@@ -85,8 +93,8 @@ def test_previously_issued_image_button_resumes_partial_onboarding(mvp_database,
                 async with mvp_database() as db:
                     before = await db.scalar(select(func.count()).select_from(Job))
 
-                callback = types.CallbackQuery(id="previous-image-button", chat_instance="private-chat",
-                    from_user=new.message.from_user, message=sent_message, data=button.callback_data)
+                callback = types.CallbackQuery(id="previous-generation-button", chat_instance="private-chat",
+                    from_user=entry.message.from_user, message=sent_message, data=button.callback_data)
                 await dispatcher.feed_update(bot, types.Update(update_id=4, callback_query=callback))
 
                 assert (await api.get(onboarding, headers=headers)).json() == {"step": "audience"}
