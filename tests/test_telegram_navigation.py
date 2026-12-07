@@ -247,6 +247,59 @@ def test_new_request_clears_fsm_only_after_confirmed_backend_deactivation(monkey
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("command", [nav.NEW, "/new"])
+@pytest.mark.parametrize("onboarding_step", ["ready", "product"])
+def test_new_request_exposes_image_wizard_after_onboarding(monkeypatch, command, onboarding_step):
+    from app.config import settings
+    from bot.handlers.agent_flow import ImageStates
+    from bot.main import create_dispatcher
+
+    fake = OfflineProjects()
+    fake.active = fake.catalog["g:" + RID]
+    sent = AsyncMock(return_value=SimpleNamespace(message_id=42))
+
+    async def request(method, path, actor, *, payload=None):
+        if (method, path) == ("GET", "/workflows/onboarding"):
+            return {"step": onboarding_step}
+        return await fake.request(method, path, actor, payload=payload)
+
+    monkeypatch.setattr(Bot, "__call__", sent)
+    monkeypatch.setattr(backend, "request", request)
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_MODE", "all-users")
+
+    async def check():
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        try:
+            command_update = update(1, command)
+            await dp.feed_update(bot, command_update)
+            markups = [call.args[0].reply_markup for call in sent.call_args_list]
+            image_actions = [button for markup in markups if isinstance(markup, types.InlineKeyboardMarkup)
+                             for row in markup.inline_keyboard for button in row
+                             if button.callback_data == "generate_image"]
+            state = dp.fsm.get_context(bot=bot, chat_id=123, user_id=123)
+            if onboarding_step != "ready":
+                assert not image_actions and not fake.calls
+                assert await state.get_state() is None
+                return
+            assert len(image_actions) == 1 and fake.active is None
+            callback_message = command_update.message.model_copy(update={
+                "message_id": 42, "from_user": types.User(id=bot.id, is_bot=True, first_name="Bot"),
+            })
+            event = types.CallbackQuery(id="image-click", chat_instance="private-chat",
+                from_user=command_update.message.from_user, message=callback_message, data=image_actions[0].callback_data)
+            await dp.feed_update(bot, types.Update(update_id=2, callback_query=event))
+            assert await state.get_state() == ImageStates.waiting_platform.state
+            assert not fake.generations
+            assert [(method, path.split("?", 1)[0]) for method, path, *_ in fake.calls] == [
+                ("GET", "/projects/context"), ("POST", "/projects/context"), ("GET", "/projects/context"),
+            ]
+        finally:
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(check())
+
+
 def test_confirmed_context_switch_invalidates_old_global_action_tokens(monkeypatch):
     fake = OfflineProjects()
     monkeypatch.setattr(backend, "request", fake.request)
