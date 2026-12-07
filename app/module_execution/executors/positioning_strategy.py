@@ -14,6 +14,9 @@ STRATEGY_SOURCE_ROLES = {
     "target_or_target_hypothesis": "audience",
     "product_truth": "product_truth",
     "existing_proof": "demonstration",
+    "customer_job_or_need": "customer_need",
+    "relevant_alternative": "current_alternative",
+    "message": "business_message",
 }
 
 
@@ -38,7 +41,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -185,7 +188,7 @@ def _quoted(text: str) -> str:
     return "«" + text.strip().removesuffix(".").rstrip() + "»"
 
 
-def build_strategy_choices(evidence: dict[str, dict]) -> dict[str, tuple[dict, ...]]:
+def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -266,4 +269,57 @@ def build_strategy_choices(evidence: dict[str, dict]) -> dict[str, tuple[dict, .
             f"с акцентом на теме «{angle}»; ценность акцента требует проверки.", (*terms, audience[0]))
     else:
         add("positioning_statement", f"Рекомендуемая территория позиционирования для проверки — {angle}.", terms)
+
+    legacy_lengths = {name: len(options) for name, options in choices.items()}
+    need, alternative, message = (single(role) for role in (
+        "customer_need", "current_alternative", "business_message",
+    ))
+    # These are prospective uses of literal owner inputs. None of the three
+    # context roles authorizes an independently observed or product fact.
+    from .positioning_assurance import has_product_assurance
+
+    def specific(name, text, *sources):
+        if not has_product_assurance(text):
+            add(name, text, (*terms, *(source[0] for source in sources)))
+
+    if product:
+        product_label = _quoted(product[1])
+        specific("category", f"Рабочая категория для проверки — {product_label}; "
+                 "проверить, так ли аудитория описывает предложение при поиске.")
+        if need and audience:
+            audience_label, job = _quoted(audience[1]), _quoted(need[1])
+            specific("demand_context", f"Рабочая гипотеза ситуации спроса: {audience_label} может рассматривать "
+                     f"{product_label}, когда возникает задача {job}; проверить этот триггер в беседах.", audience, need)
+            specific("JTBD_frame", f"Рабочая гипотеза задачи для {audience_label} — {job}; "
+                     "проверить формулировку по реальным рассказам о выборе.", audience, need)
+            specific("value_proposition", f"Для {audience_label} проверить ценность {product_label} в задаче {job}; "
+                     "в предложении указать полные условия, а результат проверить по реакции аудитории.", audience, need)
+            specific("positioning_statement", f"Рабочая категория — {product_label}. Позиционирование для аудитории "
+                     f"{audience_label}: ценность для проверки — насколько предложение "
+                     f"помогает с задачей {job} на полных условиях владельца; результат пока не подтверждён.",
+                     audience, need)
+            if alternative:
+                current = _quoted(alternative[1])
+                specific("differentiation", f"Гипотеза отличия {product_label} от текущего варианта {current}: "
+                         f"сделать главным акцентом задачу {job} для {audience_label}. Проверить, замечает ли аудитория "
+                         "это различие и влияет ли оно на выбор.",
+                         audience, need, alternative)
+                specific("points_of_difference", f"Проверить, помогает ли описание {product_label} через задачу {job} "
+                         f"отличить предложение от варианта {current}, не утверждая превосходства.", need, alternative)
+            if message:
+                call_to_action = _quoted(message[1])
+                specific("message_hierarchy", f"Первое сообщение для {audience_label} — {job}. Затем показать "
+                         f"предложение {product_label} и разместить непосредственно под ним полные условия "
+                         f"из блока предложения, сохраняя ограничения. Завершить призывом {call_to_action}.",
+                         audience, need, message)
+                specific("USP_directions", f"Проверить разные сообщения о {product_label}: начать с задачи {job}; "
+                         f"представить предложение для {audience_label}; начать с действия {call_to_action}.",
+                         audience, need, message)
+                specific("claim_risks", f"Перед публикацией призыва {call_to_action} для {product_label} проверить, "
+                         f"не подана ли задача {job} как обещанный результат, и сверить полные условия владельца.",
+                         need, message)
+    if prefer_specific:
+        for name, options in choices.items():
+            if specific_options := options[legacy_lengths[name]:]:
+                choices[name] = specific_options
     return {name: tuple(options) for name, options in choices.items()}

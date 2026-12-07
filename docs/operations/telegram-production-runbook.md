@@ -15,6 +15,19 @@ does not authorize deployment. Keep one polling bot per Telegram token.
 4. Verify backend health/readiness and worker lanes before enabling Telegram ingress.
    Inspect bounded logs for error types, status codes and run IDs, not request bodies.
 
+### Image model for existing deployments
+
+For the official OpenAI endpoint, set `DEFAULT_IMAGE_MODEL=gpt-image-2.5-flare`
+in the production Compose environment used by backend and worker. The repository
+Compose file loads `.env` for both services. Check any deployment overrides as well,
+since their explicit values take precedence over the application default. Remove
+or clear a legacy `FALLBACK_IMAGE_MODEL=dall-e-3` override. The fallback is opt-in
+for a configured alternate model after an explicit organization-verification
+rejection. Recreate backend and worker through the release procedure to load the
+updated environment, then check a live image request before accepting the change.
+OpenAI lists the retirement dates and supported replacement models in its
+[image generation API reference](https://developers.openai.com/api/reference/resources/images/methods/generate).
+
 ## Normal use and recovery
 
 - New free text uses Copilot; `/copilot_runs` finds saved graph runs after restart.
@@ -95,9 +108,24 @@ execution receipt. Receipts expire opportunistically after 30 days. Never reuse 
 expired key. Unknown running/ambiguous outcomes fail closed; do not reset claims
 or tell users that an external call definitely failed. A new key is new work.
 
-This guarantee does not cache the reply generated after a CONVERSATION delegation
-or the initial `/tasks/start`. For legacy chat/task starts check their own saved
-history where available; an intentional resend can generate and charge again.
+The Copilot receipt records the CONVERSATION delegation. Telegram `/chat/message`
+stores the completed reply under the same keyed update in a separate chat receipt.
+Replaying that exact chat request returns the committed reply. Legacy unkeyed
+chat and the initial `/tasks/start` rely on their own history. A new request key
+can generate and charge again.
+
+## Explicit reply format
+
+Choose execution depth from the requested deliverable. For example, a marketing goal
+followed by a request for one action and three short points uses the conversational
+path. A detailed strategy still uses the durable graph. Explicit answer-shape
+instructions in the current turn take priority over older format preferences.
+
+The constrained chat path generates the answer in the requested shape and checks
+recognized sentence, word, list and table contracts before presentation. It skips
+the generic rewrite and omits optional follow-up and suggestion messages. A response
+that misses a checked constraint produces a clear failure without a second model call.
+Case Mentor applies the same checks to new questions before saving an answer.
 
 ## Independent acceptance gates
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from copy import deepcopy
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -132,3 +133,31 @@ class MentorInput(StrictModel):
 
 
 RESULT_TYPES = {"analysis": AnalysisResult, "creative": CreativeResult, "mentor": MentorResult}
+
+
+def provider_result_schema(
+    step: Step, *, outputs: tuple[str, ...], evidence_ids: list[str],
+    page_evidence_ids: list[str], parent_claim_ids: list[str],
+) -> dict[str, Any]:
+    """Restrict the provider grammar to references available for this step."""
+    schema = RESULT_TYPES[step].model_json_schema()
+    claim = schema["$defs"]["Claim"]
+    claim_fields = claim["properties"]
+    claim_fields["output_name"]["enum"] = list(outputs)
+    evidence = claim_fields["evidence_ids"]
+    parents = claim_fields["parent_claim_ids"]
+    if step == "analysis":
+        evidence["items"]["enum"] = evidence_ids
+        evidence["minItems"] = 1
+        parents["maxItems"] = 0
+        observation = deepcopy(claim)
+        observed_fields = observation["properties"]
+        observed_fields["kind"]["enum"] = ["OBSERVATION"]
+        observed_fields["evidence_ids"]["items"]["enum"] = page_evidence_ids
+        claim_fields["kind"]["enum"] = [kind for kind in claim_fields["kind"]["enum"] if kind != "OBSERVATION"]
+        schema["$defs"]["Claim"] = {"anyOf": [observation, claim]}
+    else:
+        evidence["maxItems"] = 0
+        parents["items"]["enum"] = parent_claim_ids
+        parents["minItems"] = 1
+    return schema

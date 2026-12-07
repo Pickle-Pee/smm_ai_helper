@@ -61,8 +61,8 @@ class Settings(BaseSettings):
 
     DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-5-mini"
     DEFAULT_TEXT_MODEL_HARD: str = "gpt-5"
-    DEFAULT_IMAGE_MODEL: str = "gpt-image-1"
-    FALLBACK_IMAGE_MODEL: str = "dall-e-3"
+    DEFAULT_IMAGE_MODEL: str = "gpt-image-2.5-flare"
+    FALLBACK_IMAGE_MODEL: str = ""
 
     IMAGE_STORAGE_PATH: str = "/data/images"
     IMAGE_MAX_ITERS: int = 2

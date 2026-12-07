@@ -15,7 +15,7 @@ from app.agents.image_brief_agent import ImageBriefAgent
 from app.config import settings
 from app.images.presets import resolve_preset
 from app.images.template_renderer import TemplateRenderer
-from app.llm.provider_admission import check_provider_admission, has_provider_admission
+from app.llm.provider_admission import check_provider_admission
 from app.llm.openai_images import generate_image
 
 logger = logging.getLogger(__name__)
@@ -48,12 +48,7 @@ class ImageOrchestrator:
     def __init__(self) -> None:
         self.brief_agent = ImageBriefAgent()
         self.renderer = TemplateRenderer()
-        self.cache: Dict[str, bytes] = {}
         self.image_index: Dict[str, Path] = {}
-
-    def _cache_key(self, prompt: str, size: str, style: str, model: str, quality: str) -> str:
-        digest = hashlib.sha256(f"{model}|{quality}|{prompt}|{size}|{style}".encode("utf-8")).hexdigest()
-        return digest
 
     def _resize_cover(self, image_bytes: bytes, target_size: Tuple[int, int]) -> bytes:
         tw, th = target_size
@@ -120,26 +115,15 @@ class ImageOrchestrator:
 
         return None
 
-    async def _get_background(self, prompt: str, generation_size: str, style: str, *, user_id: str) -> bytes:
-        model = settings.DEFAULT_IMAGE_MODEL
-        quality = getattr(settings, "DEFAULT_IMAGE_QUALITY", "auto")
-
-        key = self._cache_key(prompt, generation_size, style, model=model, quality=quality)
+    async def _get_background(self, prompt: str, generation_size: str, *, user_id: str) -> bytes:
         await check_provider_admission()
-        cacheable = not has_provider_admission()
-        if cacheable and key in self.cache:
-            return self.cache[key]
-
-        image_bytes = await generate_image(
+        return await generate_image(
             prompt=prompt,
             size=generation_size,
-            model=model,
-            quality=quality,
+            model=settings.DEFAULT_IMAGE_MODEL,
+            quality=getattr(settings, "DEFAULT_IMAGE_QUALITY", "auto"),
             user=user_id,
         )
-        if cacheable:
-            self.cache[key] = image_bytes
-        return image_bytes
 
     async def generate(
         self,
@@ -175,7 +159,6 @@ class ImageOrchestrator:
             # Workflow-approved copy is authoritative and rendered locally in full.
             mode, overlay_data = "template", overlay or {}
 
-        style_hint = ",".join(palette) if palette else "neutral"
         prompt = background_prompt
         if negative_prompt:
             prompt = f"{prompt}\nNegative prompt: {negative_prompt}"
@@ -185,24 +168,19 @@ class ImageOrchestrator:
 
         for _ in range(max_variants):
             if mode == "simple":
-                bg = await self._get_background(prompt, generation_size, style_hint, user_id=user_id)
+                bg = await self._get_background(prompt, generation_size, user_id=user_id)
                 image_bytes = self._resize_cover(bg, target_size)
 
-            elif mode == "template":
-                bg = await self._get_background(prompt, generation_size, style_hint, user_id=user_id)
+            elif mode == "template" or confidence == "low":
+                # Low-confidence hybrid already displays the template fallback.
+                bg = await self._get_background(prompt, generation_size, user_id=user_id)
                 bg = self._resize_cover(bg, target_size)
                 image_bytes = self.renderer.render(bg, overlay_data, layout, palette)
 
             else:
                 hybrid_prompt = f"{prompt}\nText overlay: {overlay_data}"
-                bg = await self._get_background(hybrid_prompt, generation_size, style_hint, user_id=user_id)
+                bg = await self._get_background(hybrid_prompt, generation_size, user_id=user_id)
                 image_bytes = self._resize_cover(bg, target_size)
-
-                # fallback если уверенность низкая — делаем template-рендер
-                if confidence == "low":
-                    bg2 = await self._get_background(prompt, generation_size, style_hint, user_id=user_id)
-                    bg2 = self._resize_cover(bg2, target_size)
-                    image_bytes = self.renderer.render(bg2, overlay_data, layout, palette)
 
             image_id = self._save_image(image_bytes, user_id)
             image_ids.append(image_id)

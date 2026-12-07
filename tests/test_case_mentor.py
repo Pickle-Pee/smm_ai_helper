@@ -1,11 +1,16 @@
 """Semantic grounding checks against real executor outputs, no external provider."""
+import asyncio
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.marketing_copilot.api_errors import CopilotAPIError
-from app.marketing_copilot.mentor import explanation, paragraphs
+from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
+from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation, paragraphs
+from app.marketing_copilot.mentor_contracts import MentorQuestion
 from app.module_registry import ModuleId
+from app.services import telegram_brand_selection as selection
 from tests.test_strategy_intelligence import run, valid_request, positioning
 
 
@@ -51,6 +56,46 @@ def case():
     packet = valid_request(ModuleId.VIRTUAL_CMO).context_packet
     plan = SimpleNamespace(nodes=[SimpleNamespace(node_id="virtual_cmo", module_id=ModuleId.VIRTUAL_CMO, context_packet=packet)])
     return plan, {"positioning": positioning(), "virtual_cmo": result}
+
+
+@pytest.mark.parametrize("reply,accepted", [
+    ("Сравнивайте качество заявок по каналам.", True),
+    ("Начните с текущего канала. Затем сравните качество заявок.", False),
+])
+@pytest.mark.parametrize("lane", ["native", "selected", "revoked"])
+def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, lane, monkeypatch):
+    question = MentorQuestion(request_key="format-change", question="Теперь ответь одним предложением.")
+    model = AsyncMock(return_value=json.dumps({"focus": "verification", "paragraphs": [reply],
+                                             "source_sections": ["verification"], "unknowns": []}))
+    service = CaseMentorService(None, None, model_call=model)
+    plan, saved = case()
+    packet = context_packet(explanation("a" * 64, plan, saved), [], [], question.question)
+    reference = None if lane == "native" else {
+        "project_id": "fixture", "brand_version": 3, "proof_key": "link:fixture",
+    }
+    admission = AsyncMock(side_effect=selection.SelectionUnavailable() if lane == "revoked" else None)
+    monkeypatch.setattr(selection, "_recheck_generation_reference", admission)
+    service._claim_question = AsyncMock(return_value=(packet, reference))
+    service._finish_question = AsyncMock()
+    if lane == "revoked":
+        with pytest.raises(selection.SelectionUnavailable):
+            asyncio.run(service.question(1, "a" * 64, question))
+        admission.assert_awaited_once()
+        model.assert_not_awaited()
+        assert service._finish_question.await_args.args[-1] is None
+        return
+    if accepted:
+        result = asyncio.run(service.question(1, "a" * 64, question))
+        assert result.paragraphs == [reply]
+        assert service._finish_question.await_args.args[-1] is result
+    else:
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(service.question(1, "a" * 64, question))
+        assert service._finish_question.await_args.args[-1] is None
+    assert "Use exactly one sentence" in model.await_args.kwargs["instruction"]
+    model.assert_awaited_once()
+    assert json.loads(model.await_args.kwargs["text"]) == packet
+    assert admission.await_count == (0 if lane == "native" else 1)
 
 
 def test_eight_sections_use_saved_business_and_decisions_without_mutating_source():
