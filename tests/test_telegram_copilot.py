@@ -597,8 +597,12 @@ def test_real_dispatcher_routing_isolation_explicit_features_and_restart(monkeyp
             await dp.feed_update(bot, update(6, "telegram"))
             assert await fsm.get_state() == agent_flow.ImageStates.waiting_use_case.state
             await dp.feed_update(bot, update(7, "/new"))
+            assert await fsm.get_state() == agent_flow.ImageStates.waiting_use_case.state
+            assert (await fsm.get_data())["image_payload"]["platform"] == "telegram"
+            confirmation = sent.call_args.args[0].reply_markup.inline_keyboard[0][0].callback_data
+            await dp.feed_update(bot, callback(8, confirmation))
             assert await fsm.get_state() is None
-            await dp.feed_update(bot, update(8, "/history"))
+            await dp.feed_update(bot, update(9, "/history"))
             assert fixed.call_args.args[1].startswith("/projects/history?")
             assert api.execute.await_count == 1
         finally:
