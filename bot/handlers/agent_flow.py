@@ -167,8 +167,13 @@ async def choose_agent(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "generate_image")
 async def choose_image(callback: CallbackQuery, state: FSMContext):
+    from bot.project_navigation import resume_onboarding
     from .history import private_callback
+
     if not await private_callback(callback):
+        return
+    if await resume_onboarding(callback.message, callback.from_user.id, state):
+        await callback.answer()
         return
     if not await independent_request_allowed(callback):
         return
