@@ -31,6 +31,19 @@ def key(fact):
     return fact.input_key.value if fact.input_key else fact.label
 
 
+def has_external_research_source(nodes):
+    """Check scoped research inputs before starting a strategy graph."""
+    for node in nodes:
+        if node.module_id is ModuleId.COMPETITOR_ANALYSIS:
+            return True
+        if node.module_id is ModuleId.MARKET_ANALYSIS and any(
+            key(fact) in {"market_source_urls", "market_sources"}
+            for fact in (*node.context_packet.known_facts, *node.context_packet.relevant_project_context)
+        ):
+            return True
+    return False
+
+
 def normalize_competitors(values):
     if type(values) not in (tuple, list) or len(values) > 128:
         raise ValueError("competitor_urls must be a bounded URL list")
