@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation, paragraphs
@@ -61,7 +62,7 @@ def case():
     ("Сравнивайте качество заявок по каналам.", True),
     ("Начните с текущего канала. Затем сравните качество заявок.", False),
 ])
-def test_mentor_enforces_new_format_before_saving_answer(reply, accepted):
+def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, caplog):
     question = MentorQuestion(request_key="format-change", question="Теперь ответь одним предложением.")
     model = AsyncMock(return_value=json.dumps({"focus": "verification", "paragraphs": [reply],
                                              "source_sections": ["verification"], "unknowns": []}))
@@ -78,7 +79,39 @@ def test_mentor_enforces_new_format_before_saving_answer(reply, accepted):
         with pytest.raises(ProviderUnavailable):
             asyncio.run(service.question(1, "a" * 64, question))
         assert service._finish_question.await_args.args[-1] is None
+        assert "Case Mentor answer rejected stage=requested_reply_format" in caplog.messages
     assert "Use exactly one sentence" in model.await_args.kwargs["instruction"]
+    model.assert_awaited_once()
+
+
+@pytest.mark.parametrize("formatted", [False, True])
+def test_mentor_provider_unknowns_match_the_requested_format(formatted, caplog):
+    prompt = "Что важно для проверки?"
+    if formatted:
+        prompt += " Ответь одним предложением, без пояснений."
+    question = MentorQuestion(request_key="format-scope", question=prompt)
+    wire = {"focus": "verification", "paragraphs": ["Проверьте качество заявок."],
+            "source_sections": ["verification"], "unknowns": ["Период ещё не определён."]}
+    model = AsyncMock(return_value=json.dumps(wire))
+    service = CaseMentorService(None, None, model_call=model)
+    plan, saved = case()
+    service._claim_question = AsyncMock(return_value=context_packet(explanation("b" * 64, plan, saved),
+                                                                    [], [], question.question))
+    service._finish_question = AsyncMock()
+    if formatted:
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(service.question(1, "b" * 64, question))
+        assert service._finish_question.await_args.args[-1] is None
+    else:
+        result = asyncio.run(service.question(1, "b" * 64, question))
+        assert len(result.paragraphs) == 2
+        assert service._finish_question.await_args.args[-1] is result
+    validator = Draft202012Validator(model.await_args.kwargs["response_schema"])
+    assert validator.is_valid(wire) is not formatted
+    assert validator.is_valid({**wire, "unknowns": []})
+    if formatted:
+        assert "Case Mentor answer rejected stage=requested_reply_format" in caplog.messages
+    assert wire["unknowns"][0] not in caplog.text
     model.assert_awaited_once()
 
 

@@ -8,6 +8,7 @@ import time
 import uuid
 import hashlib
 import json
+import logging
 import re
 
 from pydantic import ValidationError
@@ -30,6 +31,8 @@ from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from app.services.requested_reply_format import RequestedReplyFormat
 from .presentation import sources
+
+log = logging.getLogger(__name__)
 
 COMPANION_TYPE = "case_mentor.v1"
 EXPLANATION_KEY = "explanation.v1"
@@ -339,10 +342,13 @@ class CaseMentorService:
             if time.monotonic() >= deadline:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
+        stage = "provider_request"
         try:
             reply_format = RequestedReplyFormat.from_text(request.question)
             instruction = MENTOR_INSTRUCTIONS
+            schema = MentorGeneration.model_json_schema()
             if reply_format is not None:
+                schema["properties"]["unknowns"]["maxItems"] = 0
                 instruction += (
                     "\nHonor the format of the current question. Answer only what was asked. "
                     "Put any essential uncertainty inside the requested format in paragraphs. "
@@ -351,12 +357,16 @@ class CaseMentorService:
             instruction = ExpertInstructionComposer().compose(instruction).rendered_text
             async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
                 raw = await self.model_call(instruction=instruction,
-                    text=json.dumps(claimed, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
+                    text=json.dumps(claimed, ensure_ascii=False), response_schema=schema)
+            stage = "generation_dto"
             generated = MentorGeneration.model_validate_json(raw)
+            stage = "quantity_grounding"
             validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+            stage = "requested_reply_format"
             paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
             if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
                 raise ProviderUnavailable()
+            stage = "answer_dto"
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
                 paragraphs=paragraphs)
         except BaseException as exc:
@@ -366,6 +376,7 @@ class CaseMentorService:
             if isinstance(exc, (ValidationError, MentorGroundingError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
+                log.warning("Case Mentor answer rejected stage=%s", stage)
                 raise ProviderUnavailable() from exc
             raise
         await self._finish_question(actor, run_id, key, token, answer)
