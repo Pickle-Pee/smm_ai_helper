@@ -240,7 +240,7 @@ def bound_product_choice(evidence, output_name):
 
 
 def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
-                           include_bound_product=False) -> dict[str, tuple[dict, ...]]:
+                           include_bound_product=False, whole_review_only=False) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -256,7 +256,11 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
     choices: dict[str, list[dict]] = {name: [] for name in STRATEGY_OPTIONS}
     identity_dependencies = ()
 
-    def add(name, text, identities=()):
+    def add(name, text, identities=(), *, whole_review=False):
+        # Only explicitly audited templates without injected source text are
+        # eligible for the verifier's single complete span.
+        if whole_review_only and not whole_review:
+            return
         # Mixed strategy prose cannot serve as the verbatim source required
         # by the executor for product assurances. Keep those terms in SOURCE.
         if len(text) > 4000 or any(char.isdigit() for char in text) or has_product_assurance(text):
@@ -283,13 +287,13 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
     add("points_of_parity", "Гипотеза базовых ожиданий от альтернатив — понятные условия, предсказуемый следующий шаг "
         "и отсутствие скрытых требований; проверить эти критерии у аудитории.")
     add("USP_directions", "Направления сообщения для проверки: задача аудитории её словами; полные условия владельца "
-        "без сокращений; понятный следующий шаг.")
+        "без сокращений; понятный следующий шаг.", whole_review=True)
     add("message_hierarchy", "Рекомендуемый порядок сообщения — задача аудитории, полные условия владельца, "
         "подтверждение и следующий шаг.")
     add("claim_risks", "Рекомендуем перед публикацией сверить каждое обещание с полными условиями владельца "
         "и не сокращать их оговорки.")
     add("validation_plan.", "Проверить в беседах с аудиторией понимание категории, рамки сравнения и полных условий, "
-        "а также причины выбора или отказа.")
+        "а также причины выбора или отказа.", whole_review=True)
     if product:
         add("category", f"Предлагаем проверить рабочую категорию {_quoted(product[1])} — так владелец описывает "
             "предложение; выяснить, теми ли словами аудитория ищет такие предложения.")
@@ -308,11 +312,12 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
     # Feature-free angles reference the owner's terms as a whole; they never
     # restate, strengthen or select a fragment of those terms.
     angle = "полное изложение условий владельца без сокращений" if truth else "ясность выбора и следующего шага"
-    add("value_proposition", f"Предлагаемый акцент ценности для проверки — {angle}; результат не обещается.", terms)
+    add("value_proposition", f"Предлагаемый акцент ценности для проверки — {angle}; результат не обещается.",
+        terms, whole_review=True)
     add("differentiation", f"Гипотеза отличия для проверки — акцент на теме «{angle}», "
-        "без утверждения превосходства и без приписывания альтернативам скрытых условий.", terms)
+        "без утверждения превосходства и без приписывания альтернативам скрытых условий.", terms, whole_review=True)
     add("points_of_difference", f"Предлагаем проверить, помогает ли акцент «{angle}» различать альтернативы при выборе.",
-        terms)
+        terms, whole_review=True)
     if product:
         add("value_proposition", f"Для {_quoted(product[1])} предлагаем проверить акцент ценности «{angle}».", terms)
     if product and audience:
@@ -372,7 +377,7 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
-    if include_bound_product:
+    if include_bound_product and not whole_review_only:
         for name in BOUND_PRODUCT_OUTPUTS:
             if choice := bound_product_choice(evidence, name):
                 choices[name].append(choice)
@@ -384,5 +389,6 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False,
     # A rejected mixed strategy proposal must not leave the required enum empty.
     if not choices["positioning_statement"] and audience:
         add("positioning_statement", f"Для аудитории, указанной владельцем, предлагаем проверить позиционирование "
-            f"с акцентом на теме «{angle}»; ценность акцента требует проверки.", (*terms, audience[0]))
+            f"с акцентом на теме «{angle}»; ценность акцента требует проверки.",
+            (*terms, audience[0]), whole_review=True)
     return {name: tuple(options) for name, options in choices.items()}

@@ -6,12 +6,13 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.module_execution.executors import PositioningExecutor
 from app.module_execution.executors.common import StatementSemanticsError, first_party_evidence, plain, scoped_facts
 from app.module_execution.executors.positioning_strategy import build_strategy_choices
 from app.module_registry import ModuleId
-from app.orchestration_runtime.claim_verification import review_positioning, verification_inputs
+from app.orchestration_runtime.claim_verification import draft_spans, review_contract, review_positioning, verification_inputs
 from tests.test_module_executors import fact, request
 from tests.test_positioning_support_selection import SelectionModel, qualitative, sourced
 
@@ -188,6 +189,41 @@ def test_verifier_distinguishes_attributed_owner_proposals_and_retains_independe
     assert captured["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
     assert decision["status"] == "rejected"
     assert decision["findings"][0]["status"] == "UNSUPPORTED"
+
+
+def test_closed_template_without_a_separate_premise_requires_one_complete_anchor():
+    evidence = verification_inputs(invocation("course"))
+    choice = dynamic_choice(evidence)
+    row = output(choice["text"], choice["required_source_ids"])
+    partial_span = next(key for key in draft_spans(row["text"]) if key.startswith("clause_"))
+
+    def partial(report, _data):
+        report["assessment"] = "REJECT"
+        report["reviews"]["value_proposition"]["claims"][0].update(span_id=partial_span, verdict="UNSUPPORTED")
+
+    decision, captured = run_review([row], evidence, partial)
+    assert decision == {"status": "blocked", "reason": "invalid_claim_review"}
+    assert not Draft202012Validator(captured["schema"]).is_valid(captured["report"])
+    view, schema = review_contract([row], evidence)
+    assert set(view["outputs"]["value_proposition"]["spans"]) == {"whole"}
+    claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["minItems"] == claims["maxItems"] == 1
+    assert claims["items"]["properties"]["verdict"]["enum"] == ["CLEAR", "UNSUPPORTED", "CONTRADICTED"]
+
+
+def test_factual_and_mixed_rows_keep_subspan_anchors_and_full_coverage():
+    evidence = verification_inputs(invocation("course"))
+    truth = next(identity for identity, source in evidence.items() if source["role"] == "product_truth")
+    choice = dynamic_choice(evidence)
+    rows = [output(evidence[truth]["text"], [truth], name="offer"),
+            output(choice["text"] + " Участники получают персональную обратную связь.", choice["required_source_ids"])]
+    data, schema = review_contract(rows, evidence)
+    for row in rows:
+        name = row["output_name"]
+        assert len(data["outputs"][name]["spans"]) > 1
+        claims = schema["properties"]["reviews"]["properties"][name]["properties"]["claims"]
+        assert claims["maxItems"] == 64
+        assert "UNVERIFIABLE" in claims["items"]["properties"]["verdict"]["enum"]
 
 
 def test_several_recommendations_inside_a_complete_bound_message_plan_are_reviewable():

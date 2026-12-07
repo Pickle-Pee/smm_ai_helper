@@ -1,6 +1,7 @@
 """Bounded strategy topology and explicitly scoped research, without I/O."""
 from collections.abc import Mapping
 from dataclasses import replace
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from app.module_registry import ModuleId
@@ -29,6 +30,21 @@ def nonempty(value):
 
 def key(fact):
     return fact.input_key.value if fact.input_key else fact.label
+
+
+_EXPLICIT_EXTERNAL_BASIS = re.compile(
+    r"\b(?:using|based on|use|requir(?:e|es|ing))\s+(?:external|independent|third[ -]party)\s+"
+    r"(?:evidence|sources?|research|(?:market )?data)\b"
+    r"|\b(?:на основе|с опорой на|используй(?:те)?)\s+"
+    r"(?:(?:внешн\w*|независим\w*)\s+(?:источник\w*|данн\w*|исследован\w*|доказательств\w*)"
+    r"|(?:данн\w*|результат\w* анализа)\s+(?:рынка|конкурент\w*))\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_external_basis(message: str) -> bool:
+    """Detect direct source requirements without treating advisory intent as a prerequisite."""
+    return bool(_EXPLICIT_EXTERNAL_BASIS.search(message))
 
 
 def has_external_research_source(nodes):
