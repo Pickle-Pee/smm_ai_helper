@@ -37,7 +37,7 @@ async def require_ready_profile(
         if selected is not None:
             path = request.url.path if request is not None else ""
             supported = (
-                path in {"/tasks/start", "/tasks/answer", "/images/generate", "/workflows",
+                path in {"/tasks/start", "/tasks/answer", "/images/generate", "/workflows", "/workflows/image",
                          "/copilot/execute", "/chat/message", "/projects/context/messages"}
                 or re.fullmatch(r"/agents/[a-z_]+/run", path)
                 or re.fullmatch(r"/workflows/[0-9a-f]{32}/(?:context|continue)", path)

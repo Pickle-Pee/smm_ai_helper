@@ -29,3 +29,25 @@ def test_revocation_after_image_brief_prevents_image_request(monkeypatch):
         assert backend.await_count == 2
 
     asyncio.run(exercise())
+
+
+def test_revocation_after_text_reservation_prevents_provider_post():
+    from app.llm.openai_text import _post_response
+    from app.llm.provider_admission import provider_admission
+    from app.llm.telemetry import responses_receipts
+
+    admission = AsyncMock(side_effect=[None, selection.SelectionUnavailable()])
+    reserve, finish = AsyncMock(), AsyncMock()
+    client = AsyncMock()
+
+    async def exercise():
+        with provider_admission(admission), responses_receipts((reserve, finish)):
+            with pytest.raises(selection.SelectionUnavailable):
+                await _post_response(client, "https://provider.test", headers={},
+                                     payload={"model": "fixture", "max_output_tokens": 400}, single_attempt=True)
+
+    asyncio.run(exercise())
+    reserve.assert_awaited_once()
+    client.post.assert_not_awaited()
+    finish.assert_awaited_once()
+    assert finish.await_args.args[0]["request_not_sent"] is True

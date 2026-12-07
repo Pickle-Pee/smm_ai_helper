@@ -97,6 +97,18 @@ def test_env_template_time_budget_covers_two_provider_calls_per_node():
     assert 2 * loaded.HTTP_TIMEOUT < loaded.GRAPH_TIMEOUT_SECONDS < loaded.GRAPH_LEASE_SECONDS
 
 
+def test_text_model_defaults_match_telegram_release_roles(monkeypatch):
+    model_names = ("DEFAULT_TEXT_MODEL_HARD", "DEFAULT_TEXT_MODEL_LIGHT")
+    for name in model_names:
+        monkeypatch.delenv(name, raising=False)
+    defaults = Settings(_env_file=None)
+    template = dict(line.split("=", 1) for line in Path(".env.example").read_text(encoding="utf-8").splitlines()
+                    if line and not line.startswith("#") and "=" in line)
+    expected = ("gpt-6-luna", "gpt-4o-mini")
+    assert tuple(getattr(defaults, name) for name in model_names) == expected
+    assert tuple(template[name] for name in model_names) == expected
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503, 504])
 def test_transient_http_status_and_wrapped_equivalent(status):
     response = httpx.Response(status, request=httpx.Request("POST", "https://provider.test"))

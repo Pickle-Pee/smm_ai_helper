@@ -10,11 +10,11 @@ from app.schemas import BrandProfileUpdate
 from app.services.telegram_onboarding import current_progress
 from sqlalchemy.exc import SQLAlchemyError
 from app.telegram_admission import require_ready_profile
-from app.services.telegram_brand_selection import SelectedBrandContext
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
 from app.security import require_actor, require_bot
 from app.workflows.delivery import DeliveryService
 from app.workflows.queue import RedisWakeups
-from app.workflows.schemas import BusinessInput, ContinueRequest, StartRequest, Step
+from app.workflows.schemas import BusinessInput, ContinueRequest, StartImageRequest, StartRequest, WorkflowStep
 from app.workflows.service import MarketingWorkflowService, WorkflowError
 
 router = APIRouter(prefix="/workflows", tags=["marketing-workflow"])
@@ -28,6 +28,8 @@ TelegramMessageId = Annotated[int, Field(gt=0, lt=2**63, strict=True)]
 async def call(operation):
     try:
         return await operation
+    except SelectionUnavailable:
+        raise HTTPException(409, "web_brand_context_unavailable") from None
     except WorkflowError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
@@ -35,6 +37,12 @@ async def call(operation):
 @router.post("", status_code=202)
 async def start(payload: StartRequest, actor: int = Depends(require_actor), brand=Depends(require_ready_profile)):
     return await call(workflow.start(actor, payload, selected=brand if isinstance(brand, SelectedBrandContext) else None))
+
+
+@router.post("/image", status_code=202)
+async def start_image(payload: StartImageRequest, actor: int = Depends(require_actor),
+                      brand=Depends(require_ready_profile)):
+    return await call(workflow.start_image(actor, payload, brand))
 
 
 @router.get("")
@@ -127,7 +135,7 @@ async def continue_run(run_id: OpaqueId, payload: ContinueRequest, actor: int = 
 
 
 @router.get("/{run_id}/artifacts/{step}")
-async def artifact(run_id: OpaqueId, step: Step, actor: int = Depends(require_actor)):
+async def artifact(run_id: OpaqueId, step: WorkflowStep, actor: int = Depends(require_actor)):
     result = await call(workflow.status(actor, run_id))
     if step not in result["artifacts"]:
         raise HTTPException(404, "Результат ещё не готов.")

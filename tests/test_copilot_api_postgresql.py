@@ -151,6 +151,53 @@ def test_sync_http_paths_persist_receipt_without_graph_run(mvp_database, monkeyp
     asyncio.run(check())
 
 
+def test_reformat_only_uses_history_of_current_brand(mvp_database, monkeypatch):
+    from app.marketing_copilot.api_contracts import ExecuteRequest
+    from app.models import Conversation, Message
+    from app.services import telegram_brand_selection as selection
+    from app.services.chat_memory_service import ChatMemoryService
+
+    async def check():
+        actor = int(uuid.uuid4().hex[:12], 16)
+        ref = {"project_id": "selected", "brand_version": 2, "proof_key": "link:fixture"}
+        brand = selection.SelectedBrandContext(ref, {"product_description": "Selected Web brand"})
+        monkeypatch.setattr(selection, "_recheck_generation_reference", AsyncMock())
+        api = build_production_copilot_api(
+            sessions=mvp_database, queue=queue(),
+            intent_model=intent_model(IntentKind.CONVERSATION, ambiguous=True),
+        )
+        native_scope = f"tg:{actor}"
+        selected_scope = ChatMemoryService.generation_scope(native_scope, ref)
+
+        async def seed(scope):
+            async with mvp_database.begin() as session:
+                session.add(Conversation(user_id=scope))
+                session.add(Message(user_id=scope, role="user", text="How should we promote the library?"))
+                await session.flush()
+                from datetime import UTC, datetime, timedelta
+                session.add(Message(user_id=scope, role="assistant", text="Send an email the day before.",
+                                    created_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=1)))
+
+        def revision():
+            return ExecuteRequest(request_key=uuid.uuid4().hex,
+                message=("Теперь смени формат: по той же задаче дай один совет одним предложением "
+                         "и не длиннее 12 слов. Без таблицы, списка, заголовка и пояснений."))
+
+        try:
+            await seed(native_scope)
+            assert (await api.execute(actor, revision())).kind == "CONVERSATION"
+            assert (await api.execute(actor, revision(), selected=brand)).kind == "NEEDS_INPUT"
+            await seed(selected_scope)
+            assert (await api.execute(actor, revision(), selected=brand)).kind == "CONVERSATION"
+        finally:
+            async with mvp_database.begin() as session:
+                await session.execute(delete(Message).where(Message.user_id.in_((native_scope, selected_scope))))
+                await session.execute(delete(Conversation).where(Conversation.user_id.in_((native_scope, selected_scope))))
+            await remove_actor(mvp_database, actor)
+
+    asyncio.run(check())
+
+
 def test_brand_context_and_explicit_empty_precedence(mvp_database, monkeypatch):
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "api-test")
     async def check():

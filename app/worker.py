@@ -1,6 +1,7 @@
 """Run with python -m app.worker. External work never owns a DB transaction."""
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
+from functools import partial
 import logging
 import signal
 
@@ -9,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
 from app.db import AsyncSessionLocal
+from app.llm.openai_images import ImageGenerationOutcomeUnknown
+from app.llm.telemetry import responses_receipts
 from app.llm.provider_admission import check_provider_admission
 from app.logging import setup_logging
 from app.orchestration_runtime.composition import build_production_graph_runtime
@@ -16,7 +19,7 @@ from app.services.telegram_brand_selection import SelectionUnavailable, selected
 from app.workflows.executors import MarketingExecutors, InsufficientSource, InvalidModelOutput
 from app.workflows.presentation import delivery_parts
 from app.workflows.queue import RedisWakeups, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
-from app.workflows.service import MarketingWorkflowService
+from app.workflows.service import IMAGE_OUTCOME_UNKNOWN, MarketingWorkflowService
 
 log = logging.getLogger(__name__)
 
@@ -49,12 +52,16 @@ class MarketingWorker:
             with boundary:
                 await check_provider_admission()
                 async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
-                    artifact = await self.executors.execute(item)
+                    before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
+                    with responses_receipts(self.service.responses_hooks(item)):
+                        artifact = await self.executors.execute(item, before_image=before_image)
             await self.service.finish(item, artifact, delivery_parts(artifact))
         except SelectionUnavailable:
             await self.service.fail(item, retryable=False, message="web_brand_changed")
         except (InsufficientSource, InvalidModelOutput) as exc:
             await self.service.fail(item, retryable=False, message=str(exc))
+        except ImageGenerationOutcomeUnknown:
+            await self.service.fail(item, retryable=False, message=IMAGE_OUTCOME_UNKNOWN)
         except (TimeoutError, httpx.TimeoutException, httpx.NetworkError):
             await self.service.fail(item, retryable=True, message="Провайдер временно недоступен или не ответил вовремя. Создайте новый запрос.")
         except httpx.HTTPStatusError as exc:

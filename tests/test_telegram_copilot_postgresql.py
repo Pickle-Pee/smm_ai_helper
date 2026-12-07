@@ -223,6 +223,106 @@ def test_telegram_sync_real_api_saves_receipt_without_graph_run(mvp_database, mo
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("requires_scope_classification", [False, True])
+def test_followup_changes_telegram_reply_format_using_saved_chat_context(
+    mvp_database, monkeypatch, requires_scope_classification,
+):
+    import importlib
+
+    from sqlalchemy import delete
+
+    from app.db import get_session
+    from app.marketing_copilot.production import build_production_copilot_api
+    from app.models import Conversation, Message
+    from app.routers import projects
+    from app.services.chat_execution_service import ChatExecutionService
+    from app.services.project_context_service import ProjectContextService
+    from app.services.project_history_service import ProjectHistoryService
+    from tests.test_copilot_api import queue
+    from tests.test_copilot_application import intent_model
+
+    first = "Обсудим продвижение библиотеки: сравни два способа отправить уведомления. Только таблица."
+    revision = ("Теперь смени формат: по той же задаче дай один совет одним предложением "
+                "и не длиннее 12 слов. Без таблицы, списка, заголовка и пояснений.")
+    if requires_scope_classification:
+        revision = revision.replace(", заголовка", "")
+    table = "Канал | Когда\nПочта | За сутки"
+    advice = "Отправляйте читателям одно письмо за сутки до события."
+    initial_intent = intent_model(IntentKind.CONVERSATION)
+    unclear_intent = intent_model(IntentKind.CONVERSATION, ambiguous=True)
+    classifier = AsyncMock(side_effect=[initial_intent.return_value, unclear_intent.return_value, unclear_intent.return_value])
+    api = build_production_copilot_api(sessions=mvp_database, queue=queue(), intent_model=classifier)
+    app = application(api)
+    chat_router = importlib.import_module("app.routers.chat_router")
+    app.include_router(projects.router)
+    app.include_router(chat_router.router)
+
+    async def session():
+        async with mvp_database() as db:
+            yield db
+
+    app.dependency_overrides[get_session] = session
+    monkeypatch.setattr(chat_router, "ChatExecutionService", lambda: ChatExecutionService(mvp_database))
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", False)
+    monkeypatch.setattr("bot.handlers.chat._chat_action_indicator", AsyncMock())
+    async def classify_scope(*, messages, **kwargs):
+        context = json.loads(messages[1]["content"])
+        return json.dumps({"in_scope": context.get("previous_user_text") == first}), None
+
+    scope_model = AsyncMock(side_effect=classify_scope)
+    monkeypatch.setattr("app.services.scope_guard.openai_chat", scope_model)
+    answer_model = AsyncMock(side_effect=[(json.dumps({"reply": table}), None), (json.dumps({"reply": advice}), None)])
+    monkeypatch.setattr("app.services.assistant_core.openai_chat", answer_model)
+    monkeypatch.setattr("app.services.chat_context_service.extract_facts", AsyncMock(return_value={"facts": {}}))
+    monkeypatch.setattr("app.services.chat_context_service.update_summary", AsyncMock(return_value=""))
+    wire(monkeypatch, api, app=app)
+
+    async def check():
+        actor = int(uuid.uuid4().hex[:12], 16)
+        fsm = context(actor)
+        first_msg, second_msg = message(first, mid=1, actor=actor), message(revision, mid=2, actor=actor)
+        scope = f"tg:{actor}:new:0"
+        await brand(mvp_database, actor, CONTEXT)
+        try:
+            await flow.receive(first_msg, fsm)
+            assert table in text_sent(first_msg)
+            await flow.receive(second_msg, fsm)
+            assert [call.args[0] for call in second_msg.answer.call_args_list] == ["⏳ Выполняю запрос…", advice]
+            await flow.receive(second_msg, fsm)
+            assert second_msg.answer.await_count == 2
+            assert classifier.await_count == answer_model.await_count == 2
+            if requires_scope_classification:
+                scope_model.assert_awaited_once()
+                assert json.loads(scope_model.call_args.kwargs["messages"][1]["content"]) == {
+                    "user_text": revision, "previous_user_text": first,
+                }
+            second_packet = answer_model.call_args.kwargs["messages"][1]["content"].removeprefix("INPUT_JSON:\n")
+            expected = [("user", first), ("assistant", table), ("user", revision), ("assistant", advice)]
+            assert json.loads(second_packet)["last_messages"] == [
+                {"role": role, "text": text} for role, text in expected[:-1]
+            ]
+            async with mvp_database() as db:
+                persisted = (await db.execute(select(Message.role, Message.text)
+                    .where(Message.user_id == scope).order_by(Message.id))).all()
+                assert persisted == expected
+                owner = await db.scalar(select(User.id).where(User.telegram_id == actor))
+                rows = (await db.scalars(select(MarketingRun).where(MarketingRun.user_id == owner))).all()
+                assert sorted(row.workflow_type for row in rows) == ["chat_execution.v1"] * 2 + ["copilot_execution.v1"] * 2
+            await ProjectContextService(mvp_database, ProjectHistoryService(mvp_database)).switch(actor, actor, 0)
+            new_turn = message(revision, mid=3, actor=actor)
+            await fsm.update_data(navigation_assembled={"message_id": 3, "text": revision, "context_version": 1})
+            await flow.receive(new_turn, fsm)
+            assert "пришлите уточнённый запрос" in text_sent(new_turn)
+            assert answer_model.await_count == 2
+        finally:
+            async with mvp_database() as db, db.begin():
+                await db.execute(delete(Message).where(Message.user_id == scope))
+                await db.execute(delete(Conversation).where(Conversation.user_id == scope))
+            await remove_actor(mvp_database, actor)
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("limited", [False, True])
 def test_telegram_strategy_duplicate_jobs_worker_status_foreign_owner(mvp_database, monkeypatch, limited):
     async def check():

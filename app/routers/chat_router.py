@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -40,11 +38,11 @@ async def chat_message(
 
         async def operation():
             if selected is not None:
-                digest = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
                 with selected_brand_provider(actor, reference):
                     await check_provider_admission()
                     return await ChatService(session, logger=logger).handle(
-                        user_id=payload.user_id, text=payload.text, memory_user_id=f"{scope}:web:{digest}",
+                        user_id=payload.user_id, text=payload.text,
+                        memory_user_id=ChatMemoryService.generation_scope(scope, reference),
                         selected_brand=selected.fields,
                     )
             return await ChatService(session, logger=logger).handle(

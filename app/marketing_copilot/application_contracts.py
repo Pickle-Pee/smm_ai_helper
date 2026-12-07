@@ -39,10 +39,13 @@ class CopilotRequest:
     calculation: FunnelInput | None = None
     owned_site_url: str | None = None
     owned_site_context: tuple[ContextEntry, ...] = ()
+    has_prior_chat: bool = False
 
     def __post_init__(self):
         if type(self.actor_id) is not int or self.actor_id <= 0:
             raise CopilotContractError("Positive internal actor identity required")
+        if type(self.has_prior_chat) is not bool:
+            raise CopilotContractError("Expected bool for recent chat availability")
         text(self.request_id, 128)
         text(self.message, 12000)
         for name in ("current_request", "owned_site_context", "project_run", "brand_profile", "conversation"):

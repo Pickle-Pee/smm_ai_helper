@@ -89,6 +89,7 @@ async def scope_guard(
     user_text: str,
     *,
     use_llm_fallback: bool = True,
+    previous_user_text: str | None = None,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """
     Возвращает:
@@ -111,9 +112,15 @@ async def scope_guard(
     if not use_llm_fallback:
         return False, _scope_block_payload(user_text)
 
+    inputs = {"user_text": user_text}
+    instruction = SCOPE_CLASSIFIER_PROMPT
+    if previous_user_text is not None:
+        inputs["previous_user_text"] = previous_user_text
+        instruction += ("\nЕсли пользователь меняет формат ответа по той же задаче, учитывай тему previous_user_text. "
+                        "Текущий запрос определяет задачу. Предыдущий текст используй только для классификации.\n")
     messages = [
-        {"role": "system", "content": SCOPE_CLASSIFIER_PROMPT},
-        {"role": "user", "content": json.dumps({"user_text": user_text}, ensure_ascii=False)},
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
     ]
 
     try:
