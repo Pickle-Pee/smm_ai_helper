@@ -254,24 +254,33 @@ def test_chat_sends_every_returned_image_and_continues_after_delivery_failure(mo
     assert "Не удалось доставить" in msg.answer.call_args.args[0]
 
 
-def test_image_delivery_failure_resets_fsm_without_generation_retry(monkeypatch):
-    from bot.backend import BackendError
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_image_handoff_uses_stable_request_and_resets_fsm(monkeypatch, lost_response):
+    import json
+
     calls = []
     def respond(request):
-        calls.append(request.url.path)
-        return httpx.Response(200, json={"images": [{"url": "/images/saved.png"}]})
+        calls.append((request.url.path, json.loads(request.content)))
+        if lost_response:
+            raise httpx.ReadTimeout("synthetic lost acceptance", request=request)
+        return httpx.Response(202, json={"run_id": "a" * 32, "status": "queued", "current_step": "image",
+            "error": None, "missing_fields": [], "artifacts": {}, "delivery": [],
+            "jobs": [{"job_id": "b" * 32, "step": "image", "status": "pending"}]})
     patch_http(monkeypatch, respond)
-    monkeypatch.setattr(agent_flow, "fetch_image", AsyncMock(side_effect=BackendError("unavailable")))
     async def check():
         fsm, msg = context(), message("-")
-        await fsm.update_data(image_payload={"platform": "telegram"})
+        msg.answer_photo = AsyncMock()
+        await fsm.update_data(image_payload={"platform": "telegram", "message": "Synthetic banner"})
         await agent_flow.image_overlay(msg, fsm)
         assert await fsm.get_state() is None
-        assert calls == ["/images/generate"]
-        assert "доставить его не удалось" in msg.answer.call_args.args[0]
+        assert calls == [("/workflows/image", {"platform": "telegram", "message": "Synthetic banner",
+                                              "request_key": "tg:123:123:1"})]
+        msg.answer_photo.assert_not_awaited()
+        expected = "проверьте /runs перед повтором" if lost_response else "/status " + "a" * 32
+        assert expected in msg.answer.call_args.args[0]
         # Completion preserves deduplication before routing back to generic chat.
         await flow.receive(msg, fsm)
-        assert calls == ["/images/generate"]
+        assert len(calls) == 1
     asyncio.run(check())
 
 @pytest.mark.parametrize("row", [

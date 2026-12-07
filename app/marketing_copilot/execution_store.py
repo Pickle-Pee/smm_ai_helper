@@ -17,10 +17,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.telegram_request_identity import COPILOT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
-WORKFLOW_TYPE = "copilot_execution.v1"
 REJECTED_TYPE = "copilot_admission_rejected.v1"
 RETENTION = timedelta(days=30)
 RESPONSE = TypeAdapter(ExecuteResponse)
@@ -39,14 +39,17 @@ class ExecutionStore:
 
     @staticmethod
     def identity(owner, key):
-        return hashlib.sha256(f"{WORKFLOW_TYPE}:{owner}:{key}".encode()).hexdigest()
+        return execution_record_id(WORKFLOW_TYPE, owner, key)
 
     async def _validate_admission(self, session, owner, payload, actor):
         # A completed Copilot receipt can delegate CONVERSATION to ordinary
         # chat. The reverse direction must never create a new Copilot execution.
         from app.services.chat_execution_service import ChatExecutionService
-        used_chat = await session.get(MarketingRun, ChatExecutionService.identity(actor, payload.request_key))
-        if used_chat is not None:
+        other_lanes = (ChatExecutionService.identity(actor, payload.request_key),
+                       image_workflow_id(owner, payload.request_key))
+        used = await session.scalar(select(MarketingRun.run_id).where(
+            MarketingRun.user_id == owner, MarketingRun.run_id.in_(other_lanes)).limit(1))
+        if used is not None:
             raise CopilotAPIError(409, "request_conflict")
         version = payload.context_version
         draft = await session.scalar(select(MarketingRun).where(

@@ -17,10 +17,13 @@ from app.product_context.contracts import AcquisitionResult
 from app.product_context.errors import SourceOutcome
 from app.product_context.snapshot_store import OwnedSnapshotStore
 from app.services.brand_profile_service import BrandProfileService
+from app.services.chat_memory_service import ChatMemoryService
+from app.services.requested_reply_format import RequestedReplyFormat
 from app.module_registry import ToolCapability
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
 from .application_contracts import CopilotRequest, ResultKind
+from .contracts import IntentKind
 from .http_context import current_entries, brand_entries
 from .presentation import owned_result, module_presentation, calculation_presentation
 from .provider_adapters import expected_provider_failure, application_model_call
@@ -67,7 +70,7 @@ class CopilotAPIService:
                     raise CopilotAPIError(500, "temporarily_unavailable")
             return replay
         try:
-            response = await self._execute_claimed(owner, brand, payload, started)
+            response = await self._execute_claimed(actor, owner, brand, payload, started)
         except CopilotAPIError as exc:
             if exc.code in {"confirmation_unavailable", "invalid_confirmation", "confirmation_changed"}:
                 await self.executions.abandon_validation(owner, payload, token)
@@ -86,7 +89,7 @@ class CopilotAPIService:
         owner, _ = await self._identity_context(actor)
         return await self.executions.get(owner, request_key)
 
-    async def _execute_claimed(self, owner, brand, payload, started):
+    async def _execute_claimed(self, actor, owner, brand, payload, started):
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand,
             owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}))
@@ -129,6 +132,15 @@ class CopilotAPIService:
                     with stage_timing("intent_interpretation_save", request_key=payload.request_key, user_id=owner):
                         interpreted = await self.interpretations.save(owner, payload.request_key, payload.message, interpreted)
                     source = "provider"
+                if (interpreted.intent.kind is IntentKind.CONVERSATION and interpreted.intent.ambiguous
+                        and not (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls
+                                 or payload.market_sources)
+                        and RequestedReplyFormat.asks_to_reformat_prior_answer(payload.message)):
+                    async with self.sessions() as session:
+                        memory = ChatMemoryService(session)
+                        scope = await memory.resolve_scope(f"tg:{actor}", payload.context_version, initialize=False)
+                        messages = await memory.load_recent_messages(user_id=scope, limit=19)
+                        request = replace(request, has_prior_chat=bool(memory.previous_answer_topic(messages)))
                 log.info("Copilot interpretation source=%s request_key=%s user_id=%s",
                          source, payload.request_key, owner)
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):

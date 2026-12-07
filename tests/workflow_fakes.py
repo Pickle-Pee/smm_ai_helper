@@ -16,6 +16,9 @@ class FakeAnalyzer:
 class FakeImages:
     def __init__(self): self.calls = []
     async def generate(self, **kwargs):
+        before_generation = kwargs.pop("before_generation", None)
+        if before_generation is not None:
+            await before_generation()
         self.calls.append(kwargs)
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jA8sAAAAASUVORK5CYII=")
         image_id = ImageOrchestrator()._save_image(png, kwargs["user_id"])

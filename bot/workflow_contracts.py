@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.workflows.schemas import RESULT_TYPES, Step
+from app.workflows.schemas import RESULT_TYPES, Step, WorkflowStep
 
 RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Status = Literal["needs_input", "queued", "running", "awaiting_creative", "awaiting_mentor", "completed", "failed"]
@@ -44,6 +44,13 @@ class Artifact(WireModel):
         return self
 
 
+class ImageArtifact(WireModel):
+    schema_version: Literal["telegram_image_artifact.v1"]
+    run_id: RunID
+    step: Literal["image"]
+    images: Annotated[list[Image], Field(min_length=1, max_length=3)]
+
+
 class Delivery(WireModel):
     id: str
     status: Literal["pending", "sending", "delivered", "failed"]
@@ -52,7 +59,7 @@ class Delivery(WireModel):
 
 class WorkflowJobSummary(WireModel):
     job_id: str
-    step: Step
+    step: WorkflowStep
     status: Literal["pending", "running", "succeeded", "failed"]
     error: str | None = None
 
@@ -60,16 +67,16 @@ class WorkflowJobSummary(WireModel):
 class RunSummary(WireModel):
     run_id: RunID
     status: Status
-    step: Step | None = None
+    step: WorkflowStep | None = None
 
 
 class WorkflowResponse(WireModel):
     run_id: RunID
     status: Status
-    current_step: Step | None
+    current_step: WorkflowStep | None
     error: str | None
     missing_fields: list[Literal["product", "audience", "goal"]]
-    artifacts: dict[Step, Artifact]
+    artifacts: dict[WorkflowStep, Artifact | ImageArtifact]
     jobs: list[WorkflowJobSummary]
     delivery: list[Delivery]
 
@@ -78,6 +85,8 @@ class WorkflowResponse(WireModel):
         if self.status == "needs_input" and not self.missing_fields:
             raise ValueError("Missing clarification fields")
         required_artifact = {"awaiting_creative": "analysis", "awaiting_mentor": "creative", "completed": "mentor"}.get(self.status)
+        if self.status == "completed" and self.current_step == "image":
+            required_artifact = "image"
         if required_artifact and required_artifact not in self.artifacts:
             raise ValueError("Missing completed step artifact")
         if any(artifact.run_id != self.run_id or artifact.step != key for key, artifact in self.artifacts.items()):

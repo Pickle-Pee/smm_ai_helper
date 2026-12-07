@@ -79,3 +79,12 @@ def cancellation_outcome():
 
 def provider_hooks():
     return _provider_hooks.get()
+
+
+@contextmanager
+def responses_receipts(hooks):
+    token = _provider_hooks.set(hooks)
+    try:
+        yield
+    finally:
+        _provider_hooks.reset(token)

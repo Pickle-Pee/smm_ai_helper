@@ -6,6 +6,7 @@ import io
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Dict, List, Tuple, Optional
 
@@ -134,6 +135,7 @@ class ImageOrchestrator:
         user_id: str = "anonymous",
         request_id: str | None = None,
         render_overlay: bool = False,
+        before_generation: Callable[[], Awaitable[None]] | None = None,
     ) -> Dict[str, Any]:
         brief = await self.brief_agent.run(
             platform=platform,
@@ -163,6 +165,8 @@ class ImageOrchestrator:
         image_ids: List[str] = []
         max_variants = max(1, min(int(variants or 1), 3))
 
+        if before_generation is not None:
+            await before_generation()
         for _ in range(max_variants):
             if mode == "simple":
                 bg = await self._get_background(prompt, generation_size, user_id=user_id)

@@ -304,10 +304,14 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
         if hooks:
             try:
+                # Connect/pool faults occur before any request can reach the
+                # provider. Other transport failures leave completion unknown.
+                receipt = {**fields, "request_not_sent": isinstance(
+                    primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
                 if len(hooks) == 3 and outcome == "success":
-                    await hooks[1](fields, _single_attempt_output(data), payload)
+                    await hooks[1](receipt, _single_attempt_output(data), payload)
                 else:
-                    await hooks[1](fields)
+                    await hooks[1](receipt)
             except Exception as diagnostic_error:
                 log.error("Provider receipt persistence failed provider_call_id=%s error_type=%s",
                           fields["provider_call_id"], type(diagnostic_error).__name__)

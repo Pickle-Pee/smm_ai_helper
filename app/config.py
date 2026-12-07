@@ -48,8 +48,8 @@ class Settings(BaseSettings):
     # and records the explicit limitation experiments_disabled. Started graphs keep their plan.
     COPILOT_EXPERIMENTS_ENABLED: bool = True
 
-    DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-5-mini"
-    DEFAULT_TEXT_MODEL_HARD: str = "gpt-5"
+    DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-4o-mini"
+    DEFAULT_TEXT_MODEL_HARD: str = "gpt-6-luna"
     DEFAULT_IMAGE_MODEL: str = "gpt-image-2.5-flare"
     FALLBACK_IMAGE_MODEL: str = ""
 

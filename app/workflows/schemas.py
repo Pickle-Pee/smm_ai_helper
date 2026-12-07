@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.services.safe_http import validate_url
 
 Step = Literal["analysis", "creative", "mentor"]
+WorkflowStep = Literal["analysis", "creative", "mentor", "image"]
 Text = Annotated[str, Field(min_length=1, max_length=4000)]
 
 
@@ -47,6 +48,21 @@ class StartRequest(BusinessInput):
 
 class ContinueRequest(StrictModel):
     action: Literal["creative", "mentor"]
+
+
+class ImageOverlay(StrictModel):
+    headline: str | None = Field(default=None, max_length=4000)
+    subtitle: str | None = Field(default=None, max_length=4000)
+    cta: str | None = Field(default=None, max_length=4000)
+
+
+class StartImageRequest(StrictModel):
+    request_key: str = Field(min_length=1, max_length=128)
+    platform: str = Field(default="auto", max_length=128)
+    use_case: str = Field(default="auto", max_length=128)
+    message: Text
+    overlay: ImageOverlay | None = None
+    variants: int = Field(default=1, ge=1, le=3)
 
 
 class Claim(StrictModel):

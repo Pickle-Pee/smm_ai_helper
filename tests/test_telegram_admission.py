@@ -19,7 +19,7 @@ GENERATION = {
     ("POST", "/projects/context/messages"), ("POST", "/workflows"),
     ("PATCH", "/workflows/{run_id}/context"), ("POST", "/workflows/{run_id}/continue"),
     ("POST", "/tasks/start"), ("POST", "/tasks/answer"), ("POST", "/agents/{agent_type}/run"),
-    ("POST", "/images/generate"),
+    ("POST", "/images/generate"), ("POST", "/workflows/image"),
 }
 
 

@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import io
 import json
 import os
 import subprocess
@@ -10,24 +12,34 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendPhoto
 from fastapi import FastAPI
+from PIL import Image
 from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.llm.openai_text import chat
+from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import Job, JobExecution, MarketingArtifact, MarketingRun, WorkflowDelivery
 from app.routers import images_router
 from app.routers import workflows as api
+from app.services.chat_execution_service import ChatExecutionService
+from app.services.image_orchestrator import ImageOrchestrator
 from app.worker import MarketingWorker
 from app.workflows.delivery import DeliveryService
 from app.workflows.executors import MarketingExecutors
+from app.telegram_request_identity import IMAGE_WORKFLOW
 from app.workflows.presentation import delivery_parts
-from app.workflows.schemas import BusinessInput, StartRequest
+from app.workflows.schemas import BusinessInput, StartImageRequest, StartRequest
 from app.workflows.service import MarketingWorkflowService, WorkflowError, utcnow
 from bot.backend import actor_headers
 from bot.delivery import deliver_once
+from bot.workflow_contracts import validate_workflow
 from tests.postgresql_support import mvp_database
+from tests.test_graph_model_adapter import install_transport
 from tests.workflow_fakes import FakeAnalyzer, FakeImages, FakeModel
 
 
@@ -56,7 +68,7 @@ def setup_mvp(mvp_database, monkeypatch, tmp_path):
     # Workers/delivery intentionally scan the DB; isolate persisted queues between tests.
     async def cleanup():
         async with mvp_database() as session, session.begin():
-            await session.execute(delete(MarketingRun).where(MarketingRun.workflow_type == "marketing_mvp.v1"))
+            await session.execute(delete(MarketingRun).where(MarketingRun.workflow_type.in_(("marketing_mvp.v1", IMAGE_WORKFLOW))))
     asyncio.run(cleanup())  # mvp_database refuses any non-disposable database.
     yield SimpleNamespace(service=service, delivery=delivery, model=model, images=images,
                           executors=executors, worker=worker, app=app, sessions=mvp_database)
@@ -254,6 +266,311 @@ def test_delivery_retry_restart_and_fencing_do_not_generate_again(setup_mvp):
         assert await restarted.claim() is None
         assert len(ctx.model.calls) == 1
         assert all(d["status"] == "delivered" for d in (await ctx.service.status(actor, saved["run_id"]))["delivery"])
+    asyncio.run(run())
+
+
+def test_standalone_image_request_and_telegram_redelivery_use_one_generation(setup_mvp, monkeypatch):
+    ctx = setup_mvp
+    monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", False)
+
+    async def run():
+        actor = actor_id()
+        headers = actor_headers(actor)
+        key = f"tg:{actor}:{actor}:1"
+        payload = {"request_key": key, "platform": "telegram", "message": "Synthetic banner"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ctx.app), base_url="http://test") as client:
+            first, replay = await asyncio.gather(*(client.post("/workflows/image", headers=headers, json=payload)
+                                                   for _ in range(2)))
+            assert first.status_code == replay.status_code == 202
+            data = validate_workflow(first.json())
+            run_id, job_id = data["run_id"], data["jobs"][0]["job_id"]
+            assert replay.json()["jobs"] == data["jobs"]
+            assert replay.json()["run_id"] == run_id
+            assert not ctx.images.calls and not ctx.model.calls
+            changed = await client.post("/workflows/image", headers=headers, json={**payload, "message": "Changed"})
+            assert changed.status_code == 409
+
+            # A fresh dispatcher without the wizard FSM cannot execute the
+            # accepted update as ordinary chat after losing the HTTP response.
+            operation = AsyncMock()
+            with pytest.raises(CopilotAPIError) as conflict:
+                await ChatExecutionService(ctx.sessions).execute(actor, key, {}, f"tg:{actor}", operation)
+            assert conflict.value.code == "request_conflict"
+            operation.assert_not_awaited()
+
+            assert await ctx.worker.once(job_id)
+            status = validate_workflow((await client.get(f"/workflows/{run_id}", headers=headers)).json())
+            assert status["status"] == "completed" and len(status["delivery"]) == 1
+            image = status["artifacts"]["image"]["images"][0]
+            assert (await client.get(image["url"], headers=headers)).content.startswith(b"\x89PNG")
+            assert (await client.get(f"/workflows/{run_id}", headers=actor_headers(actor + 1))).status_code == 404
+
+            failed = TelegramBadRequest(method=SendPhoto(chat_id=actor, photo="fixture"), message="synthetic delivery error")
+            bot = SimpleNamespace(send_photo=AsyncMock(side_effect=[failed, SimpleNamespace(message_id=7)]))
+            assert await deliver_once(bot, client)
+            saved = await ctx.service.status(actor, run_id)
+            assert saved["delivery"][0]["status"] == "failed"
+            ctx.service = MarketingWorkflowService(ctx.sessions)
+            monkeypatch.setattr(api, "workflow", ctx.service)
+            monkeypatch.setattr(api, "delivery", DeliveryService(ctx.sessions))
+            retry = await client.post(f"/workflows/{run_id}/delivery/retry", headers=headers)
+            assert retry.status_code == 200 and retry.json()["artifacts"] == saved["artifacts"]
+            assert await deliver_once(bot, client)
+            assert all(call.args[0] == actor for call in bot.send_photo.await_args_list)
+            again = (await client.post("/workflows/image", headers=headers, json=payload)).json()
+            assert again["run_id"] == run_id and again["delivery"][0]["status"] == "delivered"
+            assert not await ctx.worker.once(job_id)
+            assert len(ctx.images.calls) == 1 and not ctx.model.calls
+    asyncio.run(run())
+
+
+def test_standalone_image_commit_loss_cannot_reclaim_paid_attempt(setup_mvp):
+    ctx = setup_mvp
+
+    async def run():
+        actor = actor_id()
+        req = StartImageRequest(request_key=f"tg:{actor}:{actor}:1", message="Synthetic banner")
+        saved = await ctx.service.start_image(actor, req, {})
+        run_id, job_id = saved["run_id"], saved["jobs"][0]["job_id"]
+        original = await ctx.service.claim(job_id)
+        artifact = await ctx.executors.execute(original)
+
+        def reject_commit(session):
+            raise SQLAlchemyError("synthetic image result commit loss")
+
+        event.listen(Session, "before_commit", reject_commit)
+        try:
+            with pytest.raises(SQLAlchemyError, match="synthetic image result commit loss"):
+                await ctx.service.finish(original, artifact, delivery_parts(artifact))
+        finally:
+            event.remove(Session, "before_commit", reject_commit)
+
+        running = await ctx.service.status(actor, run_id)
+        assert running["status"] == "running" and not running["artifacts"] and not running["delivery"]
+        async with ctx.sessions() as session, session.begin():
+            lease = await session.get(JobExecution, job_id)
+            lease.lease_until = utcnow() - timedelta(seconds=1)
+        replacement = MarketingWorkflowService(ctx.sessions)
+        assert not await MarketingWorker(replacement, ctx.executors).once(job_id)
+        failed = await replacement.start_image(actor, req, {})
+        assert failed["status"] == "failed" and "подтвердить" in failed["error"]
+        assert not failed["artifacts"] and len(failed["delivery"]) == 1
+        assert not await replacement.finish(original, artifact, delivery_parts(artifact))
+        assert len(ctx.images.calls) == 1
+    asyncio.run(run())
+
+
+@pytest.fixture
+def creative_image_provider(setup_mvp, monkeypatch):
+    ctx = setup_mvp
+    output = io.BytesIO()
+    Image.new("RGB", (40, 30), "green").save(output, "PNG")
+    encoded = base64.b64encode(output.getvalue()).decode()
+    posts = []
+
+    def respond(request):
+        assert request.method == "POST" and request.url.path == "/v1/images/generations"
+        posts.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+
+    install_transport(monkeypatch, respond)
+    ctx.executors.images = ImageOrchestrator()
+    ctx.executors.images.brief_agent.run = AsyncMock(return_value={
+        "mode": "simple", "background_prompt": "Synthetic studio backdrop"})
+    return posts
+
+
+async def start_creative(ctx, actor):
+    accepted = await ctx.service.start(actor, request())
+    assert await ctx.worker.once(accepted["jobs"][0]["job_id"])
+    run_id = accepted["run_id"]
+    creative = await ctx.service.continue_run(actor, run_id, "creative")
+    return run_id, creative["jobs"][-1]["job_id"]
+
+
+def test_creative_commit_loss_does_not_repeat_image_post(setup_mvp, creative_image_provider, monkeypatch):
+    ctx, posts = setup_mvp, creative_image_provider
+
+    async def run():
+        actor = actor_id()
+        run_id, job_id = await start_creative(ctx, actor)
+        original_finish = ctx.service.finish
+
+        def reject_commit(session):
+            raise SQLAlchemyError("synthetic Creative result commit loss")
+
+        async def fail_finish(item, artifact, parts):
+            assert len(posts) == 1
+            event.listen(Session, "before_commit", reject_commit)
+            try:
+                return await original_finish(item, artifact, parts)
+            finally:
+                event.remove(Session, "before_commit", reject_commit)
+
+        monkeypatch.setattr(ctx.service, "finish", fail_finish)
+        with pytest.raises(SQLAlchemyError, match="synthetic Creative result commit loss"):
+            await ctx.worker.once(job_id)
+        running = await ctx.service.status(actor, run_id)
+        assert running["status"] == "running" and "creative" not in running["artifacts"]
+        async with ctx.sessions() as session, session.begin():
+            lease = await session.get(JobExecution, job_id)
+            lease.lease_until = utcnow() - timedelta(seconds=1)
+
+        replacement = MarketingWorkflowService(ctx.sessions)
+        assert not await MarketingWorker(replacement, ctx.executors).once(job_id)
+        failed = await replacement.status(actor, run_id)
+        assert failed["status"] == "failed" and "подтвердить" in failed["error"]
+        assert "creative" not in failed["artifacts"] and failed["artifacts"] == running["artifacts"]
+        assert len(failed["delivery"]) == len(running["delivery"]) + 1
+        assert len(posts) == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("before_image", [True, False])
+def test_creative_timeout_retry_stops_at_image_boundary(setup_mvp, creative_image_provider, monkeypatch, before_image):
+    ctx, posts = setup_mvp, creative_image_provider
+
+    def timeout_after_provider(*args):
+        raise TimeoutError("synthetic timeout after image provider response")
+
+    async def run():
+        actor = actor_id()
+        run_id, job_id = await start_creative(ctx, actor)
+        images = ctx.executors.images
+        with monkeypatch.context() as fault:
+            if before_image:
+                fault.setattr(images.brief_agent, "run", AsyncMock(side_effect=TimeoutError("synthetic brief timeout")))
+            else:
+                fault.setattr(images, "_save_image", timeout_after_provider)
+            assert await ctx.worker.once(job_id)
+
+        status = await ctx.service.status(actor, run_id)
+        assert len(posts) == (0 if before_image else 1)
+        assert status["status"] == ("queued" if before_image else "failed")
+        async with ctx.sessions() as session, session.begin():
+            lease = await session.get(JobExecution, job_id)
+            lease.available_at = utcnow() - timedelta(seconds=1)
+        assert await ctx.worker.once(job_id) is before_image
+        final = await ctx.service.status(actor, run_id)
+        assert final["status"] == ("awaiting_mentor" if before_image else "failed")
+        assert ("creative" in final["artifacts"]) is before_image
+        assert len(posts) == 1
+    asyncio.run(run())
+
+
+def fixed_responses_wire(ctx, monkeypatch, failure=None):
+    posts = []
+
+    async def provider(request):
+        assert request.method == "POST" and request.url.path == "/v1/responses"
+        payload = json.loads(request.content)
+        posts.append(payload["text"]["format"]["name"])
+        if len(posts) == 1:
+            if isinstance(failure, int):
+                return httpx.Response(failure)
+            if failure is not None:
+                raise failure("synthetic transport error", request=request)
+        text, usage = await ctx.model(messages=payload["input"], response_format=payload["text"]["format"])
+        return httpx.Response(200, json={"status": "completed", "output_text": text, "usage": usage})
+
+    install_transport(monkeypatch, provider)
+    ctx.executors.model_call = chat
+    return posts
+
+
+@pytest.mark.parametrize("failure,can_retry", [
+    (httpx.ReadTimeout, False), (httpx.WriteError, False), (408, False), (503, False),
+    (httpx.ConnectError, True), (429, True),
+])
+def test_fixed_responses_retries_only_confirmed_rejection_or_unsent_request(setup_mvp, monkeypatch, failure, can_retry):
+    ctx = setup_mvp
+    posts = fixed_responses_wire(ctx, monkeypatch, failure)
+
+    async def run():
+        actor = actor_id()
+        accepted = await ctx.service.start(actor, request())
+        run_id, job_id = accepted["run_id"], accepted["jobs"][0]["job_id"]
+        assert await ctx.worker.once(job_id)
+        assert posts == ["marketing_analysis"]
+        status = await ctx.service.status(actor, run_id)
+        assert status["status"] == ("queued" if can_retry else "failed")
+        assert not status["artifacts"]
+        async with ctx.sessions() as session, session.begin():
+            lease = await session.get(JobExecution, job_id)
+            lease.available_at = utcnow() - timedelta(seconds=1)
+        restarted = MarketingWorker(MarketingWorkflowService(ctx.sessions), ctx.executors)
+        assert await restarted.once(job_id) is can_retry
+        final = await ctx.service.status(actor, run_id)
+        assert final["status"] == ("awaiting_creative" if can_retry else "failed")
+        assert posts == ["marketing_analysis"] * (2 if can_retry else 1)
+        assert len(final["delivery"]) >= 1
+    asyncio.run(run())
+
+
+def test_fixed_responses_result_commit_loss_does_not_repeat_post(setup_mvp, monkeypatch):
+    ctx = setup_mvp
+    posts = fixed_responses_wire(ctx, monkeypatch)
+
+    async def run():
+        actor = actor_id()
+        accepted = await ctx.service.start(actor, request())
+        run_id, job_id = accepted["run_id"], accepted["jobs"][0]["job_id"]
+        original_finish = ctx.service.finish
+
+        def reject_commit(session):
+            raise SQLAlchemyError("synthetic Responses result commit loss")
+
+        async def fail_finish(item, artifact, parts):
+            event.listen(Session, "before_commit", reject_commit)
+            try:
+                return await original_finish(item, artifact, parts)
+            finally:
+                event.remove(Session, "before_commit", reject_commit)
+
+        monkeypatch.setattr(ctx.service, "finish", fail_finish)
+        with pytest.raises(SQLAlchemyError, match="synthetic Responses result commit loss"):
+            await ctx.worker.once(job_id)
+        assert posts == ["marketing_analysis"]
+        running = await ctx.service.status(actor, run_id)
+        assert running["status"] == "running" and not running["artifacts"] and not running["delivery"]
+        async with ctx.sessions() as session, session.begin():
+            lease = await session.get(JobExecution, job_id)
+            lease.lease_until = utcnow() - timedelta(seconds=1)
+        restarted = MarketingWorkflowService(ctx.sessions)
+        assert not await MarketingWorker(restarted, ctx.executors).once(job_id)
+        final = await restarted.status(actor, run_id)
+        assert final["status"] == "failed" and "подтверждённый результат" in final["error"]
+        assert final["jobs"][0]["status"] == "failed" and len(final["delivery"]) == 1 and not final["artifacts"]
+        assert posts == ["marketing_analysis"]
+    asyncio.run(run())
+
+
+def test_creative_brief_rejection_does_not_repeat_accepted_text(setup_mvp, monkeypatch):
+    ctx = setup_mvp
+
+    async def run():
+        actor = actor_id()
+        run_id, job_id = await start_creative(ctx, actor)
+        posts = []
+
+        async def provider(request):
+            assert request.method == "POST" and request.url.path == "/v1/responses"
+            payload = json.loads(request.content)
+            response_format = payload["text"]["format"]
+            posts.append(response_format["type"])
+            if response_format["type"] == "json_object":
+                return httpx.Response(429)
+            text, usage = await ctx.model(messages=payload["input"], response_format=response_format)
+            return httpx.Response(200, json={"status": "completed", "output_text": text, "usage": usage})
+
+        install_transport(monkeypatch, provider)
+        ctx.executors.model_call = chat
+        ctx.executors.images = ImageOrchestrator()
+        assert await ctx.worker.once(job_id)
+        final = await ctx.service.status(actor, run_id)
+        assert final["status"] == "failed" and set(final["artifacts"]) == {"analysis"}
+        assert not await ctx.worker.once(job_id)
+        assert posts == ["json_schema", "json_object"]
     asyncio.run(run())
 
 

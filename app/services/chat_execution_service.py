@@ -22,8 +22,8 @@ from app.marketing_copilot.api_contracts import StrictDTO
 from app.marketing_copilot.execution_store import ExecutionStore
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.provider_adapters import expected_provider_failure
+from app.telegram_request_identity import CHAT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
 
-WORKFLOW_TYPE = "chat_execution.v1"
 RETENTION = timedelta(days=30)
 
 
@@ -50,7 +50,7 @@ class ChatExecutionService:
 
     @staticmethod
     def identity(actor, request_key):
-        return hashlib.sha256(f"{WORKFLOW_TYPE}:{actor}:{request_key}".encode()).hexdigest()
+        return execution_record_id(WORKFLOW_TYPE, actor, request_key)
 
     @staticmethod
     async def _validate_context(db, actor, owner, scope):
@@ -89,6 +89,9 @@ class ChatExecutionService:
             used = await db.scalar(select(ProjectDiscussionTurn.turn_id).join(ProjectSession).where(
                 ProjectSession.owner_id == owner, ProjectDiscussionTurn.request_key == request_key).limit(1))
             if used is not None:
+                raise CopilotAPIError(409, "request_conflict")
+            image = await db.get(MarketingRun, image_workflow_id(owner, request_key))
+            if image is not None:
                 raise CopilotAPIError(409, "request_conflict")
             copilot = await db.get(MarketingRun, ExecutionStore.identity(owner, request_key))
             if copilot is not None and (copilot.user_id != owner or copilot.workflow_type != "copilot_execution.v1"

@@ -13,6 +13,7 @@ from app.services.chat_memory_service import ChatMemoryService
 from app.services.chat_response_service import ChatResponseService
 from app.services.chat_url_service import ChatUrlService
 from app.services.intent_router import detect_intent
+from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.scope_guard import scope_guard
 
 
@@ -52,9 +53,15 @@ class ChatService:
         )
 
         conversation = await self.chat_memory.get_or_create_conversation(memory_user_id)
+        prior_messages = None
+        previous_user_text = None
+        if RequestedReplyFormat.asks_to_reformat_prior_answer(text):
+            prior_messages = await self.chat_memory.load_recent_messages(user_id=memory_user_id, limit=19)
+            previous_user_text = ChatMemoryService.previous_answer_topic(prior_messages)
         await self.chat_memory.append_message(user_id=memory_user_id, role="user", text=text)
 
-        ok, blocked_payload = await scope_guard(text, use_llm_fallback=True)
+        ok, blocked_payload = await scope_guard(text, use_llm_fallback=True,
+            **({"previous_user_text": previous_user_text} if previous_user_text is not None else {}))
         if not ok and blocked_payload:
             blocked_payload = self.chat_response_service.normalize(blocked_payload)
             await self.chat_memory.append_message(
@@ -74,10 +81,10 @@ class ChatService:
                 "image": None,
             }
 
-        last_messages = await self.chat_memory.load_recent_messages(
-            user_id=memory_user_id,
-            limit=20,
-        )
+        if prior_messages is None:
+            last_messages = await self.chat_memory.load_recent_messages(user_id=memory_user_id, limit=20)
+        else:
+            last_messages = [*prior_messages, {"role": "user", "text": text}]
 
         url_context = await self.chat_url_service.analyze(text)
         url_data = url_context.data

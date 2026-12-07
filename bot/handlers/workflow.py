@@ -136,7 +136,7 @@ async def saved_run(message: types.Message):
         if command != "/result" or not data["artifacts"]:
             await display_status(message, data)
             return
-        for step in ("analysis", "creative", "mentor"):
+        for step in ("analysis", "creative", "mentor", "image"):
             artifact = data["artifacts"].get(step)
             if artifact:
                 markup = next((part["reply_markup"] for part in delivery_parts(artifact) if "reply_markup" in part), None)
