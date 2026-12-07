@@ -19,13 +19,20 @@ from tests.postgresql_support import mvp_database
 PREVIOUS, B1A = "20261103_0014", "20261114_0015"
 
 
-HEAD = "20261122_0021"
+HEAD = "20261130_0028"
 
 
 def test_auth_chain_has_one_head_after_production_0014():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
     assert script.get_heads() == [HEAD]
-    assert script.get_revision(HEAD).down_revision == "20261122_0020"
+    assert script.get_revision(HEAD).down_revision == "20261130_0027"
+    assert script.get_revision("20261130_0027").down_revision == "20261130_0026"
+    assert script.get_revision("20261130_0026").down_revision == "20261130_0025"
+    assert script.get_revision("20261130_0025").down_revision == "20261130_0024"
+    assert script.get_revision("20261130_0024").down_revision == "20261130_0023"
+    assert script.get_revision("20261130_0023").down_revision == "20261122_0022"
+    assert script.get_revision("20261122_0022").down_revision == "20261122_0021"
+    assert script.get_revision("20261122_0021").down_revision == "20261122_0020"
     assert script.get_revision("20261122_0020").down_revision == "20261121_0019"
     assert script.get_revision("20261121_0019").down_revision == "20261121_0018"
     assert script.get_revision("20261121_0018").down_revision == "20261121_0017"
@@ -139,6 +146,26 @@ def test_downgrade_refuses_to_lose_web_only_users_and_rolls_back(migration):
     finally:
         with engine.begin() as db:
             db.execute(text("DELETE FROM users WHERE id = :id"), {"id": web})
+
+
+def test_downgrade_preserves_saved_task_brand_provenance(migration):
+    config, engine = migration
+    with engine.begin() as db:
+        task = db.scalar(text(
+            "INSERT INTO tasks (agent_type, task_description, status, created_at, web_brand_reference) "
+            "VALUES ('strategy', 'migration fixture', 'done', now(), jsonb_build_object('proof_key', 'link:fixture')) "
+            "RETURNING id"
+        ))
+    try:
+        with pytest.raises(RuntimeError, match="cannot discard saved task Web brand provenance"):
+            command.downgrade(config, "20261130_0027")
+        assert version(engine) == HEAD
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT web_brand_reference->>'proof_key' FROM tasks WHERE id = :id"),
+                             {"id": task}) == "link:fixture"
+    finally:
+        with engine.begin() as db:
+            db.execute(text("DELETE FROM tasks WHERE id = :id"), {"id": task})
 
 
 def test_upgrade_aborts_atomically_on_a_non_canonical_legacy_telegram_id(migration):

@@ -51,6 +51,35 @@ def test_dispatch_private_sender_only(configured, monkeypatch):
     asyncio.run(run())
 
 
+def test_account_link_command_uses_only_private_actor_and_keeps_final_confirmation_in_web(configured, monkeypatch):
+    token = "a" * 43
+    url = f"{ORIGIN}/link#t={token}"
+    calls = AsyncMock(return_value={"url": url})
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend, "request", calls)
+    monkeypatch.setattr(Bot, "__call__", send)
+    monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
+
+    async def run():
+        dp, bot = create_dispatcher(), Bot("123456:offline-link")
+        try:
+            await dp.feed_update(bot, update(1, "/link " + token, chat_type="group", chat_id=-99))
+            calls.assert_not_awaited()
+            await dp.feed_update(bot, update(2, "/link", actor=124))
+            calls.assert_awaited_once_with("POST", "/internal/identity/account-link-issue", 124)
+            assert send.call_args.args[0].text == url
+            assert send.call_args.args[0].protect_content
+            await dp.feed_update(bot, update(3, "/link " + token, actor=124))
+            calls.assert_awaited_with("POST", "/internal/identity/account-link-prove", 124, payload={"token": token})
+            assert "подтвердите её в браузере" in send.call_args.args[0].text
+            assert token not in send.call_args.args[0].text
+        finally:
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(run())
+
+
 @pytest.fixture(params=[False, True], ids=["empty-brand", "telegram-brand"])
 def initial_brand(request, mvp_database, actors):
     if not request.param:

@@ -17,6 +17,17 @@ class Settings(BaseSettings):
     TELEGRAM_ONBOARDING_COHORT: frozenset[Annotated[int, Field(strict=True, gt=0, lt=2**63)]] = frozenset()
     WEB_API_ENABLED: bool = False
     WEB_TELEGRAM_LOGIN_ENABLED: bool = False
+    WEB_EMAIL_AUTH_ENABLED: bool = False
+    WEB_ACCOUNT_LINKING_ENABLED: bool = False
+    WEB_TELEGRAM_BRAND_SELECTION_ENABLED: bool = False
+    WEB_TELEGRAM_BRAND_GENERATION_ENABLED: bool = False
+    WEB_EMAIL_ATTACHMENT_ENABLED: bool = False
+    WEB_FIRST_TELEGRAM_ATTACHMENT_ENABLED: bool = False
+    WEB_EMAIL_SMTP_HOST: str = ""
+    WEB_EMAIL_SMTP_PORT: int = Field(default=465, ge=1, le=65535)
+    WEB_EMAIL_SMTP_USER: SecretStr = SecretStr("")
+    WEB_EMAIL_SMTP_PASSWORD: SecretStr = SecretStr("")
+    WEB_EMAIL_SENDER: str = ""
     WEB_APP_ORIGIN: str = ""
     WEB_CSRF_SECRET: SecretStr = SecretStr("")
     REDIS_URL: str = "redis://redis:6379/0"

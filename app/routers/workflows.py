@@ -10,6 +10,7 @@ from app.schemas import BrandProfileUpdate
 from app.services.telegram_onboarding import current_progress
 from sqlalchemy.exc import SQLAlchemyError
 from app.telegram_admission import require_ready_profile
+from app.services.telegram_brand_selection import SelectedBrandContext
 from app.security import require_actor, require_bot
 from app.workflows.delivery import DeliveryService
 from app.workflows.queue import RedisWakeups
@@ -31,9 +32,9 @@ async def call(operation):
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-@router.post("", status_code=202, dependencies=[Depends(require_ready_profile)])
-async def start(payload: StartRequest, actor: int = Depends(require_actor)):
-    return await call(workflow.start(actor, payload))
+@router.post("", status_code=202)
+async def start(payload: StartRequest, actor: int = Depends(require_actor), brand=Depends(require_ready_profile)):
+    return await call(workflow.start(actor, payload, selected=brand if isinstance(brand, SelectedBrandContext) else None))
 
 
 @router.get("")

@@ -14,6 +14,7 @@ from app.marketing_copilot.api_contracts import ExecuteRequest, ExecuteResponse,
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_copilot.mentor_contracts import MentorExplanation, MentorQuestion, MentorAnswer, CaseFeedback, SavedFeedback, MentorHistory
 from app.marketing_copilot.production import build_production_copilot_api
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ class CopilotRoute(APIRoute):
                 log.error("Copilot database unavailable error_type=%s", type(exc).__name__)
                 return JSONResponse(status_code=503, content=self.error_model(
                     code="temporarily_unavailable").model_dump(mode="json"))
+            except SelectionUnavailable:
+                raise HTTPException(409, "web_brand_changed") from None
             except HTTPException:
                 raise
             except Exception as exc:
@@ -65,9 +68,11 @@ async def close_copilot_api(app):
     await app.state.copilot_api.close()
 
 
-@router.post("/execute", response_model=ExecuteResponse, responses={202: {"model": StartedResponse}}, dependencies=[Depends(require_ready_profile)])
-async def execute(payload: ExecuteRequest, response: Response, actor: int = Depends(require_actor), api=Depends(service)):
-    result = await api.execute(actor, payload)
+@router.post("/execute", response_model=ExecuteResponse, responses={202: {"model": StartedResponse}})
+async def execute(payload: ExecuteRequest, response: Response, actor: int = Depends(require_actor),
+                  brand=Depends(require_ready_profile), api=Depends(service)):
+    options = {"selected": brand} if isinstance(brand, SelectedBrandContext) else {}
+    result = await api.execute(actor, payload, **options)
     if isinstance(result, StartedResponse):
         response.status_code = 202
     return result

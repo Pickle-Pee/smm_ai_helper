@@ -66,6 +66,7 @@ class GraphWorkItem:
     node_id: str
     claim_token: str
     attempt: int = 1
+    telegram_brand: dict | None = None
 
 
 class NodeFailureMode(str, Enum):

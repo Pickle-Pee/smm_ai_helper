@@ -133,6 +133,106 @@ class EmailCredential(Base):
     identity_provider: Mapped[str] = mapped_column(String(64), server_default="email")
     password_hash: Mapped[str] = mapped_column(String(512))
     password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    telegram_attachment: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class EmailAuthProof(Base):
+    __tablename__ = "email_auth_proofs"
+    __table_args__ = (
+        CheckConstraint(
+            "(kind = 'verify' AND browser_hash IS NOT NULL AND display_name IS NOT NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'reset' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NOT NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'attach' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NOT NULL)",
+            name="ck_email_proof_purpose",
+        ),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '30 minutes'",
+                        name="ck_email_proof_ttl"),
+        Index("ix_email_auth_proof_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    email: Mapped[str] = mapped_column(String(254))
+    browser_hash: Mapped[str | None] = mapped_column(String(64))
+    display_name: Mapped[str | None] = mapped_column(String(120))
+    credential_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telegram_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_sessions.id", ondelete="CASCADE", name="fk_email_proof_telegram_session"), index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AccountLink(Base):
+    """Audit record joining two existing owners. Their resources stay with them."""
+
+    __tablename__ = "account_links"
+    __table_args__ = (
+        CheckConstraint("email_user_id <> telegram_user_id", name="ck_account_link_distinct_owners"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    email_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    telegram_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActiveAccountLink(Base):
+    """An owner can participate in only one active link, regardless of channel."""
+
+    __tablename__ = "active_account_links"
+    __table_args__ = (Index("ix_active_account_links_link", "link_id"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True, autoincrement=False)
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id"))
+
+
+class AccountLinkChallenge(Base):
+    __tablename__ = "account_link_challenges"
+    __table_args__ = (
+        CheckConstraint("direction IN ('email', 'telegram')", name="ck_link_challenge_direction"),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '10 minutes'",
+                        name="ck_link_challenge_ttl"),
+        CheckConstraint("(email_user_id IS NULL) = (email_session_id IS NULL) "
+                        "AND (email_user_id IS NULL) = (password_at IS NULL)", name="ck_link_challenge_email_proof"),
+        CheckConstraint("first_telegram_actor IS NULL OR (direction = 'email' AND first_telegram_actor > 0 "
+                        "AND telegram_user_id IS NULL AND email_user_id IS NOT NULL)",
+                        name="ck_link_challenge_first_telegram"),
+        Index("ix_account_link_challenges_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(8))
+    email_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    telegram_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    first_telegram_actor: Mapped[int | None] = mapped_column(BigInteger)
+    email_session_id: Mapped[int | None] = mapped_column(ForeignKey("web_sessions.id", ondelete="CASCADE"))
+    password_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    previewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FirstTelegramAttachment(Base):
+    __tablename__ = "first_telegram_attachments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "telegram_id"], ["users.id", "users.telegram_id"],
+            name="fk_first_telegram_attachment_owner", ondelete="CASCADE", deferrable=True, initially="DEFERRED",
+        ),
+        CheckConstraint("telegram_id > 0", name="ck_first_telegram_attachment_actor"),
+    )
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OwnedProductSnapshotRecord(Base):
@@ -174,6 +274,7 @@ class Task(Base):
     task_description: Mapped[str] = mapped_column(Text)
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(
         String(32), default="done"
     )  # done / error / running
@@ -512,6 +613,7 @@ class TaskSessionRecord(Base):
     task_description: Mapped[str] = mapped_column(Text)
     mode: Mapped[str] = mapped_column(String(32), default="text")
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     questions_asked: Mapped[int] = mapped_column(Integer, default=0)
     request_id: Mapped[str] = mapped_column(String(64), default="-")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -710,10 +812,13 @@ class WebSession(Base):
         CheckConstraint("created_at < idle_expires_at AND idle_expires_at <= absolute_expires_at",
                         name="ck_web_session_ttl"),
         Index("ix_web_sessions_idle_expiry", "idle_expires_at"),
+        Index("ix_web_sessions_user_id", "user_id"),
+        CheckConstraint("proof_method IN ('telegram', 'email')", name="ck_web_session_proof_method"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    proof_method: Mapped[str] = mapped_column(String(8), server_default="telegram")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -778,6 +883,21 @@ class Project(Base):
     request_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LinkedTelegramBrandSelection(Base):
+    __tablename__ = "linked_telegram_brand_selections"
+
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+
+
+class PrincipalTelegramBrandSelection(Base):
+    __tablename__ = "principal_telegram_brand_selections"
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    proof_key: Mapped[str] = mapped_column(String(96))
 
 
 class ProjectBrand(Base):

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Tuple
 
 import httpx
 
+from app.llm.provider_admission import check_provider_admission
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
@@ -196,6 +197,7 @@ def _log_provider_event(fields, *, level=logging.INFO):
 
 async def _post_response(client, url, *, headers, payload, single_attempt):
     """Observe exactly one POST using the same envelope barrier as the caller."""
+    await check_provider_admission()
     schema = payload.get("text", {}).get("format", {}).get("schema")
     fields = {
         "telemetry_version": "llm_provider_request.v1",

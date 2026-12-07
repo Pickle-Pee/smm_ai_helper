@@ -10,13 +10,16 @@ from aiogram import Bot, types
 from sqlalchemy import delete
 
 from app.config import settings
+from app.marketing_copilot.api_contracts import ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.production import build_production_copilot_api
 from app.models import MarketingRun, Task
 from app.routers.projects import router
+from app.services.chat_execution_service import ChatExecutionService
 from app.services.project_context_service import ProjectContextService
 from app.services.project_history_service import ProjectHistoryService
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
 from bot import copilot_flow, project_navigation as nav
 from bot.copilot_client import CopilotClient
 from bot.handlers import chat
@@ -128,11 +131,43 @@ def test_source_draft_owner_deletion_switch_and_exact_update_isolation(mvp_datab
     asyncio.run(exercise())
 
 
+def test_source_draft_cannot_cross_the_brand_captured_at_admission(mvp_database, monkeypatch):
+    async def exercise():
+        actor, owner, sources = await seed(mvp_database)
+        history = ProjectHistoryService(mvp_database)
+        context = ProjectContextService(mvp_database, history)
+        intent = intent_model(IntentKind.CONVERSATION)
+        api = build_production_copilot_api(sessions=mvp_database, queue=queue(),
+            intent_model=intent, module_model=FakeModel(), analyzer=analyzer())
+        key = f"tg:{actor}:{actor}:21"
+        try:
+            await context.switch(actor, actor, 0, source_public_id=sources[0])
+            draft = await context.assemble_draft(actor, actor, 1, key, "Новый запрос")
+            brand = SelectedBrandContext(reference={"project_id": "changed", "brand_version": 1,
+                                                   "proof_key": "link:fixture"}, fields={})
+            # Revalidation now observes a branded source after ingress captured
+            # ordinary Telegram context. Neither generation path may use it.
+            monkeypatch.setattr(ProjectHistoryService, "generation_source", AsyncMock(return_value=brand))
+            payload = ExecuteRequest(request_key=key, message=draft["message"], context_version=1)
+            with pytest.raises(SelectionUnavailable):
+                await api.execute(actor, payload)
+
+            operation = AsyncMock()
+            with pytest.raises(SelectionUnavailable):
+                await ChatExecutionService(mvp_database).execute(actor, key,
+                    {"user_id": f"tg:{actor}", "text": draft["message"]}, f"tg:{actor}:new:1", operation)
+            intent.assert_not_awaited()
+            operation.assert_not_awaited()
+        finally:
+            async with mvp_database.begin() as db:
+                await db.execute(delete(MarketingRun).where(MarketingRun.user_id == owner))
+            await cleanup(mvp_database, owner)
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("switch_to_project", [False, True])
 def test_reserved_draft_switch_before_copilot_admission_rejects_even_omitted_version(mvp_database, monkeypatch, switch_to_project):
-    from app.marketing_copilot.api_contracts import ExecuteRequest
     from app.marketing_copilot.execution_store import ExecutionStore
-    from app.services.chat_execution_service import ChatExecutionService
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "api-test")
     async def exercise():
         actor, owner, sources = await seed(mvp_database)

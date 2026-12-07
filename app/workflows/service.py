@@ -16,6 +16,7 @@ from app.models import BrandProfile, Job, JobExecution, JobStatus, MarketingArti
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import next_step
+from app.services.telegram_brand_selection import require_generation_reference
 from app.services.job_persistence_service import JobPersistenceService
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.workflows.schemas import BusinessInput, StartRequest
@@ -46,6 +47,7 @@ class WorkItem:
     token: str
     snapshot: dict
     artifacts: dict
+    web_brand_reference: dict | None = None
 
 
 class MarketingWorkflowService:
@@ -90,7 +92,7 @@ class MarketingWorkflowService:
         if self.queue and job_id:
             await self.queue.wake(job_id)  # best effort; DB scan is authoritative
 
-    async def start(self, actor: int, request: StartRequest):
+    async def start(self, actor: int, request: StartRequest, *, selected=None):
         job_id = None
         async with self.sessions() as session, session.begin():
             user = await self._user(session, actor)
@@ -101,19 +103,24 @@ class MarketingWorkflowService:
                 if run.state_json.get("request") != raw:
                     raise WorkflowError("Ключ запроса уже использован с другими данными.")
             else:
-                profile = await BrandProfileService.get_by_user_id(session, user.id)
-                brand = BrandProfileService.to_context(profile)
+                reference = selected.reference if selected else None
+                await require_generation_reference(session, actor, reference)
+                if selected is not None:
+                    brand = selected.fields
+                else:
+                    profile = await BrandProfileService.get_by_user_id(session, user.id)
+                    brand = BrandProfileService.to_context(profile)
                 snapshot = {
                     "schema_version": "business_snapshot.v1", "telegram_id": actor,
                     "competitor_url": request.competitor_url,
-                    "product": request.product or brand.get("product_description", ""),
-                    "audience": request.audience or brand.get("audience", ""),
-                    "goal": request.goal or "; ".join(brand.get("goals", []) or []),
+                    "product": (request.product if selected is None else None) or brand.get("product_description", ""),
+                    "audience": (request.audience if selected is None else None) or brand.get("audience", ""),
+                    "goal": (request.goal if selected is None else None) or "; ".join(brand.get("goals", []) or []),
                     "brand": brand, "captured_at": self.clock().isoformat(),
                 }
                 run = MarketingRun(run_id=run_id, user_id=user.id, workflow_type="marketing_mvp.v1",
                                    status="needs_input", current_step="analysis", input_json=snapshot,
-                                   state_json={"request": raw})
+                                   state_json={"request": raw, **({"web_brand_reference": reference} if reference else {})})
                 session.add(run)
                 await session.flush()
                 if not self.missing(snapshot):
@@ -130,6 +137,7 @@ class MarketingWorkflowService:
                 if any(v and run.input_json.get(k) != v for k, v in values.model_dump().items()):
                     raise WorkflowError("Контекст выполняемого проекта уже зафиксирован.")
             else:
+                await require_generation_reference(session, actor, run.state_json.get("web_brand_reference"))
                 run.input_json = {**run.input_json, **{k: v for k, v in values.model_dump().items() if v}}
                 if not self.missing(run.input_json):
                     job_id = await self._enqueue(session, run, "analysis")
@@ -193,6 +201,8 @@ class MarketingWorkflowService:
             ))
             if exists is None:
                 raise WorkflowError("Сначала завершите предыдущий шаг.")
+            if await session.get(Job, stable_id(f"{run_id}:{action}")) is None:
+                await require_generation_reference(session, actor, run.state_json.get("web_brand_reference"))
             job_id = await self._enqueue(session, run, action)
         await self._wake(job_id)
         return await self.status(actor, run_id)
@@ -259,7 +269,8 @@ class MarketingWorkflowService:
             run.status, run.current_step = "running", job.workflow_step
             artifacts = (await session.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == run.run_id))).all()
             return WorkItem(job.job_id, run.run_id, job.workflow_step, lease.claim_token,
-                            copy.deepcopy(run.input_json), {a.artifact_key: copy.deepcopy(a.payload_json) for a in artifacts})
+                            copy.deepcopy(run.input_json), {a.artifact_key: copy.deepcopy(a.payload_json) for a in artifacts},
+                            copy.deepcopy(run.state_json.get("web_brand_reference")))
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.token)

@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db import AsyncSessionLocal
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
 from app.services.job_persistence_service import JobPersistenceService
+from app.services.telegram_brand_selection import require_generation_reference
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.module_execution import ModuleExecutionRequest, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
@@ -115,7 +116,7 @@ class GraphExecutionService:
         validate_compiled_plan(plan, self.executors)
         return row.revision, plan
 
-    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan):
+    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan, telegram_brand=None):
         # Caller owns authorization. Revalidate before opening any DB session.
         validate_identity(run_id, 1, "start")
         if type(owner_id) is not int or owner_id <= 0:
@@ -124,13 +125,19 @@ class GraphExecutionService:
         plan = plan_from_json(raw)
         validate_compiled_plan(plan, self.executors)
         async with self.sessions() as session, session.begin():
-            if await session.get(User, owner_id) is None:
+            owner = await session.get(User, owner_id)
+            if owner is None:
                 raise RuntimeContractError("owner not found")
+            if telegram_brand is not None:
+                if owner.telegram_id != telegram_brand["actor"]:
+                    raise RuntimeContractError("Telegram actor does not own graph")
+                await require_generation_reference(session, owner.telegram_id, telegram_brand["reference"])
             # ON CONFLICT waits for concurrent start, then exact identity is checked.
             created = await session.scalar(insert(MarketingRun).values(
                 run_id=run_id, user_id=owner_id, workflow_type=WORKFLOW_TYPE, status="queued",
                 input_json={
                     "history_title": history_title(plan),
+                    **({"telegram_brand": telegram_brand} if telegram_brand else {}),
                     **({"positioning_verification": VERIFICATION_OPERATION}
                        if self.positioning_verifier is not None else {}),
                     **({"responses_retry": new_policy(len(plan.nodes), self.responses_output_budget)}
@@ -149,7 +156,7 @@ class GraphExecutionService:
                 await session.flush()
             else:
                 _, existing = await self._plan(session, run_id)
-                if plan != existing:
+                if plan != existing or run.input_json.get("telegram_brand") != telegram_brand:
                     raise StartIdentityConflict("run identity has a different plan")
             wake = await self._advance_locked(session, run)
         await self._wake(wake)
@@ -341,7 +348,8 @@ class GraphExecutionService:
             record_attempt(session, job.job_id, lease.claim_token)
             run.status, run.current_step = "running", job.workflow_step
             # Revision comes from immutable routing, validated before external I/O.
-            return GraphWorkItem(job.job_id, run.run_id, 1, job.workflow_step, lease.claim_token, lease.attempts)
+            return GraphWorkItem(job.job_id, run.run_id, 1, job.workflow_step, lease.claim_token, lease.attempts,
+                                 run.input_json.get("telegram_brand"))
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.claim_token)

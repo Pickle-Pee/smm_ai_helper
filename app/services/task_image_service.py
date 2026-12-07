@@ -21,7 +21,9 @@ class TaskImageService:
 
         answers = session_state.answers or {}
         brand = answers.get("brand")
-        if session_state.brand_context and (brand is None or isinstance(brand, dict)):
+        if session_state.web_brand_reference is not None:
+            brand = session_state.brand_context
+        elif session_state.brand_context and (brand is None or isinstance(brand, dict)):
             brand = {**session_state.brand_context, **(brand or {})}
         return await self.image_orchestrator.generate(
             platform=answers.get("platform", "auto"),

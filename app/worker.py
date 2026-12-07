@@ -1,6 +1,6 @@
 """Run with python -m app.worker. External work never owns a DB transaction."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 import logging
 import signal
 
@@ -9,8 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
 from app.db import AsyncSessionLocal
+from app.llm.provider_admission import check_provider_admission
 from app.logging import setup_logging
 from app.orchestration_runtime.composition import build_production_graph_runtime
+from app.services.telegram_brand_selection import SelectionUnavailable, selected_brand_provider
 from app.workflows.executors import MarketingExecutors, InsufficientSource, InvalidModelOutput
 from app.workflows.presentation import delivery_parts
 from app.workflows.queue import RedisWakeups, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
@@ -41,9 +43,16 @@ class MarketingWorker:
         if item is None:
             return False
         try:
-            async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
-                artifact = await self.executors.execute(item)
+            boundary = selected_brand_provider(
+                item.snapshot["telegram_id"], item.web_brand_reference, sessions=self.service.sessions,
+            ) if getattr(item, "web_brand_reference", None) is not None else nullcontext()
+            with boundary:
+                await check_provider_admission()
+                async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
+                    artifact = await self.executors.execute(item)
             await self.service.finish(item, artifact, delivery_parts(artifact))
+        except SelectionUnavailable:
+            await self.service.fail(item, retryable=False, message="web_brand_changed")
         except (InsufficientSource, InvalidModelOutput) as exc:
             await self.service.fail(item, retryable=False, message=str(exc))
         except (TimeoutError, httpx.TimeoutException, httpx.NetworkError):
