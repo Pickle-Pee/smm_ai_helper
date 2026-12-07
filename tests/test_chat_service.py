@@ -1,9 +1,20 @@
 import asyncio
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 import app.services.chat_service as chat_service_module
 from app.services.brand_profile_service import BrandProfileService
+from app.services.chat_memory_service import ChatMemoryService
 from app.services.chat_service import ChatService
+
+
+TABLE_REQUEST = ("Для вымышленной службы доставки книг сравни Telegram и электронную почту. "
+                 "Ответь только таблицей из 3 столбцов и 2 строк данных.")
+FORMAT_FOLLOWUP = "Теперь смени формат по той же задаче: один совет одним предложением до 12 слов."
+MIXED_FOLLOWUP = FORMAT_FOLLOWUP + " И помоги мне восстановить аккаунт Telegram."
 
 
 class FakeMemoryService:
@@ -144,6 +155,63 @@ def build_service(
         request_id_factory=lambda: "request-1",
     )
     return service, memory, response, image, brand, db_session
+
+
+def test_format_only_followup_keeps_the_scope_of_an_authorized_topic(monkeypatch):
+    scope_model = AsyncMock(return_value=('{"in_scope": false}', {}))
+    monkeypatch.setattr("app.services.scope_guard.openai_chat", scope_model)
+    advice = "Сначала проверьте, где читатели охотнее подписываются на уведомления."
+    memory = FakeMemoryService()
+    memory.recent_messages = [
+        {"role": "user", "text": TABLE_REQUEST},
+        {"role": "assistant", "text": "Канал | Плюс | Минус\nTelegram | Скорость | Подписка\nПочта | Охват | Задержка"},
+    ]
+    service, _, response, *_ = build_service(memory=memory,
+        generated={"reply": advice, "follow_up_question": None, "actions": []})
+
+    result = asyncio.run(service.handle("user-1", FORMAT_FOLLOWUP))
+
+    assert result["reply"] == advice
+    assert response.generate_calls[0]["last_messages"] == [
+        *memory.recent_messages, {"role": "user", "text": FORMAT_FOLLOWUP},
+    ]
+    scope_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prior,followup", [
+    (None, FORMAT_FOLLOWUP),
+    ("Что лучше?", FORMAT_FOLLOWUP),
+    ("Напиши код для Telegram.", FORMAT_FOLLOWUP),
+    (TABLE_REQUEST, MIXED_FOLLOWUP),
+    (MIXED_FOLLOWUP, FORMAT_FOLLOWUP),
+])
+def test_unqualified_format_followup_does_not_inherit_scope(monkeypatch, prior, followup):
+    scope_model = AsyncMock(return_value=('{"in_scope": false}', {}))
+    monkeypatch.setattr("app.services.scope_guard.openai_chat", scope_model)
+    memory = FakeMemoryService()
+    memory.recent_messages = [] if prior is None else [
+        {"role": "user", "text": prior}, {"role": "assistant", "text": "Предыдущий ответ."},
+    ]
+    service, _, response, *_ = build_service(memory=memory)
+
+    result = asyncio.run(service.handle("user-1", followup))
+
+    assert result["debug"]["scope_blocked"] is True
+    assert not response.generate_calls
+    scope_model.assert_awaited_once()
+    inputs = json.loads(scope_model.call_args.kwargs["messages"][1]["content"])
+    assert inputs["user_text"] == followup
+    assert inputs.get("previous_user_text") == prior
+
+
+def test_prior_chat_topic_skips_only_pure_format_turns():
+    original = [{"role": "user", "text": TABLE_REQUEST}, {"role": "assistant", "text": "Сравнение"}]
+    reply = {"role": "assistant", "text": "Совет"}
+    revision = {"role": "user", "text": FORMAT_FOLLOWUP}
+    mixed = {"role": "user", "text": MIXED_FOLLOWUP}
+
+    assert ChatMemoryService.previous_answer_topic([*original, revision, reply]) == TABLE_REQUEST
+    assert ChatMemoryService.previous_answer_topic([*original, mixed, reply]) == mixed["text"]
 
 
 def test_handle_returns_blocked_response_and_stops_pipeline(monkeypatch):

@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from app.config import settings
 from app.llm.openai_text import chat as openai_chat
+from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.url_analyzer import extract_urls
 
 
@@ -100,13 +101,20 @@ async def scope_guard(
     if not user_text or not user_text.strip():
         return True, None
 
-    # 1) если явно “не маркетинг” — блокируем сразу
-    if _looks_strongly_offtopic(user_text) and not _looks_like_marketing(user_text):
-        return False, _scope_block_payload(user_text)
-
-    # 2) если явно “маркетинг” — пропускаем
-    if _looks_like_marketing(user_text):
-        return True, None
+    if RequestedReplyFormat.asks_to_reformat_prior_answer(user_text):
+        # Permit scope inheritance only when the entire new turn is about shape.
+        if (previous_user_text and RequestedReplyFormat.is_format_only_followup(user_text)
+                and not RequestedReplyFormat.asks_to_reformat_prior_answer(previous_user_text)
+                and _looks_like_marketing(previous_user_text)
+                and not _looks_strongly_offtopic(previous_user_text)):
+            return True, None
+        if _looks_strongly_offtopic(user_text):
+            return False, _scope_block_payload(user_text)
+    else:
+        if _looks_like_marketing(user_text):
+            return True, None
+        if _looks_strongly_offtopic(user_text):
+            return False, _scope_block_payload(user_text)
 
     # 3) пограничный случай — спросим классификатор (опционально)
     if not use_llm_fallback:
@@ -116,8 +124,8 @@ async def scope_guard(
     instruction = SCOPE_CLASSIFIER_PROMPT
     if previous_user_text is not None:
         inputs["previous_user_text"] = previous_user_text
-        instruction += ("\nЕсли пользователь меняет формат ответа по той же задаче, учитывай тему previous_user_text. "
-                        "Текущий запрос определяет задачу. Предыдущий текст используй только для классификации.\n")
+        instruction += ("\nУчитывай тему previous_user_text, если меняется только формат ответа. "
+                        "Если текущий запрос добавляет новую задачу, проверь её тематику отдельно.\n")
     messages = [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
