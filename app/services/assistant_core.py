@@ -9,6 +9,7 @@ from app.llm.openai_text import chat as openai_chat
 from app.prompts.assistant_prompts import ASSISTANT_CORE_SYSTEM_PROMPT
 from app.agents.utils import safe_json_parse
 from app.services.assistant_normalizer import normalize_plain_text
+from app.services.comparison_table import ComparisonTable
 from app.services.facts_extractor import extract_facts
 from app.services.instagram_intake import parse_instagram_insights
 from app.services.requested_reply_format import RequestedReplyFormat
@@ -122,6 +123,7 @@ async def generate_assistant_reply(
 
     instruction = ASSISTANT_CORE_SYSTEM_PROMPT
     response_format: dict[str, Any] = {"type": "json_object"}
+    comparison = None
     if reply_format is not None:
         instruction = (
             "You are a marketing copilot. Deliver exactly the scope and format requested in last_user_message. "
@@ -132,7 +134,12 @@ async def generate_assistant_reply(
             "Keep a short request short. Do not generate a comprehensive strategy for a single recommendation. "
             + reply_format.instructions(structured_action=True)
         )
+        comparison = ComparisonTable.from_request(user_message) if reply_format.table_only else None
         properties = reply_format.response_properties()
+        if comparison is not None:
+            payload["comparison_subjects"] = dict(zip(comparison.slots, comparison.subjects, strict=True))
+            instruction += " " + comparison.instructions()
+            properties = comparison.properties(reply_format)
         response_format = {
             "type": "json_schema", "name": "formatted_marketing_reply", "strict": True,
             "schema": {"type": "object", "properties": properties,
@@ -153,6 +160,8 @@ async def generate_assistant_reply(
 
     try:
         data = safe_json_parse(content)
+        if comparison is not None and isinstance(data, dict):
+            return {"reply": comparison.render(data, reply_format)}
         if reply_format is not None:
             return {"reply": reply_format.render(data) if isinstance(data, dict) else ""}
         if not isinstance(data, dict) or "reply" not in data:
