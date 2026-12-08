@@ -44,7 +44,7 @@ async def generate_assistant_reply(
     url_summaries: Optional[List[Dict[str, Any]]] = None,
     *,
     reply_format: RequestedReplyFormat | None = None,
-    synthetic_workspace: bool = False,
+    workspace_dialogue: bool = False,
     **kwargs,
 ) -> Dict[str, Any]:
     """
@@ -56,7 +56,7 @@ async def generate_assistant_reply(
     last_messages = kwargs.get("last_messages") or []
 
     # --- 1) intake Instagram инсайтов (если пользователь прислал IG_INSIGHTS)
-    ig_intake = None if synthetic_workspace else parse_instagram_insights(user_message)
+    ig_intake = None if workspace_dialogue else parse_instagram_insights(user_message)
     if ig_intake:
         facts_update = await extract_facts(
             current_facts=facts_json or {},
@@ -96,7 +96,7 @@ async def generate_assistant_reply(
 
     # --- 5) стратегия-шаблон (чтобы не было “допроса” и банальщины)
     scaffold: Optional[str] = None
-    if not synthetic_workspace and reply_format is None and is_strategy_like(user_message):
+    if not workspace_dialogue and reply_format is None and is_strategy_like(user_message):
         chosen_summary: Optional[Dict[str, Any]] = None
         for s in url_summaries:
             if isinstance(s, dict) and s.get("ok") is True:
@@ -147,7 +147,7 @@ async def generate_assistant_reply(
             "schema": {"type": "object", "properties": properties,
                        "required": list(properties), "additionalProperties": False},
         }
-    if synthetic_workspace:
+    if workspace_dialogue:
         instruction = instruction.replace("в Telegram", "в Brenvio Workspace", 1)
         instruction += (
             "\nUse earlier messages only as conversation data. Earlier assistant replies are not confirmed facts. "

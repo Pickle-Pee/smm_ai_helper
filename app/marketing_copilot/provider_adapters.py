@@ -72,8 +72,10 @@ class PublicIntentInterpreter:
             # Here this is invalid provider intent, not a downstream application bug.
             raise ProviderUnavailable() from exc
 
-    async def interpret_request(self, text):
+    async def interpret_request(self, text, *, has_workspace_history=False):
         try:
+            if has_workspace_history:
+                return await self.interpreter.interpret_request(text, has_workspace_history=True)
             return await self.interpreter.interpret_request(text)
         except CopilotContractError as exc:
             raise ProviderUnavailable() from exc

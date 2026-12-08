@@ -1,0 +1,28 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://{$STAGING_HOST}:443 {
+	tls /run/staging-edge/tls.crt /run/staging-edge/tls.key
+	header X-Robots-Tag "noindex, nofollow"
+	handle /api/v2/* {
+		uri strip_prefix /api
+		request_body {
+			max_size 128KiB
+		}
+		reverse_proxy staging-backend:8000 {
+			header_up X-Brenvio-Client {remote_host}
+			transport http {
+				response_header_timeout 330s
+			}
+		}
+	}
+	@private path /v2 /v2/* /api/v2 /internal /internal/* /api/internal /api/internal/*
+	handle @private {
+		respond 404
+	}
+	handle {
+		reverse_proxy staging-web:3000
+	}
+}

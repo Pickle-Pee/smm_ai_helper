@@ -184,12 +184,33 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     accepted = await owner.get(f"/v2/threads/{thread}/requests/{strategy_body['request_key']}")
                     assert accepted.json()["assistant_message"]["result"]["result_kind"] == "RUN"
                     calls = len(modules.calls) if hasattr(modules, "calls") else None
+                    interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
                     revision, _ = await send(owner, "Скорректируй стратегию с бюджетом 70 000 рублей")
                     assert revision.json()["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY", revision.text
                     assert "70 000" in attempts[-1]["last_user_message"]
                     assert "strategic_diagnosis" in attempts[-1]["last_messages"][-1]["text"]
                     if calls is not None:
                         assert len(modules.calls) == calls
+                    interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
+
+                    for follow_up in (
+                        "А второй вариант чем лучше?",
+                        "Мне нравится начало, но концовку переделай",
+                        "Сделай примерно то же самое, только для другой аудитории",
+                        "Оставь первый и последний пункты",
+                        "Какая часть этого плана самая дорогая?",
+                        "Что изменится, если сократить бюджет вдвое?",
+                        "Можешь объяснить проще?",
+                        "Вернись к первоначальной идее",
+                    ):
+                        continued, _ = await send(owner, follow_up)
+                        assert continued.json()["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY"
+                        assert attempts[-1]["last_messages"]
+                        assert "authorized earlier reply" in interpreter.await_args.kwargs["instruction"]
+
+                    interpreter.side_effect = intent_model(IntentKind.MARKETING_STRATEGY)
+                    rebuild, _ = await send(owner, "Полностью переделай стратегию под другую аудиторию", context=CONTEXT)
+                    assert rebuild.status_code == 202, rebuild.text
                     interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
 
                     other = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})

@@ -1,4 +1,4 @@
-"""Accepted dialogue selection for the isolated Workspace conversation tests."""
+"""Bounded accepted dialogue for offline tests and guarded live synthetic staging."""
 import json
 import re
 from urllib.parse import urlsplit
@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 
 from app.config import settings
+from app.llm.staging_policy import live_staging_enabled
 from app.models import WorkspaceMessage, WorkspaceResultSnapshot
 from app.services.requested_reply_format import RequestedReplyFormat
 
@@ -45,6 +46,10 @@ def synthetic_dialogue_enabled():
         and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"
         and settings.OPENAI_API_KEY == "w2-synthetic-offline"
     )
+
+
+def workspace_dialogue_enabled():
+    return synthetic_dialogue_enabled() or live_staging_enabled()
 
 
 def redact_provider_text(value):
@@ -89,7 +94,7 @@ async def select_dialogue(db, scope):
     """Freeze excerpts and immutable references while holding the thread lock."""
     from app.web_security import WebFailure
 
-    if not synthetic_dialogue_enabled():
+    if not workspace_dialogue_enabled():
         return []
     source = WorkspaceMessage.generation_context["scope"]
     query = select(WorkspaceMessage, WorkspaceResultSnapshot).join(

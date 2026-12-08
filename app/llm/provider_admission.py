@@ -4,14 +4,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 
-_admission: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
+_admission: ContextVar[tuple[Callable[[], Awaitable[None]], bool] | None] = ContextVar(
     "provider_admission", default=None,
 )
 
 
 @contextmanager
-def provider_admission(check):
-    token = _admission.set(check)
+def provider_admission(check, *, workspace=False):
+    token = _admission.set((check, workspace) if check is not None else None)
     try:
         yield
     finally:
@@ -22,6 +22,11 @@ def has_provider_admission():
     return _admission.get() is not None
 
 
+def has_workspace_admission():
+    admission = _admission.get()
+    return admission is not None and admission[1]
+
+
 async def check_provider_admission():
-    if (check := _admission.get()) is not None:
-        await check()
+    if (admission := _admission.get()) is not None:
+        await admission[0]()

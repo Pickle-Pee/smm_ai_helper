@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Tuple
 import httpx
 
 from app.llm.provider_admission import check_provider_admission
+from app.llm.staging_policy import live_staging_enabled, record_staging_response, reserve_staging_post
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
@@ -227,8 +228,17 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
         if hooks:
             # The durable reservation can outlive a Web brand grant.
             await check_provider_admission()
-        request_started = True
-        response = await client.post(url, headers=headers, json=payload)
+        if live_staging_enabled():
+            request = client.build_request("POST", url, headers=headers, json=payload)
+            reservation = await reserve_staging_post(url, payload, len(request.content))
+            await check_provider_admission()
+            request_started = True
+            response = await client.send(request)
+            outcome = "success" if response.is_success else "http_error"
+            await record_staging_response(response, reservation)
+        else:
+            request_started = True
+            response = await client.post(url, headers=headers, json=payload)
         try:
             data = response.json()
         except ValueError:
@@ -420,7 +430,10 @@ async def chat(
 
     # A governed workflow accounts for every POST, including nested capabilities.
     hooks = provider_hooks()
-    single_attempt = single_attempt or hooks is not None
+    staging = live_staging_enabled()
+    if staging:
+        payload["store"] = False
+    single_attempt = single_attempt or hooks is not None or staging
     if hooks is not None and len(hooks) == 3:
         saved = await hooks[2](payload)
         if saved is not None:
@@ -429,7 +442,8 @@ async def chat(
     posts = 1 if single_attempt else min(MAX_LEGACY_POSTS, max(1, settings.HTTP_RETRIES + 1))
 
     client_options = {}
-    if settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1":
+    if staging or (settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
+                   and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"):
         client_options["trust_env"] = False
     async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
         for attempt in range(posts):

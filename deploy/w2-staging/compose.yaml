@@ -1,0 +1,163 @@
+name: brenvio-w2-staging
+
+x-runtime: &runtime
+  image: ${STAGING_BACKEND_IMAGE:?Set the digest-pinned backend image}
+  pull_policy: never
+  env_file: [./secrets/runtime.env]
+  environment:
+    OPENAI_BASE_URL: https://api.openai.com/v1
+    REDIS_URL: redis://staging-redis:6379/0
+    TELEGRAM_BOT_TOKEN: staging-disabled
+    WEB_API_ENABLED: "true"
+    WEB_WORKSPACE_ENABLED: "true"
+    WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: "true"
+    WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED: "false"
+    WEB_WORKSPACE_IMAGES_ENABLED: "true"
+    WEB_WORKSPACE_DAILY_LIMIT: "20"
+    WEB_TELEGRAM_LOGIN_ENABLED: "false"
+    WEB_EMAIL_AUTH_ENABLED: "true"
+    WEB_ACCOUNT_LINKING_ENABLED: "false"
+    WEB_EMAIL_ATTACHMENT_ENABLED: "false"
+    WEB_FIRST_TELEGRAM_ATTACHMENT_ENABLED: "false"
+    WEB_TELEGRAM_BRAND_GENERATION_ENABLED: "false"
+    WEB_APP_ORIGIN: https://${STAGING_HOST:?Set dedicated browser TLS hostname}:${STAGING_HTTPS_PORT:-18443}
+    WEB_EMAIL_SMTP_HOST: staging-mail
+    WEB_EMAIL_SMTP_PORT: "1025"
+    SSL_CERT_FILE: /run/staging/smtp-ca.pem
+    WORKER_CONCURRENCY: "1"
+    GRAPH_WORKER_CONCURRENCY: "1"
+    IMAGE_MAX_ITERS: "1"
+    HTTP_RETRIES: "0"
+  networks: [data]
+  init: true
+  restart: "no"
+  pids_limit: 64
+  volumes:
+    - ./secrets/smtp-ca.pem:/run/staging/smtp-ca.pem:ro
+    - staging-images:/data/images
+
+services:
+  staging-db:
+    image: ${STAGING_POSTGRES_IMAGE:?Set the digest-pinned PostgreSQL image}
+    pull_policy: never
+    environment:
+      POSTGRES_DB: brenvio_w2_staging
+      POSTGRES_USER: brenvio_staging
+      POSTGRES_PASSWORD_FILE: /run/secrets/staging-db-password
+    secrets: [staging-db-password]
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=30"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "brenvio_staging", "-d", "brenvio_w2_staging"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+    networks: [data]
+    volumes: [staging-postgres:/var/lib/postgresql/data]
+    mem_limit: 256m
+    cpus: 0.20
+    pids_limit: 64
+
+  staging-redis:
+    image: ${STAGING_REDIS_IMAGE:?Set the digest-pinned Redis image}
+    pull_policy: never
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always",
+              "--maxmemory", "32mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+    networks: [data]
+    volumes: [staging-ledger:/data]
+    mem_limit: 64m
+    cpus: 0.10
+    pids_limit: 32
+
+  staging-migrate:
+    <<: *runtime
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      staging-db: {condition: service_healthy}
+    mem_limit: 192m
+    cpus: 0.25
+
+  staging-backend:
+    <<: *runtime
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    networks: [data, egress]
+    depends_on:
+      staging-migrate: {condition: service_completed_successfully}
+      staging-redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 256m
+    cpus: 0.25
+
+  staging-worker:
+    <<: *runtime
+    command: ["python", "-m", "app.worker"]
+    networks: [data, egress]
+    depends_on:
+      staging-backend: {condition: service_healthy}
+    stop_grace_period: 30s
+    mem_limit: 256m
+    cpus: 0.25
+
+  staging-web:
+    image: ${STAGING_FRONTEND_IMAGE:?Set the digest-pinned frontend image}
+    pull_policy: never
+    networks: [web]
+    mem_limit: 256m
+    cpus: 0.20
+    pids_limit: 64
+
+  staging-mail:
+    image: ${STAGING_MAIL_IMAGE:?Set the digest-pinned Mailpit image}
+    pull_policy: never
+    environment:
+      MP_SMTP_REQUIRE_TLS: "true"
+      MP_SMTP_TLS_CERT: /run/mail/tls.crt
+      MP_SMTP_TLS_KEY: /run/mail/tls.key
+      MP_SMTP_AUTH_FILE: /run/mail/smtp.auth
+      MP_MAX_MESSAGES: "50"
+    volumes:
+      - ./secrets/mail:/run/mail:ro
+    networks: [data]
+    ports:
+      - "127.0.0.1:${STAGING_MAIL_PORT:-18025}:8025"
+    mem_limit: 64m
+    cpus: 0.10
+    pids_limit: 32
+
+  staging-edge:
+    image: ${STAGING_EDGE_IMAGE:?Set the digest-pinned Caddy image}
+    pull_policy: never
+    environment:
+      STAGING_HOST: ${STAGING_HOST:?Set dedicated browser TLS hostname}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./secrets/edge:/run/staging-edge:ro
+    networks: [web, data]
+    ports:
+      - "127.0.0.1:${STAGING_HTTPS_PORT:-18443}:443"
+    mem_limit: 64m
+    cpus: 0.10
+    pids_limit: 32
+
+networks:
+  data:
+    internal: true
+  web: {}
+  egress: {}
+
+volumes:
+  staging-postgres: {}
+  staging-ledger: {}
+  staging-images: {}
+
+secrets:
+  staging-db-password:
+    file: ./secrets/db-password

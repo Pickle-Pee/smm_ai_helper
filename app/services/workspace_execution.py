@@ -91,4 +91,4 @@ async def _provider_check(sessions, owner_id, scope):
 
 
 def workspace_provider(sessions, owner_id, scope):
-    return provider_admission(partial(_provider_check, sessions, owner_id, scope))
+    return provider_admission(partial(_provider_check, sessions, owner_id, scope), workspace=True)

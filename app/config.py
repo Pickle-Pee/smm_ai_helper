@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     WEB_API_ENABLED: bool = False
     WEB_WORKSPACE_ENABLED: bool = False
     WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED: bool = False
+    WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: bool = False
+    WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()
+    WEB_WORKSPACE_STAGING_PAYLOAD_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
     WEB_WORKSPACE_IMAGES_ENABLED: bool = False
     WEB_WORKSPACE_DAILY_LIMIT: int = 50
     WEB_TELEGRAM_LOGIN_ENABLED: bool = False

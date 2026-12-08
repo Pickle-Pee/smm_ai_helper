@@ -1,6 +1,8 @@
 .git
 .env
 .env.*
+deploy/w2-staging/.env
+deploy/w2-staging/secrets
 !.env.example
 .venv
 venv

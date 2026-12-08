@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
+from app.llm.staging_policy import StagingProviderDenied
 from app.services.assistant_core import generate_assistant_reply
 from app.services.assistant_normalizer import normalize_assistant_payload, normalize_payload_text, normalize_plain_text
 from app.services.qc_shortener import qc_shorten
@@ -28,9 +29,9 @@ class ChatResponseService:
         last_messages: List[Dict[str, str]],
         url_summaries: List[Dict[str, Any]] | None = None,
         *,
-        synthetic_workspace: bool = False,
+        workspace_dialogue: bool = False,
     ) -> Dict[str, Any]:
-        if synthetic_workspace:
+        if workspace_dialogue:
             from app.services.workspace_dialogue import dialogue_reply_format
 
             reply_format = dialogue_reply_format(user_message)
@@ -43,23 +44,25 @@ class ChatResponseService:
             last_messages=last_messages,
             url_summaries=url_summaries,
             **({"reply_format": reply_format} if reply_format is not None else {}),
-            **({"synthetic_workspace": True} if synthetic_workspace else {}),
+            **({"workspace_dialogue": True} if workspace_dialogue else {}),
         )
         if reply_format is not None:
             raw_reply = assistant_raw.get("reply")
             reply = normalize_plain_text(raw_reply).strip() if isinstance(raw_reply, str) else ""
             if not reply_format.accepts(reply):
                 self.logger.info("Assistant result did not match the requested reply format")
-                if synthetic_workspace:
+                if workspace_dialogue:
                     return {"reply": "", "actions": [], "follow_up_question": None}
                 reply = "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз."
-            elif synthetic_workspace and reply_format.table_only:
+            elif workspace_dialogue and reply_format.table_only:
                 reply = reply_format.markdown_table(reply)
             return {"reply": reply, "actions": [], "follow_up_question": None}
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))
 
         try:
             assistant_qc = await qc_shorten(assistant_policy)
+        except StagingProviderDenied:
+            raise
         except Exception as exc:
             self.logger.error("qc_shorten failed unexpectedly error_type=%s", type(exc).__name__)
             assistant_qc = assistant_policy
