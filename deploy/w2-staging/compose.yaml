@@ -122,6 +122,7 @@ services:
       MP_SMTP_TLS_CERT: /run/mail/tls.crt
       MP_SMTP_TLS_KEY: /run/mail/tls.key
       MP_SMTP_AUTH_FILE: /run/mail/smtp.auth
+      MP_UI_AUTH_FILE: /run/mail/ui.auth
       MP_MAX_MESSAGES: "50"
     volumes:
       - ./secrets/mail:/run/mail:ro

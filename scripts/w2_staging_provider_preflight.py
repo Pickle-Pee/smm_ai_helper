@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import socket
 
 import httpx
@@ -19,6 +20,19 @@ async def run():
             or settings.OPENAI_API_KEY in {"", "w2-synthetic-offline"}
             or not settings.WEB_WORKSPACE_STAGING_MODELS):
         raise SystemExit("BLOCKED: Staging provider configuration is incomplete")
+    configured = settings.WEB_WORKSPACE_STAGING_MODELS
+    actual_models = {settings.DEFAULT_TEXT_MODEL_LIGHT, settings.DEFAULT_TEXT_MODEL_HARD,
+                     settings.DEFAULT_IMAGE_MODEL}
+    if not actual_models <= configured:
+        raise SystemExit("BLOCKED: A runtime default model is missing from the staging allowlist")
+    cgroup = Path("/sys/fs/cgroup")
+    memory = (cgroup / "memory.max").read_text().strip()
+    pids = (cgroup / "pids.max").read_text().strip()
+    quota, period = (cgroup / "cpu.max").read_text().split()
+    if (not memory.isdecimal() or not 0 < int(memory) <= 256 * 1024**2
+            or not pids.isdecimal() or not 0 < int(pids) <= 64
+            or not quota.isdecimal() or not 0 < int(quota) / int(period) <= 0.25):
+        raise SystemExit("BLOCKED: Runtime exceeds approved staging resource limits")
     async with Redis.from_url(settings.REDIS_URL, decode_responses=True,
                              socket_connect_timeout=2, socket_timeout=2) as redis:
         budget = await redis.hgetall(BUDGET_KEY)
@@ -36,13 +50,13 @@ async def run():
         if response.status_code != 200:
             raise SystemExit(f"BLOCKED: models HTTP {response.status_code}")
         models = {model["id"] for model in response.json()["data"]}
-        configured = settings.WEB_WORKSPACE_STAGING_MODELS
         if not configured <= models:
             raise SystemExit("BLOCKED: a configured model is unavailable to the staging credential")
         print(json.dumps({"network_namespace": os.readlink("/proc/self/ns/net"),
                           "dns_records": len(addresses), "tls_verified": True,
                           "models": sorted(configured), "status": response.status_code,
-                          "remaining_text": int(budget["text"]), "remaining_image": int(budget["image"])}))
+                          "remaining_text": int(budget["text"]), "remaining_image": int(budget["image"]),
+                          "memory_bytes": int(memory), "pids_max": int(pids), "cpu_quota": quota}))
 
 
 if __name__ == "__main__":

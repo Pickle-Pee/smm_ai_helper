@@ -209,8 +209,20 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert "authorized earlier reply" in interpreter.await_args.kwargs["instruction"]
 
                     interpreter.side_effect = intent_model(IntentKind.MARKETING_STRATEGY)
-                    rebuild, _ = await send(owner, "Полностью переделай стратегию под другую аудиторию", context=CONTEXT)
+                    rebuild, rebuild_body = await send(
+                        owner, "Полностью переделай стратегию под другую аудиторию", context=CONTEXT,
+                    )
                     assert rebuild.status_code == 202, rebuild.text
+                    async with mvp_database() as db:
+                        rebuild_id = await db.scalar(select(MarketingRun.run_id).where(
+                            MarketingRun.user_id == uid,
+                            MarketingRun.input_json["workspace_scope"]["request_key"].astext == rebuild_body["request_key"],
+                            MarketingRun.workflow_type != WORKSPACE_RECEIPT,
+                        ))
+                    assert rebuild_id is not None
+                    await drain(app.state.copilot_api.copilot.graph_service, mvp_database, rebuild_id)
+                    recovered = await owner.get(f"/v2/threads/{thread}/requests/{rebuild_body['request_key']}")
+                    assert recovered.json()["assistant_message"]["result"]["result_kind"] == "RUN", recovered.text
                     interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
 
                     other = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
