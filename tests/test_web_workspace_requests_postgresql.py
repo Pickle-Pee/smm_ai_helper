@@ -125,7 +125,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             entered.set()
                             await release.wait()
                         if "таблиц" in question:
-                            text = "| Пункт | План |\n| --- | --- |\n| Канал | Пилот |\n| Шаг | Заявки |"
+                            text = "| Пункт | План |\n| Канал | Пилот |\n| Шаг | Заявки |"
                         elif "предложений" in question:
                             text = "Выберите канал. Запустите пилот. Измерьте заявки."
                         else:
@@ -164,7 +164,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     brief, _ = await send(owner, "Сократи предыдущий ответ до трёх предложений")
                     assert brief.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"].count(".") == 3
                     table, _ = await send(owner, "Представь предыдущий ответ в виде таблицы из трёх строк")
-                    assert "| Канал |" in table.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"]
+                    table_text = table.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"]
+                    assert table_text.splitlines()[1] == "| --- | --- |" and "| Канал |" in table_text
                     for _ in range(5):
                         response, _ = await send(owner, "Продолжай " + "Б" * 800)
                         assert response.json()["state"] == "completed"

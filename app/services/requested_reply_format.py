@@ -204,3 +204,12 @@ class RequestedReplyFormat:
             return (count > 0 and (self.items is None or count == self.items)
                     and (bullets == [False, *([True] * count)] if lead else count == len(lines)))
         return True
+
+    def markdown_table(self, reply: str) -> str:
+        """Add a canonical Markdown header separator to an accepted pipe table."""
+        rows = [line.strip() for line in reply.splitlines()
+                if line.strip() and not _TABLE_RULE.fullmatch(line.strip())]
+        cells = [row.strip("|").split("|") for row in rows]
+        delimiter = "| " + " | ".join("---" for _ in cells[0]) + " |"
+        lines = ["| " + " | ".join(cell.strip() for cell in row) + " |" for row in cells]
+        return "\n".join([lines[0], delimiter, *lines[1:]])

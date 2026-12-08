@@ -53,6 +53,8 @@ class ChatResponseService:
                 if synthetic_workspace:
                     return {"reply": "", "actions": [], "follow_up_question": None}
                 reply = "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз."
+            elif synthetic_workspace and reply_format.table_only:
+                reply = reply_format.markdown_table(reply)
             return {"reply": reply, "actions": [], "follow_up_question": None}
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))
 
