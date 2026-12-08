@@ -55,9 +55,9 @@ class MarketingWorker:
                 boundary = workspace_provider(self.service.sessions, scope["owner_id"], scope)
             with boundary:
                 await check_provider_admission()
-                async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
+                async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS) as timeout:
                     before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
-                    with responses_receipts(self.service.responses_hooks(item)):
+                    with responses_receipts(self.service.responses_hooks(item), timeout):
                         artifact = await self.executors.execute(item, before_image=before_image)
             await self.service.finish(item, artifact, [] if scope is not None else delivery_parts(artifact))
         except (SelectionUnavailable, WorkspaceAccessChanged):

@@ -14,6 +14,8 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
+from app.llm.provider_retry import retry_available_at
+from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
 from app.services.job_persistence_service import JobPersistenceService
 from app.services.telegram_brand_selection import require_generation_reference
@@ -419,7 +421,14 @@ class GraphExecutionService:
             active = await self._active(session, item)
             if active is None:
                 raise RetryGovernanceError("inactive_graph_attempt")
-            run, job, _ = active
+            run, job, lease = active
+            if finished and fields.get("retry_after") is not None and receipt.get("http_status") == 429:
+                available_at = retry_available_at(fields["retry_after"], now=self.clock(), attempts=lease.attempts,
+                                                  remaining=provider_execution_remaining())
+                if available_at is None:
+                    receipt["retry_decision"] = "stop_retry_deadline"
+                else:
+                    lease.available_at = max(lease.available_at, available_at)
             checkpointed = self._verification_required(run, job)
             row = await session.get(PositioningVerification, item.job_id) if checkpointed else None
             if operation is not None:
@@ -493,6 +502,8 @@ class GraphExecutionService:
             calls = [c for c in policy["calls"] if c["node_id"] == item.node_id]
             if any(c["outcome"] in {"reserved", "unknown", "success"} for c in calls):
                 retryable, reason = False, "stop_unknown_or_completed_call"
+            elif any(c.get("retry_decision") == "stop_retry_deadline" for c in calls):
+                retryable, reason = False, "stop_retry_deadline"
             elif (lease.attempts >= self.max_attempts or len(calls) >= policy["max_node_calls"]
                   or len(policy["calls"]) >= policy["max_calls"]
                   or sum(c["max_output_tokens"] for c in policy["calls"]) >= policy["max_output_tokens"]):
@@ -604,7 +615,7 @@ class GraphExecutionService:
         await session.flush()
         await self._queue_run_notice(session, run)
 
-    async def fail(self, item, *, code, retryable=False, blocking_reasons=()):
+    async def fail(self, item, *, code, retryable=False, blocking_reasons=(), retry_after=None, remaining=None):
         from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
         if code not in {"module_blocked", "quality_rejected", "provider_transient", "execution_invalid"}:
             raise RuntimeContractError("unknown failure code")
@@ -616,9 +627,10 @@ class GraphExecutionService:
             if active is None:
                 return False
             run, job, lease = active
-            if retryable and code == "provider_transient" and lease.attempts < self.max_attempts:
+            available_at = retry_available_at(retry_after, now=self.clock(), attempts=lease.attempts, remaining=remaining)
+            if retryable and code == "provider_transient" and lease.attempts < self.max_attempts and available_at is not None:
                 lease.claim_token = lease.lease_until = None
-                lease.available_at = self.clock() + timedelta(seconds=5 * 2 ** (lease.attempts - 1))
+                lease.available_at = max(lease.available_at, available_at)
                 run.status = "queued"
             else:
                 wake = await self._terminal(session, run, job, lease, code, blocked=code == "module_blocked", reasons=reasons)

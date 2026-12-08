@@ -1,4 +1,5 @@
 """Task-local, content-free correlation for existing Responses HTTP calls."""
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -81,10 +82,21 @@ def provider_hooks():
     return _provider_hooks.get()
 
 
+def remaining_execution_seconds(timeout):
+    deadline = timeout.when() if timeout is not None else None
+    return None if deadline is None else deadline - asyncio.get_running_loop().time()
+
+
+def provider_execution_remaining():
+    return remaining_execution_seconds(_timeout.get())
+
+
 @contextmanager
-def responses_receipts(hooks):
+def responses_receipts(hooks, timeout=None):
     token = _provider_hooks.set(hooks)
+    timeout_token = _timeout.set(timeout)
     try:
         yield
     finally:
+        _timeout.reset(timeout_token)
         _provider_hooks.reset(token)
