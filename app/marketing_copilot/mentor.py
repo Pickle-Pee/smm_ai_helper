@@ -216,7 +216,7 @@ class CaseMentorService:
             query = query.where(MarketingRun.user_id == actor.owner_id,
                                 MarketingRun.input_json[SCOPE_KEY] == actor.model_dump(mode="json"))
         else:
-            query = query.join(User).where(User.telegram_id == actor, ~MarketingRun.input_json.has_key(SCOPE_KEY))
+            query = query.join(User).where(User.telegram_id == actor, MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True))
         if lock:
             query = query.with_for_update(of=MarketingRun)
         run = await session.scalar(query)
