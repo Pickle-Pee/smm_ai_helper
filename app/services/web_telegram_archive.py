@@ -178,7 +178,7 @@ async def result(db, principal, public_id, graph_reader):
         elif kind == "graph":
             if graph_reader is None:
                 raise WebFailure(503, "temporarily_unavailable")
-            sections = graph_sections(await graph_reader.get(actor, source.run_id))
+            sections = graph_sections(await graph_reader.get_for_owner(source.user_id, source.run_id))
         elif kind == "receipt":
             sections = receipt_sections(source)
         else:

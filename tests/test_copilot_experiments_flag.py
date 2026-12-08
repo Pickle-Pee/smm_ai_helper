@@ -18,6 +18,7 @@ from app.marketing_copilot.context_resolver import ContextEntry
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.factory import build_marketing_copilot_service
 from app.marketing_copilot.run_reader import GraphRunReader
+from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_orchestrator import MarketingOrchestratorPlanner, RequestInterpretation
 from app.marketing_orchestrator.strategy import EXPERIMENTS_DISABLED, strategy_topology
 from app.models import JobStatus, User
@@ -114,9 +115,9 @@ def test_notice_is_rendered_in_russian_without_hiding_the_strategy():
     assert "План экспериментов временно не формируется" in text and NOTICE not in text
 
 
-async def start(db, *, enabled, model, executors, service):
+async def start(db, *, enabled, model, executors, service, telegram=True):
     async with db() as session, session.begin():
-        user = User(telegram_id=int(uuid.uuid4().hex[:12], 16))
+        user = User(telegram_id=int(uuid.uuid4().hex[:12], 16) if telegram else None)
         session.add(user)
         await session.flush()
         owner, telegram_id = user.id, user.telegram_id
@@ -163,6 +164,29 @@ def test_disabled_graph_never_calls_experiments_and_reports_the_limitation(mvp_d
             calls = len(model.calls)
             await GraphRunReader(mvp_database, service).get(telegram_id, rid)
             assert len(model.calls) == calls  # reading never generates
+        finally:
+            await cleanup(mvp_database, rid, owner)
+    asyncio.run(exercise())
+
+
+def test_graph_reader_accepts_verified_owner_without_telegram_and_fences_foreign_reads(mvp_database):
+    async def exercise():
+        model, executors, service = graph(mvp_database)
+        rid, owner, telegram_id = await start(mvp_database, enabled=False, model=model,
+                                              executors=executors, service=service, telegram=False)
+        try:
+            assert telegram_id is None
+            await drain(service, mvp_database, rid)
+            reader = GraphRunReader(mvp_database, service)
+            calls = len(model.calls)
+            first = await reader.get_for_owner(owner, rid)
+            assert first.strategy is not None
+            assert await reader.get_for_owner(owner, rid) == first
+            for read in (reader.get_for_owner(owner + 1, rid), reader.get(telegram_id, rid)):
+                with pytest.raises(CopilotAPIError) as failure:
+                    await read
+                assert (failure.value.status, failure.value.code) == (404, "not_found")
+            assert len(model.calls) == calls
         finally:
             await cleanup(mvp_database, rid, owner)
     asyncio.run(exercise())

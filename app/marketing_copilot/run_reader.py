@@ -16,7 +16,9 @@ class GraphRunReader:
     def __init__(self, sessions, graph_service):
         self.sessions, self.graph = sessions, graph_service
 
-    async def recent(self, telegram_id, *, limit=10, offset=0):
+    async def recent(self, telegram_id: int, *, limit=10, offset=0):
+        if telegram_id is None:
+            raise CopilotAPIError(404, "not_found")
         if not 1 <= limit <= 50 or not 0 <= offset <= 10000:
             raise CopilotAPIError(422, "invalid_request")
         async with self.sessions() as session, session.begin():
@@ -34,14 +36,28 @@ class GraphRunReader:
             ) for row in rows[:limit]],
                 next_offset=offset + limit if len(rows) > limit and offset + limit <= 10000 else None)
 
-    async def get(self, telegram_id, run_id):
+    async def get(self, telegram_id: int, run_id: str):
+        if telegram_id is None:
+            raise CopilotAPIError(404, "not_found")
+        return await self._get(select(MarketingRun).join(User).where(User.telegram_id == telegram_id), run_id)
+
+    async def get_for_owner(self, owner_id: int, run_id: str):
+        """Read a graph for an internally verified owner.
+
+        Channel adapters must authorize the source before delegation. This
+        method checks core ownership; it grants no access to a project.
+        """
+        if owner_id is None:
+            raise CopilotAPIError(404, "not_found")
+        return await self._get(select(MarketingRun).where(MarketingRun.user_id == owner_id), run_id)
+
+    async def _get(self, owner_query, run_id: str):
         async with self.sessions() as session, session.begin():
             # One committed snapshot prevents a worker's atomic completion from
             # being observed as mismatching Jobs/artifacts across SELECTs.
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-            run = await session.scalar(select(MarketingRun).join(User).where(
-                MarketingRun.run_id == run_id, MarketingRun.workflow_type == WORKFLOW_TYPE,
-                User.telegram_id == telegram_id))
+            run = await session.scalar(owner_query.where(
+                MarketingRun.run_id == run_id, MarketingRun.workflow_type == WORKFLOW_TYPE))
             if run is None:
                 raise CopilotAPIError(404, "not_found")
             try:
