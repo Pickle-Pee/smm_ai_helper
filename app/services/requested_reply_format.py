@@ -121,6 +121,26 @@ class RequestedReplyFormat:
                        "minItems": self.items, "maxItems": self.items},
         }
 
+    def table_response_properties(self) -> dict:
+        cells = {"type": "array", "items": {"type": "string"}, "minItems": self.table_columns or 2}
+        if self.table_columns is not None:
+            cells["maxItems"] = self.table_columns
+        rows = {"type": "array", "items": cells, "minItems": self.table_rows or 2}
+        if self.table_rows is not None:
+            rows["maxItems"] = self.table_rows
+        return {"rows": rows}
+
+    def render_table(self, response: dict) -> str:
+        rows = response.get("rows")
+        if not isinstance(rows, list) or not rows:
+            return ""
+        if any(not isinstance(row, list) or not row
+               or any(not isinstance(cell, str) or not cell.strip()
+                      or "|" in cell or len(cell.splitlines()) != 1 for cell in row)
+               for row in rows):
+            return ""
+        return "\n".join("| " + " | ".join(cell.strip() for cell in row) + " |" for row in rows)
+
     def render(self, response: dict) -> str:
         if not self.separates_action_and_points:
             reply = response.get("reply")

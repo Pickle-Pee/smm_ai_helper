@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from app.config import settings
@@ -15,6 +16,9 @@ from app.services.instagram_intake import parse_instagram_insights
 from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.strategy_template import is_strategy_like, build_strategy_scaffold
 from app.services.url_insights import build_url_insights
+
+
+_PREVIOUS_ANSWER = re.compile(r"\b(?:предыдущ\w*\s+ответ\w*|previous\s+answer)\b", re.IGNORECASE)
 
 
 def _fallback_assistant_payload(raw_text: str) -> Dict[str, Any]:
@@ -111,6 +115,11 @@ async def generate_assistant_reply(
             url_summary=chosen_summary,
         )
 
+    # Workspace history is chronological and its turns are complete pairs.
+    if (workspace_dialogue and reply_format is not None
+            and _PREVIOUS_ANSWER.search(user_message)):
+        last_messages = last_messages[-2:]
+
     # --- 6) основной payload ассистента
     payload = {
         "summary": summary,
@@ -125,6 +134,7 @@ async def generate_assistant_reply(
     instruction = ASSISTANT_CORE_SYSTEM_PROMPT
     response_format: dict[str, Any] = {"type": "json_object"}
     comparison = None
+    workspace_table = False
     if reply_format is not None:
         instruction = (
             "You are a marketing copilot. Deliver exactly the scope and format requested in last_user_message. "
@@ -135,7 +145,15 @@ async def generate_assistant_reply(
             "Keep a short request short. Do not generate a comprehensive strategy for a single recommendation. "
         )
         comparison = ComparisonTable.from_request(user_message) if reply_format.table_only else None
-        if comparison is None:
+        workspace_table = workspace_dialogue and reply_format.table_only and comparison is None
+        if workspace_table:
+            instruction += (
+                "Return the table as arrays of plain-text cells in rows. The first row contains the headers. "
+                "All rows must have the same number of columns. Do not include pipes or Markdown separators. "
+                "The schema counts the header as a row."
+            )
+            properties = reply_format.table_response_properties()
+        elif comparison is None:
             instruction += reply_format.instructions(structured_action=True)
             properties = reply_format.response_properties()
         else:
@@ -171,6 +189,8 @@ async def generate_assistant_reply(
         data = safe_json_parse(content)
         if comparison is not None and isinstance(data, dict):
             return {"reply": comparison.render(data, reply_format)}
+        if workspace_table:
+            return {"reply": reply_format.render_table(data) if isinstance(data, dict) else ""}
         if reply_format is not None:
             return {"reply": reply_format.render(data) if isinstance(data, dict) else ""}
         if not isinstance(data, dict) or "reply" not in data:

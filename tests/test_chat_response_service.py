@@ -287,3 +287,30 @@ def test_comparison_table_preserves_all_subjects(monkeypatch, message, subjects,
     assert "plain-text pipe-delimited" not in request["messages"][0]["content"]
     assert result == {"reply": "\n".join(expected_rows), "actions": [], "follow_up_question": None}
     provider.assert_awaited_once()
+
+
+def test_workspace_previous_answer_table_uses_the_most_recent_pair(monkeypatch):
+    provider = AsyncMock(return_value=(json.dumps({
+        "rows": [["Момент", "Действие"], ["Утро", "Дегустация"], ["После", "Отзывы"]],
+    }, ensure_ascii=False), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    result = asyncio.run(ChatResponseService().generate(
+        user_message="Представь предыдущий ответ в виде таблицы из трёх строк",
+        summary="", facts_json={},
+        last_messages=[
+            {"role": "user", "text": "Как продвигать кофейню?"},
+            {"role": "assistant", "text": "Карта лояльности и дегустации."},
+            {"role": "user", "text": "Подробнее про дегустацию."},
+            {"role": "assistant", "text": "Утренняя дегустация и сбор отзывов после неё."},
+        ],
+        workspace_dialogue=True,
+    ))
+    request = provider.await_args.kwargs
+    payload = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
+    assert [turn["text"] for turn in payload["last_messages"]] == [
+        "Подробнее про дегустацию.", "Утренняя дегустация и сбор отзывов после неё.",
+    ]
+    rows = request["response_format"]["schema"]["properties"]["rows"]
+    assert rows["minItems"] == rows["maxItems"] == 3
+    assert result["reply"] == "| Момент | Действие |\n| --- | --- |\n| Утро | Дегустация |\n| После | Отзывы |"
+    provider.assert_awaited_once()

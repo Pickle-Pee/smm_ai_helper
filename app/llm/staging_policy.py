@@ -21,6 +21,10 @@ MAX_WIRE_BYTES = 48_000
 # With text-only inputs on the reviewed Responses endpoint, counting each UTF-8
 # byte as a token overestimates text tokenization. Reserve extra framing tokens.
 MAX_INPUT_TOKEN_ESTIMATE = 50_000
+# Compiled modules carry the complete Expert Core and a strict response schema.
+# Keep the ordinary request bounds and use a separate reviewed price for this envelope.
+MAX_COMPILED_WIRE_BYTES = 118_000
+MAX_COMPILED_INPUT_TOKEN_ESTIMATE = 120_000
 MAX_OUTPUT_TOKENS = 16_000
 _TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text"}
 _IMAGE_FIELDS = {"model", "prompt", "size", "quality", "response_format"}
@@ -91,9 +95,10 @@ def validate_staging_payload(url, payload, wire_size):
         f"{OFFICIAL_BASE}/images/generations": "image",
     }.get(url)
     if (kind is None or not dedicated_runtime() or not has_workspace_admission()
-            or not isinstance(payload, dict) or not 0 < wire_size <= MAX_WIRE_BYTES
-            or wire_size + 1024 > MAX_INPUT_TOKEN_ESTIMATE):
+            or not isinstance(payload, dict)):
         raise StagingProviderDenied("Staging provider admission denied")
+    wire_limit = MAX_WIRE_BYTES
+    input_limit = MAX_INPUT_TOKEN_ESTIMATE
     if kind == "text":
         messages = payload.get("input")
         if (payload.keys() - _TEXT_FIELDS or payload.get("store") is not False
@@ -117,12 +122,21 @@ def validate_staging_payload(url, payload, wire_size):
                              and type(fmt["strict"]) is bool)
             if fmt != {"type": "json_object"} and not schema_format:
                 raise StagingProviderDenied("Staging text format rejected")
+            if (schema_format and fmt["name"] == "module_output" and fmt["strict"]
+                    and payload.get("model") == settings.DEFAULT_TEXT_MODEL_HARD
+                    and has_synthetic_workspace_admission()
+                    and messages[0]["role"] == "system"
+                    and messages[0]["content"].startswith("<!-- EXPERT_CORE:")):
+                wire_limit = MAX_COMPILED_WIRE_BYTES
+                input_limit = MAX_COMPILED_INPUT_TOKEN_ESTIMATE
     elif (payload.keys() - _IMAGE_FIELDS or not isinstance(payload.get("prompt"), str)
           or not payload["prompt"] or payload.get("size") not in (
               "auto", "256x256", "512x512", "1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024",
           ) or payload.get("quality") not in ("auto", "low", "medium", "high", "standard", "hd")
           or payload.get("response_format", "b64_json") != "b64_json"):
         raise StagingProviderDenied("Staging image settings rejected")
+    if not 0 < wire_size <= wire_limit or wire_size + 1024 > input_limit:
+        raise StagingProviderDenied("Staging provider envelope exceeds its byte limit")
     model = payload.get("model")
     if not isinstance(model, str) or model not in settings.WEB_WORKSPACE_STAGING_MODELS:
         raise StagingProviderDenied("Staging provider model is unapproved")

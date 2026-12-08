@@ -264,3 +264,37 @@ def test_interpreter_receives_workspace_hint_without_transmitting_history(text, 
     assert asyncio.run(MarketingIntentInterpreter(classify).interpret_request(
         text, has_workspace_history=True,
     )).intent.kind is kind
+
+
+def test_live_compiled_module_can_dispatch_a_bounded_expert_core(reviewed, monkeypatch):
+    from app.module_execution.executors.positioning import PositioningExecutor
+    from app.services.expert_instruction_composer import ExpertInstructionComposer
+
+    model = settings.DEFAULT_TEXT_MODEL_HARD
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {model})
+    instruction = ExpertInstructionComposer().compose(PositioningExecutor.instruction).rendered_text
+    payload = {
+        **reviewed,
+        "model": model,
+        "input": [{"role": "system", "content": instruction}, *reviewed["input"]],
+        "max_output_tokens": policy.MAX_OUTPUT_TOKENS,
+        "text": {"format": {
+            "type": "json_schema", "name": "module_output", "strict": True,
+            "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        }},
+    }
+    endpoint = f"{policy.OFFICIAL_BASE}/responses"
+    body = httpx.Request("POST", endpoint, json=payload).content
+    assert len(body) > policy.MAX_WIRE_BYTES
+
+    with provider_admission(allowed_scope, workspace=True):
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, len(body))
+
+    with provider_admission(allowed_scope, workspace=True, synthetic=True):
+        assert policy.validate_staging_payload(endpoint, payload, len(body)) == "text"
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, policy.MAX_COMPILED_WIRE_BYTES + 1)
+        payload["text"]["format"]["name"] = "ordinary_chat"
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, len(body))
