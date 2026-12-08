@@ -885,6 +885,51 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class WorkspaceThread(Base):
+    __tablename__ = "workspace_threads"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        UniqueConstraint("created_by", "request_key"),
+        CheckConstraint("kind = 'copilot'", name="ck_workspace_thread_kind"),
+        CheckConstraint("title IS NULL OR length(btrim(title)) > 0", name="ck_workspace_thread_title"),
+        CheckConstraint("(request_key IS NULL) = (request_hash IS NULL)", name="ck_workspace_thread_request"),
+        Index("ix_workspace_threads_project_updated", "project_id", text("updated_at DESC"), "id",
+              postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[uuid.UUID]
+    org_id: Mapped[uuid.UUID]
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    kind: Mapped[str] = mapped_column(String(8))
+    title: Mapped[str | None] = mapped_column(String(200))
+    request_key: Mapped[uuid.UUID | None]
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkspaceMessage(Base):
+    __tablename__ = "workspace_messages"
+    __table_args__ = (
+        UniqueConstraint("thread_id", "seq"),
+        UniqueConstraint("author_id", "request_key", "revision"),
+        CheckConstraint("seq >= 1 AND revision BETWEEN 1 AND 20", name="ck_workspace_message_sequence"),
+        CheckConstraint("jsonb_typeof(input_json) = 'object'", name="ck_workspace_message_input"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_threads.id", ondelete="CASCADE"))
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    seq: Mapped[int] = mapped_column(BigInteger)
+    request_key: Mapped[str] = mapped_column(String(38))
+    revision: Mapped[int]
+    input_json: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+
 class LinkedTelegramBrandSelection(Base):
     __tablename__ = "linked_telegram_brand_selections"
 

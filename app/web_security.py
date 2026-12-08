@@ -138,6 +138,10 @@ class WebBoundary(BaseHTTPMiddleware):
                 and settings.WEB_EMAIL_ATTACHMENT_ENABLED
             ):
                 return error(403, "feature_disabled")
+            workspace_route = (path.startswith(("/v2/threads/", "/v2/messages/")) or
+                               re.fullmatch(r"/v2/projects/[^/]+/threads", path))
+            if workspace_route and not settings.WEB_WORKSPACE_ENABLED:
+                return error(404, "not_found") if request.method in SAFE else error(403, "feature_disabled")
             link_route = path.startswith(("/v2/account-links/", "/v2/me/telegram-history", "/v2/me/telegram-brand"))
             if link_route and not (settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
                 return error(403, "feature_disabled")
