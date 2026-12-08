@@ -75,9 +75,9 @@ class Evidence:
         return f"{self.source}: «{self.text}»{punctuation}"
 
 
-def evidence_catalog(packet, *, quantity_check, bounded=True) -> dict[str, Evidence]:
+def evidence_catalog(packet, *, quantity_check, bounded=True, current_report=None) -> dict[str, Evidence]:
     """Collect complete, bounded source blocks from the already authorized packet."""
-    candidates = [("Из вашего запроса", user_statement(packet["current_question"]))]
+    candidates = [("Из вашего запроса", current_report or user_statement(packet["current_question"]))]
     candidates.extend(("Вводные сохранённой стратегии", value) for value in packet["reported_inputs"])
     candidates.extend(("Из вашего предыдущего запроса", user_statement(item["user"])) for item in reversed(packet["dialogue"]))
     for report in reversed(packet["feedback"]):

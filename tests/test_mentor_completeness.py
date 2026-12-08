@@ -97,6 +97,34 @@ def test_required_coverage_with_provider_returning_no_evidence(question, inputs,
     assert service._finish_question.await_args.args[-1] == answer
 
 
+@pytest.mark.parametrize("report,followup,required", [
+    ("В следующем месяце доступны только 12 окон.", "Что сократить и как изменить KPI?", True),
+    ("За неделю пришло 8 однотипных вопросов о делегировании.", "Что можно опубликовать?", True),
+    ("Осталось 17 мест при подтверждении расписания.", "Как пересмотреть план набора?", True),
+    ("Представьте вариант, в котором осталось 17 мест.", "Как пересмотреть план набора?", False),
+])
+def test_current_numeric_report_is_kept_with_formatted_advice(report, followup, required):
+    question = f"{report} {followup} Ответь одним предложением, без пояснений."
+    plan, saved = case()
+    run_id = "a" * 64
+    packet = context_packet(explanation(run_id, plan, saved), [], [], question,
+                            reported_inputs=["В старом плане было 99 мест."])
+    model = AsyncMock(return_value=json.dumps({
+        "focus": "verification", "blocks": [{"text": "Пересмотрите объём привлечения.", "evidence_id": None}],
+    }))
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    service._claim_question = AsyncMock(return_value=packet)
+    service._finish_question = AsyncMock()
+    answer = asyncio.run(service.question(7, run_id, MentorQuestion(request_key="advice", question=question)))
+    rendered, = answer.paragraphs
+    assert RequestedReplyFormat.from_text(question).accepts(rendered)
+    assert (report.removesuffix(".") in rendered) == required
+    assert ("Из вашего запроса" in rendered) == required
+    assert followup not in rendered and "99 мест" not in rendered
+    assert bool(json.loads(model.await_args.kwargs["text"]).get("required_quantity_evidence")) == required
+    model.assert_awaited_once()
+
+
 def test_required_source_survives_provider_catalog_limit():
     from app.marketing_copilot.mentor import structured_quantity_check
     from app.marketing_copilot.mentor_coverage import prepare_evidence

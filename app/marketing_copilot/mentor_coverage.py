@@ -38,6 +38,9 @@ _REPORTED_CONTRAST = re.compile(
 _CLAUSES = re.compile(r";|\s+/\s+|(?<=[.!?])\s+")
 _MISSING = re.compile(r"\b(?:неизвест\w*|не (?:указа|сообщ|подтверж)\w*|нет данных|unknown|not (?:stated|provided|known))\b", re.I)
 _PREVIOUS = re.compile(r"\b(?:предыдущ\w* сообщени\w*|prior message)\b", re.I)
+_ADVICE_AFTER_REPORT = re.compile(r"(?<=[.!])\s+(?=(?:что|как|какие|which|what|how)\b)", re.I)
+_ADVICE_END = re.compile(r"\?(?:\s*$|\s+(?:ответь\w*|выведи\w*|answer|format)\b)", re.I)
+_SCENARIO_INPUT = re.compile(r"\b(?:представь\w*|например|допустим|предполож\w*|imagine|suppose|for example)\b", re.I)
 _SAVED = re.compile(r"\b(?:сохран[её]н\w* стратеги\w*|saved strategy)\b", re.I)
 _IGNORED = re.compile(
     r"\b(?:как[оаиуе]\w*|сколько|укажи\w*|назови\w*|сравни\w*|покажи\w*|извест\w*|"
@@ -168,8 +171,21 @@ def _resolve(question, catalog, shape, *, quantity_check):
 
 
 def prepare_evidence(packet, shape, *, quantity_check):
-    complete = evidence_catalog(packet, quantity_check=quantity_check, bounded=False)
-    coverage = _resolve(packet["current_question"], complete, shape, quantity_check=quantity_check)
+    question = packet["current_question"]
+    current_report = None
+    if shape is not None:
+        parts = _ADVICE_AFTER_REPORT.split(question, maxsplit=1)
+        if (len(parts) == 2 and _ADVICE_END.search(parts[1]) and _contains_report(parts[0])
+                and not _SCENARIO_INPUT.search(parts[0]) and contains_quantity(parts[0], quantity_check)):
+            current_report = parts[0]
+    complete = evidence_catalog(
+        packet, quantity_check=quantity_check, bounded=False, current_report=current_report,
+    )
+    coverage = _resolve(question, complete, shape, quantity_check=quantity_check)
+    if coverage is None and current_report is not None:
+        current_ids = tuple(key for key, entry in complete.items() if entry.source == "Из вашего запроса")
+        if current_ids:
+            coverage = EvidenceCoverage(current_ids, factual_lookup=False)
     if coverage is not None:
         if len(coverage.required) > _MAX_SOURCES:
             coverage = EvidenceCoverage(notices=(_AMBIGUOUS,))
