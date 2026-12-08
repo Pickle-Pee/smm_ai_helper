@@ -16,12 +16,20 @@ from tests.test_case_mentor import case
     {"text": "Возьмите Ⅷ образцов.", "evidence_id": None},
     {"text": "Группа из четырёх участников.", "evidence_id": None},
     {"text": "Группа из 3​4 участников.", "evidence_id": None},
-    {"text": "Это гарантия роста.", "evidence_id": "e1"},
+    {"text": "Это гарантия роста.", "evidence_id": "known"},
     {"text": None, "evidence_id": "e999"},
     {"text": None, "evidence_id": None},
 ])
 def test_structured_mentor_rejects_unbound_output_and_finishes_claim(block):
-    model = AsyncMock(return_value=json.dumps({"focus": "evidence", "blocks": [block]}))
+    async def provider(*, instruction, text, response_schema):
+        data = json.loads(text)
+        if block["evidence_id"] == "known":
+            chosen = {**block, "evidence_id": data["quantity_evidence"][0]["evidence_id"]}
+        else:
+            chosen = block
+        return json.dumps({"focus": "evidence", "blocks": [chosen]})
+
+    model = AsyncMock(side_effect=provider)
     service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
     question = MentorQuestion(request_key="new", question="В марте было 24 заявки. Как проверить качество?")
     plan, saved = case()
@@ -64,3 +72,23 @@ def test_structured_mentor_preserves_current_report_and_excludes_ai_and_truncate
     result = asyncio.run(service.question(7, run_id, question))
     assert result.paragraphs == ["Из вашего запроса: «Если есть остаток, цена в мае — 2 000 ₽ за 5 книг.»"]
     model.assert_awaited_once()
+
+
+
+def test_catalog_isolates_runs_and_preserves_ambiguous_historical_reports():
+    from app.marketing_copilot.mentor_structured import evidence_catalog
+
+    plan, saved = case()
+    report = {
+        "outcome": "applied",
+        "notes": "За февраль сообщали 17 возвратов, но в пересчёте 27; период пересчёта неизвестен.",
+        "metrics": "",
+    }
+    question = "Какие цифры прислал владелец?"
+    first = context_packet(explanation("a" * 64, plan, saved), [], [report], question, reported_inputs=[])
+    second = context_packet(explanation("b" * 64, plan, saved), [], [report], question, reported_inputs=[])
+    first_record, = evidence_catalog(first).values()
+    second_record, = evidence_catalog(second).values()
+    assert first_record.evidence_id != second_record.evidence_id
+    assert report["notes"] in first_record.render()
+    assert "Ваш отчёт" in first_record.render()

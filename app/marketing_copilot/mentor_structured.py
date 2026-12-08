@@ -1,4 +1,5 @@
 """Source-bound rendering for Case Mentor follow-ups."""
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -97,7 +98,8 @@ def evidence_catalog(packet) -> dict[str, Evidence]:
         if (source, shown) in seen:
             continue
         seen.add((source, shown))
-        identifier = f"e{len(catalog) + 1}"
+        identity = "\0".join((packet["run_id"], packet["current_question"], source, shown))
+        identifier = "e_" + hashlib.sha256(identity.encode()).hexdigest()[:20]
         catalog[identifier] = Evidence(identifier, source, shown)
     return catalog
 
@@ -121,7 +123,8 @@ def render_answer(generation, catalog, reply_format) -> list[str]:
             paragraphs.append(block.text)
             continue
         record = catalog.get(block.evidence_id)
-        if block.text is not None or record is None or block.evidence_id in used:
+        if (block.text is not None or record is None or block.evidence_id in used
+                or (reply_format is not None and reply_format.table_only)):
             raise MentorGroundingError("structured_evidence_selection_invalid")
         used.add(block.evidence_id)
         value = record.render()
