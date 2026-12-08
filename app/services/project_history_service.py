@@ -135,7 +135,8 @@ class ProjectHistoryService:
             func.greatest(MarketingRun.updated_at, latest.c.activity),
             and_(MarketingRun.status.in_(SUCCESS), plan_has_strategy),
         ).join(User, User.id == MarketingRun.user_id).outerjoin(latest, latest.c.source_id == MarketingRun.run_id).where(
-            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE, ~MarketingRun.input_json.has_key(SCOPE_KEY))
+            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE,
+            MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True))
         workflow = select(literal("w:") + MarketingRun.run_id, literal("workflow"), MarketingRun.run_id,
             func.coalesce(func.nullif(func.left(MarketingRun.input_json["history_title"].astext, 200), ""),
                 literal("Маркетинговый проект — ") + func.coalesce(func.nullif(func.left(MarketingRun.input_json["product"].astext, 120), ""), "без названия")),
@@ -272,7 +273,7 @@ class ProjectHistoryService:
             query, table = select(MarketingRun).join(User).where(MarketingRun.run_id == identity,
                 User.telegram_id == actor, MarketingRun.workflow_type == {
                     "graph": GRAPH_TYPE, "workflow": "marketing_mvp.v1", "receipt": RECEIPT_TYPE}[kind],
-                ~MarketingRun.input_json.has_key(SCOPE_KEY)), MarketingRun
+                MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True)), MarketingRun
         if lock:
             query = query.with_for_update(read=True, key_share=True, of=table)
         source = await session.scalar(query)
