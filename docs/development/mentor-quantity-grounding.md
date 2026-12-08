@@ -80,12 +80,24 @@ input report. A selected record appears as an attributed report or quotation.
 The server does not turn a quoted question, forecast, or historical observation
 into a new current fact. The provider can supply separate qualitative blocks.
 Every quantitative evidence block has a server-issued ID, has no provider prose,
-and renders with its full source context. The same durable claim protects the
-single model call, including an unknown outcome. Shape or grounding rejection
-does not invoke legacy generation.
+and renders with its full source context. The same durable claim protects generation, including an unknown outcome.
 
-The catalog cannot infer equivalence, map conflicts between arbitrary reports,
-or certify free-form entailment. Quantitative prose coverage is limited to the
-bounded detector. Numeric tables and short formats that cannot contain the
-source require a qualitative reply. Keep the rollout disabled pending live
-qualification of semantic usefulness and the full numeric control set.
+For recognized quantitative lookups the server resolves required evidence
+against complete authorized records before applying the 24-entry provider limit.
+The provider schema only exposes matching evidence IDs for these requests.
+Required records are rendered even when the response omitted those IDs. Reports
+retain their attribution, period, units, limits and conditions. When matching
+reports disagree, the answer shows the competing reports and asks which applies.
+Table and list requests use server-owned formatting. If a length or shape
+restriction cannot accommodate the full source, the answer explains the conflict.
+
+A completed provider response with an invalid qualitative block can be regenerated
+once for a qualitative follow-up. Both attempts share the original claim and timeout.
+Timeouts, uncertain POST outcomes, invalid schemas and unbound evidence do not
+enter this recovery path. Only an independently validated response is saved.
+
+The resolver covers explicitly recognizable metric and scope wording. It cannot
+infer arbitrary semantic equivalences, resolve unconstrained references, or
+certify free-form entailment. Complete reports over the 1,600-character limit and
+truncated feedback stay outside the catalog. Keep the rollout disabled pending
+live qualification of semantic usefulness and the full numeric control set.

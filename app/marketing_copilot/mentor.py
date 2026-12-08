@@ -418,20 +418,41 @@ class CaseMentorService:
                     + reply_format.instructions()
                 )
             instruction = ExpertInstructionComposer().compose(instruction).rendered_text
+            provider_input = json.dumps(claimed, ensure_ascii=False)
             async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
-                raw = await self.model_call(instruction=instruction,
-                    text=json.dumps(claimed, ensure_ascii=False), response_schema=schema)
-            if catalog is not None:
-                generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                paragraphs = mentor_structured.render_answer(
-                    generated, catalog, reply_format, quantity_check=structured_quantity_check, coverage=coverage,
-                )
-            else:
-                generated = MentorGeneration.model_validate_json(raw)
-                validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
-                paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
-                if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
-                    raise ProviderUnavailable()
+                raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
+                if catalog is not None:
+                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                    try:
+                        paragraphs = mentor_structured.render_answer(
+                            generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                            coverage=coverage,
+                        )
+                    except mentor_structured.InvalidQualitativeBlock:
+                        if coverage is not None or mentor_structured.contains_quantity(
+                            mentor_structured.user_statement(request.question), structured_quantity_check,
+                        ):
+                            raise
+                        # The provider completed and returned a locally rejected answer.
+                        # Any timeout or uncertain provider outcome escapes this recovery.
+                        raw = await self.model_call(
+                            instruction=instruction + (
+                                "\nThe previous answer violated the qualitative block contract. Return a complete "
+                                "qualitative answer in the requested format. State the decision or recommendation "
+                                "using words with no numerical meaning. Leave evidence_id null and text nonempty."
+                            ),
+                            text=provider_input, response_schema=schema,
+                        )
+                        generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                        paragraphs = mentor_structured.render_answer(
+                            generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                        )
+                else:
+                    generated = MentorGeneration.model_validate_json(raw)
+                    validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+                    paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
+                    if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
+                        raise ProviderUnavailable()
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
                 paragraphs=paragraphs)
         except BaseException as exc:

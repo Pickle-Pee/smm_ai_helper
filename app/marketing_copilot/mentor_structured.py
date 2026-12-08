@@ -41,6 +41,10 @@ def user_statement(text):
     return " ".join(parts)
 
 
+class InvalidQualitativeBlock(MentorGroundingError):
+    """The provider returned an empty or quantitative qualitative block."""
+
+
 class AnswerBlock(StrictDTO):
     text: Text | None
     evidence_id: str | None
@@ -123,7 +127,7 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
     for block in generation.blocks:
         if block.evidence_id is None:
             if block.text is None or contains_quantity(block.text, quantity_check):
-                raise MentorGroundingError("structured_qualitative_block_required")
+                raise InvalidQualitativeBlock("structured_qualitative_block_required")
             paragraphs.append(block.text)
             continue
         record = catalog.get(block.evidence_id)
@@ -137,7 +141,7 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
         paragraphs.append(value)
     # Detect quantities split across separate qualitative blocks.
     if contains_quantity(" ".join(block.text or "" for block in generation.blocks), quantity_check):
-        raise MentorGroundingError("structured_qualitative_quantity")
+        raise InvalidQualitativeBlock("structured_qualitative_quantity")
     if coverage is not None:
         return coverage.render(generation, catalog, reply_format)
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
