@@ -1,5 +1,6 @@
 """Browser-authenticated request execution against real PostgreSQL and Redis."""
 import asyncio
+import json
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -52,10 +53,14 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         intent = IntentKind.MARKETING_STRATEGY if kind == "graph" else IntentKind.LEAD_FUNNEL_CALCULATION
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = StrategyModel(use_parents=True)
+        mentor_model = AsyncMock(return_value=json.dumps({
+            "focus": "verification", "paragraphs": ["Проверьте качество заявок."],
+            "source_sections": ["verification"], "unknowns": [],
+        }))
 
         def composition():
             return build_production_copilot_api(sessions=mvp_database, queue=redis, intent_model=interpreter,
-                                                module_model=modules, analyzer=analyzer())
+                                                module_model=modules, analyzer=analyzer(), mentor_model=mentor_model)
 
         org, project = uuid4(), uuid4()
         try:
@@ -151,6 +156,31 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
                     assert (await owner.get(result_path)).json() == snap
                     assert (await owner.post(path, json=payload)).json() == recovered.json()
+                    if kind == "graph":
+                        mentor = "/v2/messages/" + snap["message_id"] + "/mentor"
+                        missing = await owner.get(mentor)
+                        assert missing.status_code == 404 and missing.json()["code"] == "mentor_explanation_missing"
+                        assert (await stranger.get(mentor)).status_code == 404
+                        assert (await viewer.post(mentor)).status_code == 403
+                        explanation = await owner.post(mentor)
+                        assert explanation.status_code == 200 and explanation.json()["can_ask"], explanation.text
+                        assert len(explanation.json()["explanation"]["sections"]) == 8
+                        assert (await viewer.get(mentor)).json()["can_ask"] is False
+                        question = {"request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708194", "question": "Как проверить гипотезу?"}
+                        assert (await viewer.post(mentor + "/questions", json=question)).status_code == 403
+                        answer = await owner.post(mentor + "/questions", json=question)
+                        assert answer.status_code == 200, answer.text
+                        assert (await owner.post(mentor + "/questions", json=question)).json() == answer.json()
+                        assert (await owner.post(mentor + "/questions", json={**question, "question": "Иная задача"})).status_code == 409
+                        assert mentor_model.await_count == 1
+                        history = await viewer.get(mentor + "/questions")
+                        assert history.json()["history"]["turns"][0]["answer"] == answer.json()["answer"]
+                        assert (await stranger.get(mentor + "/questions")).status_code == 404
+                        mentor_model.side_effect = httpx.ReadTimeout("PRIVATE_MENTOR_PROVIDER_DETAIL")
+                        another = {**question, "request_key": question["request_key"][:-1] + "5"}
+                        assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
+                        assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
+                        assert mentor_model.await_count == 2
                 assert interpreter.await_count == 1
         finally:
             await redis.client.delete(redis.key)

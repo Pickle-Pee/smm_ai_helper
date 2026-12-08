@@ -9,10 +9,12 @@ import uuid
 import hashlib
 import json
 import re
+from datetime import timedelta
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from app.config import settings
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
 from app.module_execution.executors.numeric_quantity import has_numeric_quantity
@@ -20,7 +22,7 @@ from app.module_execution.executors.common import plain
 from app.module_execution.executors.intelligence_schemas import StrategyOutput, ExperimentsOutput
 from app.module_registry import ModuleId
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
-from app.services.workspace_execution import SCOPE_KEY
+from app.services.workspace_execution import SCOPE_KEY, WorkspaceScope, build_execution_context, require_scope, workspace_provider
 from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
@@ -209,9 +211,12 @@ class CaseMentorService:
         self.sessions, self.graph, self.model_call = sessions, graph, model_call
 
     async def _source(self, session, actor, run_id, *, lock=False):
-        query = select(MarketingRun).join(User).where(MarketingRun.run_id == run_id,
-            MarketingRun.workflow_type == WORKFLOW_TYPE, User.telegram_id == actor,
-            ~MarketingRun.input_json.has_key(SCOPE_KEY))
+        query = select(MarketingRun).where(MarketingRun.run_id == run_id, MarketingRun.workflow_type == WORKFLOW_TYPE)
+        if isinstance(actor, WorkspaceScope):
+            query = query.where(MarketingRun.user_id == actor.owner_id,
+                                MarketingRun.input_json[SCOPE_KEY] == actor.model_dump(mode="json"))
+        else:
+            query = query.join(User).where(User.telegram_id == actor, ~MarketingRun.input_json.has_key(SCOPE_KEY))
         if lock:
             query = query.with_for_update(of=MarketingRun)
         run = await session.scalar(query)
@@ -296,9 +301,19 @@ class CaseMentorService:
                     # A crashed/unknown external call is never automatically reissued.
                     raise ProviderUnavailable()
                 return None
-            provenance = (source.input_json or {}).get("telegram_brand")
-            reference = provenance["reference"] if provenance else None
-            selected = await require_generation_reference(session, actor, reference)
+            if isinstance(actor, WorkspaceScope):
+                await require_scope(session, actor.owner_id, actor)
+                context = await build_execution_context(session, actor.owner_id, actor.message_id)
+                reference, brand_fields = None, context.brand
+                await session.execute(select(User.id).where(User.id == actor.owner_id).with_for_update())
+                count = await self._workspace_daily_questions(session, actor.owner_id)
+                if count >= settings.WEB_WORKSPACE_DAILY_LIMIT:
+                    raise CopilotAPIError(429, "quota_exceeded")
+            else:
+                provenance = (source.input_json or {}).get("telegram_brand")
+                reference = provenance["reference"] if provenance else None
+                selected = await require_generation_reference(session, actor, reference)
+                brand_fields = selected.fields if selected is not None else None
             case = await self._explain_locked(session, source)
             companion = await session.get(MarketingRun, self.companion_id(run_id))
             active = (companion.state_json or {}).get("active")
@@ -311,14 +326,20 @@ class CaseMentorService:
             # Every field below comes from accepted artifacts or explicitly labelled
             # user reports. Raw executor outputs and hidden reasoning are excluded.
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)], request.question)
-            if selected is not None:
-                packet["brand_profile"] = selected.fields
+            if brand_fields is not None:
+                packet["brand_profile"] = brand_fields
             expires = time.time() + 45
             session.add(MarketingArtifact(run_id=companion.run_id, artifact_key=key,
                 artifact_type="case_mentor_execution.v1", step="mentor", payload_json={
                     "request": raw, "state": "executing", "token": token, "expires": expires}))
             companion.state_json = {"active": {"key": key, "token": token, "expires": expires}}
             return packet, reference
+
+    async def _workspace_daily_questions(self, session, uid):
+        return await session.scalar(select(func.count()).select_from(MarketingArtifact).join(MarketingRun).where(
+            MarketingRun.user_id == uid, MarketingRun.workflow_type == COMPANION_TYPE,
+            MarketingArtifact.artifact_type.in_(["case_mentor_execution.v1", "case_mentor_answer.v1"]),
+            MarketingArtifact.created_at >= func.now() - timedelta(days=1)))
 
     async def _finish_question(self, actor, run_id, key, token, answer):
         async with self.sessions() as session, session.begin():
@@ -359,7 +380,9 @@ class CaseMentorService:
                     "Keep unknowns empty so they do not add a separate section. " + reply_format.instructions()
                 )
             instruction = ExpertInstructionComposer().compose(instruction).rendered_text
-            with selected_brand_provider(actor, reference, sessions=self.sessions):
+            boundary = (workspace_provider(self.sessions, actor.owner_id, actor) if isinstance(actor, WorkspaceScope)
+                        else selected_brand_provider(actor, reference, sessions=self.sessions))
+            with boundary:
                 await check_provider_admission()
                 async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
                     raw = await self.model_call(instruction=instruction,

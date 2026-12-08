@@ -8,6 +8,7 @@ from app import web_workspace_dto as dto
 from app.db import get_session
 from app.services import web_workspace as threads
 from app.services import workspace_requests as requests
+from app.services.web_workspace_mentor import project_mentor
 from app.web_security import WebFailure, WebPrincipal, require_web_session
 
 router = APIRouter(prefix="/v2", tags=["workspace"])
@@ -96,3 +97,32 @@ async def get_result(message_id: UUID, request: Request, db: DB, principal: Prin
     result = await requests.execution_result(db, principal.user_id, message_id, graph_reader(request), result_only=True)
     await db.commit()
     return result
+
+
+def mentor_runtime(request):
+    api = getattr(request.app.state, "copilot_api", None)
+    if api is None:
+        raise WebFailure(503, "temporarily_unavailable")
+    return api
+
+
+@router.get("/messages/{message_id}/mentor")
+async def get_explanation(message_id: UUID, request: Request, db: DB, principal: Principal) -> dto.MentorExplanationResult:
+    return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "saved")
+
+
+@router.post("/messages/{message_id}/mentor")
+async def explain(message_id: UUID, request: Request, db: DB, principal: Principal) -> dto.MentorExplanationResult:
+    return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "explain")
+
+
+@router.get("/messages/{message_id}/mentor/questions")
+async def mentor_history(message_id: UUID, request: Request, db: DB, principal: Principal,
+                         limit: int = Query(50, ge=1, le=50)) -> dto.MentorHistoryResult:
+    return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "history", limit=limit)
+
+
+@router.post("/messages/{message_id}/mentor/questions")
+async def ask_mentor(message_id: UUID, body: dto.WorkspaceMentorQuestion, request: Request,
+                     db: DB, principal: Principal) -> dto.MentorAnswerResult:
+    return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "question", question=body)

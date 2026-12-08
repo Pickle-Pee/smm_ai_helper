@@ -10,7 +10,10 @@ PROJECT_COPILOT_IMPORTS = {
         "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.Confirmation",
         "app.marketing_copilot.api_contracts.MarketSource", "app.marketing_copilot.api_contracts.StrictDTO",
         "app.marketing_copilot.api_contracts.Url", "app.marketing_copilot.api_contracts.RunResponse",
+        "app.marketing_copilot.mentor_contracts.MentorAnswer", "app.marketing_copilot.mentor_contracts.MentorExplanation",
+        "app.marketing_copilot.mentor_contracts.MentorHistory", "app.marketing_copilot.mentor_contracts.MentorQuestion",
     },
+    "app/services/web_workspace_mentor.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/workspace_requests.py": {
         "app.marketing_copilot.api_contracts.ExecuteRequest", "app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/workspace_results.py": {

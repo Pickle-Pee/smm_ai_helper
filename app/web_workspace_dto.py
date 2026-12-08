@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, field_serializer, field_validator
 
 from app.marketing_copilot.api_contracts import BusinessContext, Confirmation, MarketSource, RunResponse, StrictDTO, Url
+from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorExplanation, MentorHistory, MentorQuestion
 from app.web_project_dto import UserRef
 from app.web_session_dto import Versioned
 
@@ -121,6 +122,28 @@ class MessageResult(Versioned):
     user_message: UserMessage
     assistant_message: AssistantMessage | None = None
     live_run: RunResponse | None = None
+
+
+class WorkspaceMentorQuestion(MentorQuestion):
+    request_key: RequestKey
+
+
+class MentorExplanationResult(Versioned):
+    message_id: UUID
+    can_ask: bool
+    explanation: MentorExplanation
+
+
+class MentorHistoryResult(Versioned):
+    message_id: UUID
+    can_ask: bool
+    history: MentorHistory
+
+
+class MentorAnswerResult(Versioned):
+    message_id: UUID
+    request_key: RequestKey
+    answer: MentorAnswer
 
 
 class ThreadMessagesPage(Versioned):
