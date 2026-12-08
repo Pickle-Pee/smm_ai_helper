@@ -209,17 +209,24 @@ async def restore_snapshot(snapshot, *, run_id, job_id, module_id=None):
     if len({j.job_id for j in jobs}) != len(jobs) or len({a.artifact_key for a in artifacts}) != len(artifacts):
         raise DiagnosticError("snapshot_duplicate_identity")
 
+    checkpoints = {}
+    job_ids = {job.job_id for job in jobs}
+    for row in snapshot.get("positioning_verifications", []):
+        job_id_in_snapshot = row["job_id"]
+        if job_id_in_snapshot not in job_ids or job_id_in_snapshot in checkpoints:
+            raise DiagnosticError("snapshot_verification_identity_mismatch")
+        checkpoints[job_id_in_snapshot] = SimpleNamespace(state=row["state"], checkpoint=row["checkpoint"])
+
     class SnapshotSession:
         async def get(self, entity, identity):
-            from app.models import MarketingRun
-            if entity is not MarketingRun or identity != run_id:
-                raise DiagnosticError("unexpected_snapshot_query")
-            # v1 diagnostic exports precede durable verification. A marked run
-            # cannot be replayed from a snapshot without its private checkpoint.
-            run_input = snapshot["run"].get("input_json", {})
-            if "positioning_verification" in run_input:
-                raise DiagnosticError("verification_checkpoint_not_in_snapshot")
-            return SimpleNamespace(input_json=run_input)
+            from app.models import MarketingRun, PositioningVerification
+            if entity is MarketingRun and identity == run_id:
+                return SimpleNamespace(input_json=snapshot["run"].get("input_json", {}))
+            if entity is PositioningVerification and identity in job_ids:
+                if identity not in checkpoints:
+                    raise DiagnosticError("verification_checkpoint_not_in_snapshot")
+                return checkpoints[identity]
+            raise DiagnosticError("unexpected_snapshot_query")
 
         async def scalar(self, query):
             if query.column_descriptions[0]["entity"] is not OrchestrationPlanRecord:
