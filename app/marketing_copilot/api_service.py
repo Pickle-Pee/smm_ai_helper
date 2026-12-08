@@ -27,7 +27,7 @@ from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
 from .application_contracts import CopilotRequest, ResultKind
 from .contracts import IntentKind
-from .http_context import current_entries, brand_entries
+from .http_context import brand_entries, current_entries, entry
 from .presentation import owned_result, module_presentation, calculation_presentation
 from .provider_adapters import expected_provider_failure, application_model_call
 from .run_reader import GraphRunReader
@@ -107,6 +107,7 @@ class CopilotAPIService:
                 response = await self._execute_claimed(
                     None, scope.owner_id, brand_entries(context.brand), payload, time.monotonic(),
                     workspace_scope=scope.model_dump(mode="json"),
+                    conversation=tuple(entry(key, value, layer="conversation") for key, value in context.conversation.items()),
                 )
         except BaseException:
             await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope))
@@ -118,9 +119,10 @@ class CopilotAPIService:
         owner, _ = await self._identity_context(actor)
         return await self.executions.get(owner, request_key)
 
-    async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None, workspace_scope=None):
+    async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None,
+                               workspace_scope=None, conversation=()):
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
-            current_request=current_entries(payload), brand_profile=brand,
+            current_request=current_entries(payload), brand_profile=brand, conversation=conversation,
             owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}))
         acquired = None
         try:

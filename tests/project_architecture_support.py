@@ -15,7 +15,8 @@ PROJECT_COPILOT_IMPORTS = {
     },
     "app/services/web_workspace_mentor.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/workspace_requests.py": {
-        "app.marketing_copilot.api_contracts.ExecuteRequest", "app.marketing_copilot.api_errors.CopilotAPIError"},
+        "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.ExecuteRequest",
+        "app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/workspace_results.py": {
         "app.marketing_copilot.api_contracts.RunResponse", "app.marketing_copilot.execution_store.RESPONSE",
         "app.marketing_copilot.execution_store.WORKSPACE_RECEIPT", "app.marketing_copilot.execution_store.ExecutionStore",

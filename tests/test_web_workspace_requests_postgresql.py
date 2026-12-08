@@ -23,13 +23,13 @@ from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
 from tests.test_copilot_api_postgresql import CONTEXT
 from tests.test_copilot_application import intent_model
-from tests.test_module_executors import analyzer
+from tests.test_module_executors import FakeModel, analyzer
 from tests.test_strategy_builder import StrategyModel
 from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -50,9 +50,10 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
     async def run():
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
-        intent = IntentKind.MARKETING_STRATEGY if kind == "graph" else IntentKind.LEAD_FUNNEL_CALCULATION
+        intent = {"graph": IntentKind.MARKETING_STRATEGY, "continuation": IntentKind.POST_GENERATION}.get(
+            kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
-        modules = StrategyModel(use_parents=True)
+        modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         mentor_model = AsyncMock(return_value=json.dumps({
             "focus": "verification", "paragraphs": ["Проверьте качество заявок."],
             "source_sections": ["verification"], "unknowns": [],
@@ -80,7 +81,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     db.add(Project(id=project, org_id=org, name="Workspace", created_by=uid))
                     await db.flush()
                     db.add(ProjectBrand(project_id=project, org_id=org, brand_name="Clinic",
-                                        product_description="Scheduling software", goals=["Grow qualified demand"]))
+                                        product_description="Scheduling software", goals=["Grow qualified demand"],
+                                        audience="Clinic managers" if kind == "continuation" else None))
                     for browser, browser_uid in ((owner, uid), (second_device, uid), (viewer, viewer_uid), (stranger, foreign_uid)):
                         await login(db, browser, browser_uid)
                 for browser in (owner, second_device, viewer, stranger):
@@ -97,6 +99,30 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                if kind == "continuation":
+                    root = {"request_key": key, "revision": 1, "message": "Write a marketing post",
+                            "context": {"product": ""}}
+                    clarify = await owner.post(path, json=root)
+                    assert clarify.status_code == 200 and clarify.json()["state"] == "needs_input", clarify.text
+                    assert (await owner.get(f"/v2/threads/{thread}/requests/{key}")).json()["state"] == "needs_input"
+                    assert not modules.calls
+                    answered = {**root, "revision": 2, "context": {"message": "Introduce appointment reminders",
+                                                                 "product": "Scheduling software"}}
+                    accepted = await owner.post(path, json=answered)
+                    assert accepted.status_code == 200 and accepted.json()["state"] == "completed", accepted.text
+                    assert (await owner.post(path, json=answered)).json() == accepted.json()
+                    assert len(modules.calls) == 1
+                    continued = {"request_key": key[:-1] + "6", "revision": 1, "message": "Write a second marketing post"}
+                    second = await owner.post(path, json=continued)
+                    assert second.status_code == 200 and second.json()["state"] == "completed", second.text
+                    assert len(modules.calls) == 2 and "Introduce appointment reminders" in modules.calls[-1]["text"]
+                    async with mvp_database.begin() as db:
+                        brand = await db.get(ProjectBrand, project)
+                        brand.version += 1
+                    third = await owner.post(path, json={**continued, "request_key": key[:-1] + "7"})
+                    assert third.status_code == 200 and third.json()["state"] == "needs_input", third.text
+                    assert len(modules.calls) == 2
+                    return
                 payload = {"request_key": key, "revision": 1,
                            "message": "Build a strategy" if kind == "graph" else "Рассчитай лиды при бюджете 10000 и CPL 500"}
                 if kind == "graph":

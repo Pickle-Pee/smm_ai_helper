@@ -1,5 +1,5 @@
 """Server-owned Web context for Copilot and persisted graph provenance."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from uuid import UUID
 
@@ -36,6 +36,7 @@ class WorkspaceExecutionContext:
     scope: WorkspaceScope
     brand: dict
     submitted: dict
+    conversation: dict = field(default_factory=dict)
 
 
 async def _scope_row(db, owner_id, message_id, *, lock):

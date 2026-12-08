@@ -7,7 +7,7 @@ from sqlalchemy import exists, func, literal, select, union_all
 
 from app import web_workspace_dto as dto
 from app.config import settings
-from app.marketing_copilot.api_contracts import ExecuteRequest
+from app.marketing_copilot.api_contracts import BusinessContext, ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import web_workspace as threads
@@ -31,6 +31,28 @@ async def lock_thread(db, uid, thread_id, minimum="viewer"):
 async def latest_message(db, thread_id):
     return await db.scalar(select(WorkspaceMessage).where(WorkspaceMessage.thread_id == thread_id)
                            .order_by(WorkspaceMessage.seq.desc()).limit(1))
+
+
+async def previous_context(db, scope):
+    """Reuse the latest accepted business input of this author under this project's current scope."""
+    previous = await db.scalar(select(WorkspaceMessage).join(
+        WorkspaceResultSnapshot, WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
+    ).where(
+        WorkspaceMessage.thread_id == scope.thread_id, WorkspaceMessage.author_id == scope.owner_id,
+        WorkspaceMessage.request_key != scope.request_key,
+        WorkspaceResultSnapshot.kind.in_(("DIRECT_RESULT", "MODULE_RESULT", "RUN")),
+        WorkspaceResultSnapshot.state.in_(("completed", "completed_with_limitations")),
+    ).order_by(WorkspaceMessage.seq.desc()).limit(1))
+    if previous is None or previous.generation_context is None:
+        return None
+    original = previous.generation_context["scope"]
+    if (original["brand_version"], original["membership_version"]) != (scope.brand_version, scope.membership_version):
+        return None
+    inherited = previous.generation_context.get("continuation", {}).get("context", {})
+    fields = BusinessContext.model_validate({**inherited, **previous.input_json.get("context", {})}).model_dump(exclude_unset=True)
+    if not fields:
+        return None
+    return {"message_id": str(previous.id), "context": fields}
 
 
 async def prepared(db, uid, thread_id, body, reader):
@@ -100,18 +122,25 @@ async def prepared(db, uid, thread_id, body, reader):
         if (context.scope.brand_version != frozen.scope.brand_version
                 or context.scope.membership_version != frozen.scope.membership_version):
             raise WebFailure(409, "revision_conflict")
-    message.generation_context = {"scope": context.scope.model_dump(mode="json"), "brand": context.brand}
+    continuation = None
+    if body.image is None:
+        continuation = (previous.generation_context.get("continuation") if previous else await previous_context(db, context.scope))
+    message.generation_context = {"scope": context.scope.model_dump(mode="json"), "brand": context.brand,
+                                  **({"continuation": continuation} if continuation else {})}
     if thread.title is None:
         thread.title = " ".join(body.message.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)
-    return message.id, context, payload
+    return message.id, context_of(message), payload
 
 
 def context_of(message):
     saved = message.generation_context
     if saved is None:
         raise WebFailure(409, "request_conflict")
-    return WorkspaceExecutionContext(WorkspaceScope.model_validate(saved["scope"]), saved["brand"], message.input_json)
+    return WorkspaceExecutionContext(
+        WorkspaceScope.model_validate(saved["scope"]), saved["brand"], message.input_json,
+        saved.get("continuation", {}).get("context", {}),
+    )
 
 
 def author_action(outcome, caller_is_author, current):
