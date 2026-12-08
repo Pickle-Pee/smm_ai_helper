@@ -11,7 +11,7 @@ import httpx
 
 from app.config import settings
 from app.llm.provider_admission import check_provider_admission
-from app.llm.staging_policy import live_staging_enabled, record_staging_response, reserve_staging_post
+from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm.telemetry import safe_provider_id
 
 log = logging.getLogger(__name__)
@@ -109,6 +109,7 @@ async def generate_image(
                         await check_provider_admission()
                         started = time.monotonic()
                         try:
+                            log_staging_post(request, reservation)
                             resp = await client.send(request)
                         except httpx.TransportError:
                             log.warning("Staging image response unknown model=%s", model_to_use)

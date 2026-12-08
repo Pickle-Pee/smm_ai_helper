@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 from uuid import uuid4
@@ -8,7 +9,7 @@ import pytest
 from redis.asyncio import Redis
 
 from app.config import settings
-from app.llm import openai_text, staging_policy as policy
+from app.llm import openai_images, openai_text, staging_policy as policy
 from app.llm.provider_admission import provider_admission
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.interpreter import MarketingIntentInterpreter
@@ -24,7 +25,14 @@ def reviewed(monkeypatch):
     monkeypatch.setattr(settings, "OPENAI_BASE_URL", policy.OFFICIAL_BASE)
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "unit-test-project-key")
     monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "staging-disabled")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql+asyncpg://localhost/brenvio_w2_staging")
     monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_TEXT_POST_LIMIT", 40)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_IMAGE_POST_LIMIT", 2)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_SPEND_LIMIT_MICROUSD", 10_000_000)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {
+        "gpt-4o-mini": 10, "gpt-image-2.5-flare": 100,
+    })
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {"gpt-4o-mini"})
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_PAYLOAD_SHA256", {policy.payload_digest(payload)})
     monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", False)
@@ -106,7 +114,7 @@ def test_shared_redis_budget_latches_on_regional_rejection(reviewed, monkeypatch
             try:
                 with pytest.raises(policy.StagingProviderDenied):
                     await policy.reserve_staging_post(endpoint, reviewed, 1024)
-                await redis.hset(key, mapping={"text": 2, "image": 1})
+                await redis.hset(key, mapping={"text": 40, "image": 1, "microusd": 20})
                 calls = await asyncio.gather(
                     *(policy.reserve_staging_post(endpoint, reviewed, 1024) for _ in range(4)),
                     return_exceptions=True,
@@ -120,10 +128,115 @@ def test_shared_redis_budget_latches_on_regional_rejection(reviewed, monkeypatch
                         "code": "unsupported_country_region_territory",
                     }}), reservation)
                 assert await redis.hget(key, "blocked") == "1"
-                assert await redis.hget(key, "text") == "0"
+                assert await redis.hget(key, "text") == "38"
+                assert await redis.hget(key, "microusd") == "0"
                 assert await redis.hget(key, "image") == "1"
                 with pytest.raises(policy.StagingProviderDenied):
                     await policy.reserve_staging_post(endpoint, reviewed, 1024)
+            finally:
+                await redis.delete(key)
+
+    with provider_admission(allowed_scope, workspace=True):
+        asyncio.run(execute())
+
+
+def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(reviewed, monkeypatch, caplog):
+    redis_url = os.getenv("REDIS_TEST_URL")
+    if not redis_url:
+        pytest.skip("Disposable Redis required")
+    key = f"test:w2-staging:{uuid4()}"
+    monkeypatch.setattr(policy, "BUDGET_KEY", key)
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {"gpt-4o-mini", "gpt-image-2.5-flare"})
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_PAYLOAD_SHA256", frozenset())
+    posts = []
+    calls = 0
+
+    async def recheck():
+        nonlocal calls
+        calls += 1
+
+    def send(request):
+        posts.append(request)
+        if request.url.path.endswith("/generations"):
+            return httpx.Response(200, json={"data": [{"b64_json": "aW1hZ2U="}]})
+        return httpx.Response(200, json={"status": "completed", "output_text": f"provider-derived-{len(posts)}"})
+
+    client = httpx.AsyncClient
+
+    def mock_client(**options):
+        assert options["trust_env"] is False
+        return client(transport=httpx.MockTransport(send), **options)
+
+    monkeypatch.setattr(openai_text.httpx, "AsyncClient", mock_client)
+    caplog.set_level("INFO", logger=policy.__name__)
+
+    async def execute():
+        async with Redis.from_url(redis_url, decode_responses=True) as redis:
+            try:
+                await redis.hset(key, mapping={"text": 20, "image": 2, "microusd": 170})
+                last = "approved synthetic scenario"
+                with provider_admission(recheck, workspace=True, synthetic=True):
+                    for step in ("interpretation", "planning", "generation", "qc", "verification",
+                                 "accepted result / mentor", "image brief"):
+                        last, _ = await openai_text.chat(
+                            [{"role": "user", "content": f"{step}: {last}"}],
+                            model=reviewed["model"], response_format={"type": "json_object"},
+                        )
+                    image = await openai_images.generate_image(last, "1024x1024", "gpt-image-2.5-flare", user="internal-id")
+                    assert image == b"image"
+                    with pytest.raises(policy.StagingProviderDenied, match="exhausted"):
+                        await openai_text.chat([{"role": "user", "content": last}], model=reviewed["model"])
+                assert await redis.hgetall(key) == {"text": "13", "image": "1", "microusd": "0"}
+            finally:
+                await redis.delete(key)
+
+    asyncio.run(execute())
+    assert len(posts) == 8 and calls >= 3 * len(posts)
+    for index, request in enumerate(posts):
+        payload = json.loads(request.content)
+        assert f"wire_sha256={hashlib.sha256(request.content).hexdigest()}" in caplog.text
+        if index < 7:
+            assert payload["store"] is False
+            if index > 0:
+                assert f"provider-derived-{index}" in payload["input"][0]["content"]
+        else:
+            assert payload["prompt"] == "provider-derived-7" and "user" not in payload
+
+
+def test_dynamic_callback_can_deny_before_reservation(reviewed, monkeypatch):
+    async def denied():
+        raise PermissionError("revoked")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A revoked grant must not touch the ledger")
+
+    monkeypatch.setattr(policy.Redis, "from_url", unexpected)
+    with provider_admission(denied, workspace=True, synthetic=True):
+        with pytest.raises(PermissionError, match="revoked"):
+            asyncio.run(policy.reserve_staging_post(f"{policy.OFFICIAL_BASE}/responses", reviewed, 1024))
+
+
+def test_unresolved_transport_reservation_remains_charged(reviewed, monkeypatch):
+    redis_url = os.getenv("REDIS_TEST_URL")
+    if not redis_url:
+        pytest.skip("Disposable Redis required")
+    key = f"test:w2-staging:{uuid4()}"
+    monkeypatch.setattr(policy, "BUDGET_KEY", key)
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    endpoint = f"{policy.OFFICIAL_BASE}/responses"
+
+    async def execute():
+        async with Redis.from_url(redis_url, decode_responses=True) as redis:
+            try:
+                await redis.hset(key, mapping={"text": 4, "image": 1, "microusd": 30})
+                reservation = await policy.reserve_staging_post(endpoint, reviewed, 1024)
+                await policy.record_staging_response(httpx.Response(429), "unrelated-reservation")
+                with pytest.raises(policy.StagingProviderDenied):
+                    await policy.reserve_staging_post(endpoint, reviewed, 1024)
+                assert await redis.hgetall(key) == {
+                    "text": "3", "image": "1", "microusd": "20", "in_flight": reservation,
+                }
             finally:
                 await redis.delete(key)
 

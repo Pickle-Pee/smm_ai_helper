@@ -7,20 +7,23 @@ import socket
 
 import httpx
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.config import settings
-from app.llm.staging_policy import BUDGET_KEY, OFFICIAL_BASE, region_rejected
+from app.llm.staging_policy import BUDGET_KEY, OFFICIAL_BASE, budget_limits, dedicated_runtime, region_rejected
 
 
 async def run():
-    if (not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING
-            or settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
-            or settings.TELEGRAM_BOT_TOKEN != "staging-disabled"
-            or settings.OPENAI_BASE_URL != OFFICIAL_BASE
-            or settings.OPENAI_API_KEY in {"", "w2-synthetic-offline"}
-            or not settings.WEB_WORKSPACE_STAGING_MODELS):
+    if (not dedicated_runtime() or not settings.WEB_WORKSPACE_STAGING_MODELS
+            or not settings.WEB_WORKSPACE_STAGING_INPUT_SHA256):
         raise SystemExit("BLOCKED: Staging provider configuration is incomplete")
+    if os.getenv("SSL_CERT_FILE") or not Path(settings.WEB_EMAIL_SMTP_CA_FILE or "/missing").is_file():
+        raise SystemExit("BLOCKED: Mailpit requires its own CA setting")
+    limits = budget_limits()
     configured = settings.WEB_WORKSPACE_STAGING_MODELS
+    rates = settings.WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD
+    if not configured <= rates.keys() or any(rates[model] > limits["microusd"] for model in configured):
+        raise SystemExit("BLOCKED: Review worst-case cost ceilings for every staging model")
     actual_models = {settings.DEFAULT_TEXT_MODEL_LIGHT, settings.DEFAULT_TEXT_MODEL_HARD,
                      settings.DEFAULT_IMAGE_MODEL}
     if not actual_models <= configured:
@@ -38,7 +41,7 @@ async def run():
         budget = await redis.hgetall(BUDGET_KEY)
         if ("blocked" in budget or "in_flight" in budget
                 or any(not budget.get(key, "").isdecimal() or int(budget[key]) > limit
-                       for key, limit in (("text", 29), ("image", 1)))):
+                       or str(int(budget[key])) != budget[key] for key, limit in limits.items())):
             raise SystemExit("BLOCKED: Reconcile the staging budget ledger before preflight")
         addresses = await asyncio.to_thread(socket.getaddrinfo, "api.openai.com", 443)
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
@@ -56,11 +59,11 @@ async def run():
                           "dns_records": len(addresses), "tls_verified": True,
                           "models": sorted(configured), "status": response.status_code,
                           "remaining_text": int(budget["text"]), "remaining_image": int(budget["image"]),
-                          "memory_bytes": int(memory), "pids_max": int(pids), "cpu_quota": quota}))
+                          "remaining_microusd": int(budget["microusd"]), "memory_bytes": int(memory), "pids_max": int(pids), "cpu_quota": quota}))
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(run())
-    except (OSError, ValueError, LookupError, TypeError, httpx.HTTPError):
+    except (OSError, ValueError, LookupError, TypeError, httpx.HTTPError, RedisError):
         raise SystemExit("BLOCKED: Staging network or model response check failed") from None

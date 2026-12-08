@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Tuple
 import httpx
 
 from app.llm.provider_admission import check_provider_admission
-from app.llm.staging_policy import live_staging_enabled, record_staging_response, reserve_staging_post
+from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
@@ -232,6 +232,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             request = client.build_request("POST", url, headers=headers, json=payload)
             reservation = await reserve_staging_post(url, payload, len(request.content))
             await check_provider_admission()
+            log_staging_post(request, reservation)
             request_started = True
             response = await client.send(request)
             outcome = "success" if response.is_success else "http_error"

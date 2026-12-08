@@ -22,7 +22,11 @@ from app.module_execution.executors.common import plain
 from app.module_execution.executors.intelligence_schemas import StrategyOutput, ExperimentsOutput
 from app.module_registry import ModuleId
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
-from app.services.workspace_execution import SCOPE_KEY, WorkspaceScope, build_execution_context, require_scope, workspace_provider
+from app.llm.staging_policy import live_staging_enabled
+from app.services.workspace_execution import (
+    SCOPE_KEY, WorkspaceScope, build_execution_context, require_scope, synthetic_corpus_version,
+    synthetic_input_digest, workspace_provider,
+)
 from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
@@ -273,14 +277,15 @@ class CaseMentorService:
                 raise CopilotAPIError(404, "not_found")
             return MentorExplanation.model_validate(saved.payload_json["value"])
 
-    async def _history(self, session, run_id, limit=12):
+    async def _history(self, session, run_id, limit=12, *, synthetic_corpus=None):
         rows = (await session.scalars(select(MarketingArtifact).where(
             MarketingArtifact.run_id == self.companion_id(run_id),
             MarketingArtifact.artifact_type == "case_mentor_answer.v1")
             .order_by(MarketingArtifact.id.desc()).limit(limit))).all()
         return [MentorTurn(request_key=row.payload_json["request"]["request_key"],
             question=row.payload_json["request"]["question"],
-            answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)]
+            answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)
+            if synthetic_corpus is None or row.payload_json.get("synthetic_corpus") == synthetic_corpus]
 
     async def history(self, actor, run_id, *, limit=50):
         async with self.sessions() as session:
@@ -292,6 +297,12 @@ class CaseMentorService:
             source = await self._source(session, actor, run_id, lock=True)
             saved = await self._artifact(session, run_id, key)
             raw = request.model_dump(mode="json")
+            synthetic_corpus = None
+            if isinstance(actor, WorkspaceScope) and live_staging_enabled():
+                approval = synthetic_input_digest(actor, "mentor_question", request.question)
+                if approval not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256:
+                    raise CopilotAPIError(403, "forbidden")
+                synthetic_corpus = synthetic_corpus_version()
             if saved:
                 if saved.payload_json["request"] != raw:
                     raise CopilotAPIError(409, "request_conflict")
@@ -319,10 +330,13 @@ class CaseMentorService:
             active = (companion.state_json or {}).get("active")
             if active and active["expires"] > time.time():
                 return None
-            turns = await self._history(session, run_id)
-            feedback = (await session.scalars(select(MarketingArtifact).where(
-                MarketingArtifact.run_id == self.companion_id(run_id), MarketingArtifact.artifact_type == "case_feedback.v1")
-                .order_by(MarketingArtifact.id.desc()).limit(5))).all()
+            turns = await self._history(session, run_id, synthetic_corpus=synthetic_corpus)
+            feedback = []
+            if synthetic_corpus is None:
+                feedback = (await session.scalars(select(MarketingArtifact).where(
+                    MarketingArtifact.run_id == self.companion_id(run_id),
+                    MarketingArtifact.artifact_type == "case_feedback.v1",
+                ).order_by(MarketingArtifact.id.desc()).limit(5))).all()
             # Every field below comes from accepted artifacts or explicitly labelled
             # user reports. Raw executor outputs and hidden reasoning are excluded.
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)], request.question)
@@ -331,7 +345,9 @@ class CaseMentorService:
             expires = time.time() + 45
             session.add(MarketingArtifact(run_id=companion.run_id, artifact_key=key,
                 artifact_type="case_mentor_execution.v1", step="mentor", payload_json={
-                    "request": raw, "state": "executing", "token": token, "expires": expires}))
+                    "request": raw, "state": "executing", "token": token, "expires": expires,
+                    **({"synthetic_corpus": synthetic_corpus} if synthetic_corpus else {}),
+                }))
             companion.state_json = {"active": {"key": key, "token": token, "expires": expires}}
             return packet, reference
 

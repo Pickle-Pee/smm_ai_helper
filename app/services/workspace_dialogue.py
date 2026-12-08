@@ -9,6 +9,7 @@ from app.config import settings
 from app.llm.staging_policy import live_staging_enabled
 from app.models import WorkspaceMessage, WorkspaceResultSnapshot
 from app.services.requested_reply_format import RequestedReplyFormat
+from app.services.workspace_execution import has_synthetic_record
 
 
 MAX_TURNS = 4
@@ -112,6 +113,8 @@ async def select_dialogue(db, scope):
     ).order_by(WorkspaceResultSnapshot.seq.desc()).limit(MAX_TURNS)
     dialogue = []
     for request, snapshot in (await db.execute(query)).all():
+        if live_staging_enabled() and not has_synthetic_record(request):
+            continue
         try:
             answer = _accepted_text(snapshot)
         except WebFailure:

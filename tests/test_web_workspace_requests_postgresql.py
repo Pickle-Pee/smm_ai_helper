@@ -3,7 +3,7 @@ import asyncio
 import json
 import os
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -20,6 +20,7 @@ from app.models import (MarketingRun, Membership, Organization, Project, Project
                         WorkspaceResultSnapshot)
 from app.services import assistant_core, project_onboarding, qc_shortener, web_auth
 from app.services import workspace_requests
+from app.services.workspace_execution import WorkspaceScope, brand_fields, has_synthetic_record, synthetic_input_digest
 from app.services.workspace_dialogue import MAX_CONTEXT_BYTES, synthetic_dialogue_enabled
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
@@ -32,7 +33,7 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "live_graph"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -45,6 +46,10 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     monkeypatch.setitem(app.dependency_overrides, get_session, database)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
+    graph_case = kind in {"graph", "live_graph"}
+    live = kind == "live_graph"
+    if live:
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
     if kind == "dialogue":
         monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
         monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -61,7 +66,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
     async def run():
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
-        intent = {"graph": IntentKind.MARKETING_STRATEGY, "continuation": IntentKind.POST_GENERATION,
+        intent = {"graph": IntentKind.MARKETING_STRATEGY, "live_graph": IntentKind.MARKETING_STRATEGY,
+                  "continuation": IntentKind.POST_GENERATION,
                   "dialogue": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
@@ -318,9 +324,35 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     assert len(modules.calls) == 2
                     return
                 payload = {"request_key": key, "revision": 1,
-                           "message": "Build a strategy" if kind == "graph" else "Рассчитай лиды при бюджете 10000 и CPL 500"}
-                if kind == "graph":
+                           "message": "Build a strategy" if graph_case else "Рассчитай лиды при бюджете 10000 и CPL 500"}
+                if graph_case:
                     payload["context"] = CONTEXT
+                if live:
+                    async with mvp_database() as db:
+                        brand = await db.get(ProjectBrand, project)
+                        membership = await db.get(Membership, (org, uid))
+                        approval_scope = WorkspaceScope(
+                            owner_id=uid, org_id=org, project_id=project, thread_id=UUID(thread),
+                            message_id=uuid4(), request_key=key, revision=1,
+                            membership_version=membership.version, brand_version=brand.version,
+                        )
+                        fixture = {"message": payload["message"], "context": CONTEXT}
+                        admission = {
+                            synthetic_input_digest(approval_scope, "submission", fixture, brand=brand_fields(brand)),
+                            synthetic_input_digest(approval_scope, "submission", {
+                                "message": "Объясни предыдущий ответ",
+                            }, brand=brand_fields(brand)),
+                            *(synthetic_input_digest(approval_scope, "mentor_question", question)
+                              for question in ("Как проверить гипотезу?", "Иная задача")),
+                        }
+                    assert (await owner.post(path, json=payload)).status_code == 403
+                    interpreter.assert_not_awaited()
+                    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", admission)
+                    assert (await owner.post(path, json={**payload, "message": "Unreviewed user input"})).status_code == 403
+                    other = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
+                    other_path = f"/v2/threads/{other.json()['id']}/messages"
+                    assert (await owner.post(other_path, json=payload)).status_code == 403
+                    interpreter.assert_not_awaited()
                 assert (await viewer.post(path, json=payload)).status_code == 403
                 assert (await owner.post(path, json={**payload, "channel": "telegram"})).status_code == 422
                 first, duplicate = await asyncio.gather(owner.post(path, json=payload), second_device.post(path, json=payload))
@@ -330,6 +362,12 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 assert "UNSAFE_PROVIDER_DETAILS" not in first.text
                 assert (await owner.post(path, json={**payload, "message": "Changed"})).json()["code"] == "request_conflict"
                 message_id = first.json()["user_message"]["id"]
+                if live:
+                    async with mvp_database() as db:
+                        message = await db.get(WorkspaceMessage, UUID(message_id))
+                        assert has_synthetic_record(message)
+                        message.generation_context = {**message.generation_context, "dialogue": [{"user": "Injected"}]}
+                        assert not has_synthetic_record(message)
                 assert duplicate.json()["user_message"]["id"] == message_id
                 key_path = f"/v2/threads/{thread}/requests/{key}"
                 result_path = f"/v2/messages/{message_id}/result"
@@ -340,7 +378,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 # Recover in a new composition without resubmitting to the interpreter.
                 restarted = composition()
                 app.state.copilot_api = restarted
-                if kind == "graph":
+                if graph_case:
                     assert first.json()["state"] == "running"
                     assert first.json()["next_action"] == "poll"
                     assert (await owner.get(f"/v2/threads/{thread}")).json()["in_flight"]["message_id"] == message_id
@@ -369,7 +407,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     assert recovered.json()["state"] == "completed", recovered.text
                     snap = recovered.json()["assistant_message"]["result"]
                     assert snap is not None, recovered.json()["assistant_message"]["result_status"]
-                    assert snap["result_kind"] == ("RUN" if kind == "graph" else "DIRECT_RESULT")
+                    assert snap["result_kind"] == ("RUN" if graph_case else "DIRECT_RESULT")
                     if kind == "direct":
                         assert snap["presentation"]["payload"]["calculation"]["outputs"]["leads"] == "20"
                     assert (await owner.get(result_path)).json() == snap
@@ -381,7 +419,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
                     assert (await owner.get(result_path)).json() == snap
                     assert (await owner.post(path, json=payload)).json() == recovered.json()
-                    if kind == "graph":
+                    if graph_case:
                         mentor = "/v2/messages/" + snap["message_id"] + "/mentor"
                         missing = await owner.get(mentor)
                         assert missing.status_code == 404 and missing.json()["code"] == "mentor_explanation_missing"
@@ -394,6 +432,10 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await viewer.get(mentor)).json()["code"] == "forbidden"
                         question = {"request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708194", "question": "Как проверить гипотезу?"}
                         assert (await viewer.post(mentor + "/questions", json=question)).status_code == 403
+                        if live:
+                            unreviewed = {**question, "question": "Unreviewed mentor question"}
+                            assert (await owner.post(mentor + "/questions", json=unreviewed)).status_code == 403
+                            mentor_model.assert_not_awaited()
                         answer = await owner.post(mentor + "/questions", json=question)
                         assert answer.status_code == 200, answer.text
                         assert (await owner.post(mentor + "/questions", json=question)).json() == answer.json()
@@ -409,6 +451,28 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
                         assert mentor_model.await_count == 2
                 assert interpreter.await_count == 1
+                if live:
+                    interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
+                    dialogue_calls = []
+
+                    async def dialogue_model(*, messages, **options):
+                        prompt = json.loads(messages[-1]["content"].removeprefix("INPUT_JSON:\n"))
+                        if "last_user_message" not in prompt:
+                            return json.dumps(prompt), {}
+                        dialogue_calls.append(prompt)
+                        return json.dumps({"reply": "Проверьте качество заявок.", "follow_up_question": None, "actions": []}), {}
+
+                    monkeypatch.setattr(assistant_core, "openai_chat", dialogue_model)
+                    monkeypatch.setattr(qc_shortener, "openai_chat", dialogue_model)
+                    followup = {"request_key": key[:-1] + "9", "revision": 1, "message": "Объясни предыдущий ответ"}
+                    continuation = await owner.post(path, json=followup)
+                    assert continuation.status_code == 200 and continuation.json()["state"] == "completed", continuation.text
+                    history = dialogue_calls[-1]["last_messages"]
+                    assert [turn["role"] for turn in history] == ["user", "assistant"]
+                    assert history[0]["text"] == "Build a strategy" and history[1]["text"]
+                    accepted = continuation.json()["assistant_message"]["id"]
+                    assert (await owner.get(f"/v2/messages/{accepted}/result")).status_code == 200
+                    assert len(dialogue_calls) == 1
         finally:
             await redis.client.delete(redis.key)
             await redis.close()

@@ -22,6 +22,7 @@ from app.services.chat_memory_service import ChatMemoryService
 from app.services.chat_response_service import ChatResponseService
 from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.telegram_brand_selection import selected_brand_provider
+from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
 from app.services.workspace_dialogue import (
     provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
@@ -104,11 +105,15 @@ class CopilotAPIService:
         scope = context.scope
         if scope.request_key != payload.request_key or payload.context_version is not None:
             raise CopilotAPIError(409, "request_conflict")
+        if live_staging_enabled() and payload.model_dump(
+            mode="json", exclude={"request_key"}, exclude_unset=True,
+        ) != context.submitted:
+            raise CopilotAPIError(409, "request_conflict")
         token, replay = await self.executions.claim_workspace(scope, payload)
         if replay is not None:
             return replay
         try:
-            with workspace_provider(self.sessions, scope.owner_id, scope):
+            with workspace_provider(self.sessions, scope.owner_id, scope, context=context):
                 await check_provider_admission()
                 response = await self._execute_claimed(
                     None, scope.owner_id, brand_entries(context.brand), payload, time.monotonic(),
@@ -132,10 +137,14 @@ class CopilotAPIService:
         if not synthetic_chat:
             dialogue = ()
         interpretation_message = redact_provider_text(payload.message) if synthetic_chat else payload.message
+        staging = workspace_scope is not None and live_staging_enabled()
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand, conversation=conversation,
-            owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}),
+            owned_site_url=payload.owned_site_url,
+            available_tools=frozenset() if staging else frozenset({ToolCapability.SITE_FETCH}),
             has_prior_chat=bool(dialogue))
+        if staging and (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls):
+            raise CopilotAPIError(403, "forbidden")
         acquired = None
         try:
             async with asyncio.timeout(settings.GRAPH_TIMEOUT_SECONDS):

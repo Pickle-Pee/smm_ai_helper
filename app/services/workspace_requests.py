@@ -13,8 +13,12 @@ from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, Workspac
 from app.services import web_workspace as threads
 from app.services import workspace_images as images
 from app.services import workspace_results as results
+from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_dialogue import select_dialogue
-from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceExecutionContext, WorkspaceScope, build_execution_context
+from app.services.workspace_execution import (
+    SYNTHETIC_PROVENANCE, WorkspaceAccessChanged, WorkspaceExecutionContext, WorkspaceScope,
+    approved_synthetic_submission, build_execution_context, has_synthetic_record, synthetic_record,
+)
 from app.web_security import WebFailure
 from app.workflows.schemas import StartImageRequest
 
@@ -46,8 +50,12 @@ async def previous_context(db, scope):
     ).order_by(WorkspaceMessage.seq.desc()).limit(1))
     if previous is None or previous.generation_context is None:
         return None
+    if live_staging_enabled() and not has_synthetic_record(previous):
+        return None
     original = previous.generation_context["scope"]
-    if (original["brand_version"], original["membership_version"]) != (scope.brand_version, scope.membership_version):
+    current = scope.model_dump(mode="json")
+    if any(original.get(key) != current[key]
+           for key in ("owner_id", "org_id", "project_id", "thread_id", "brand_version", "membership_version")):
         return None
     inherited = previous.generation_context.get("continuation", {}).get("context", {})
     fields = BusinessContext.model_validate({**inherited, **previous.input_json.get("context", {})}).model_dump(exclude_unset=True)
@@ -118,6 +126,10 @@ async def prepared(db, uid, thread_id, body, reader):
         raise WebFailure(403, "feature_disabled") from None
     if not any(context.brand.get(name) for name in ("product_description", "product")):
         raise WebFailure(403, "feature_disabled")
+    synthetic = live_staging_enabled()
+    if synthetic and (not approved_synthetic_submission(context.scope, submitted, context.brand)
+                      or (previous is not None and not has_synthetic_record(previous))):
+        raise WebFailure(403, "feature_disabled")
     if previous is not None:
         frozen = context_of(previous)
         if (context.scope.brand_version != frozen.scope.brand_version
@@ -129,9 +141,13 @@ async def prepared(db, uid, thread_id, body, reader):
         continuation = (previous.generation_context.get("continuation") if previous else await previous_context(db, context.scope))
         dialogue = (previous.generation_context.get("dialogue", []) if previous
                     else await select_dialogue(db, context.scope))
-    message.generation_context = {"scope": context.scope.model_dump(mode="json"), "brand": context.brand,
-                                  **({"continuation": continuation} if continuation else {}),
-                                  **({"dialogue": dialogue} if dialogue else {})}
+    saved_scope = context.scope.model_dump(mode="json")
+    generation_context = {"scope": saved_scope, "brand": context.brand,
+                          **({"continuation": continuation} if continuation else {}),
+                          **({"dialogue": dialogue} if dialogue else {})}
+    if synthetic:
+        generation_context[SYNTHETIC_PROVENANCE] = synthetic_record(message, saved_scope, generation_context)
+    message.generation_context = generation_context
     if thread.title is None:
         thread.title = " ".join(body.message.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)

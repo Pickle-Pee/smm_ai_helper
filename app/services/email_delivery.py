@@ -37,7 +37,7 @@ def send(delivery: EmailDelivery) -> None:
     )
     try:
         with smtplib.SMTP_SSL(settings.WEB_EMAIL_SMTP_HOST, settings.WEB_EMAIL_SMTP_PORT,
-                              timeout=10, context=ssl.create_default_context()) as mail:
+                              timeout=10, context=ssl.create_default_context(cafile=settings.WEB_EMAIL_SMTP_CA_FILE)) as mail:
             mail.login(settings.WEB_EMAIL_SMTP_USER.get_secret_value(), settings.WEB_EMAIL_SMTP_PASSWORD.get_secret_value())
             mail.send_message(message)
     except (OSError, smtplib.SMTPException):

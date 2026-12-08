@@ -4,7 +4,7 @@ from datetime import timedelta
 import io
 import os
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from PIL import Image
 import pytest
@@ -13,9 +13,11 @@ from sqlalchemy import delete, select
 
 from app.config import settings
 from app.db import get_session
+from app.llm.provider_admission import has_synthetic_workspace_admission
 from app.main import app
 from app.models import Job, MarketingRun, Membership, Organization, Project, ProjectBrand, User, WorkflowDelivery
 from app.services import web_auth, workspace_images
+from app.services.workspace_execution import WorkspaceScope, brand_fields, synthetic_input_digest
 from app.web_security import SESSION
 from app.worker import MarketingWorker
 from app.workflows.executors import MarketingExecutors
@@ -26,7 +28,7 @@ from tests.postgresql_support import mvp_database
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("outcome", ["completed", "stale", "lost"])
+@pytest.mark.parametrize("outcome", ["completed", "stale", "lost", "synthetic"])
 def test_workspace_image_worker_and_private_delivery(mvp_database, configured, monkeypatch, tmp_path, outcome):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -39,6 +41,8 @@ def test_workspace_image_worker_and_private_delivery(mvp_database, configured, m
     monkeypatch.setitem(app.dependency_overrides, get_session, database)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_IMAGES_ENABLED", True)
+    if outcome == "synthetic":
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
     monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path))
     monkeypatch.setitem(app.state._state, "copilot_api", type("ReadAdapter", (), {"reader": None})())
 
@@ -80,6 +84,25 @@ def test_workspace_image_worker_and_private_delivery(mvp_database, configured, m
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
                 payload = {"message": "A clinic scheduling banner", "image": {"variants": 1}, "request_key": key, "revision": 1}
                 submit = f"/v2/threads/{thread}/messages"
+                if outcome == "synthetic":
+                    assert (await owner.post(submit, json=payload)).status_code == 403
+                    async with mvp_database() as db:
+                        brand = await db.get(ProjectBrand, project)
+                        membership = await db.get(Membership, (org, uid))
+                        scope = WorkspaceScope(
+                            owner_id=uid, org_id=org, project_id=project, thread_id=UUID(thread),
+                            message_id=uuid4(), request_key=key, revision=1,
+                            membership_version=membership.version, brand_version=brand.version,
+                        )
+                        raw = {"message": payload["message"], "image": payload["image"]}
+                        digest = synthetic_input_digest(scope, "submission", raw, brand=brand_fields(brand))
+                    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", {digest})
+
+                    async def render(*args, **kwargs):
+                        assert has_synthetic_workspace_admission()
+                        return png.getvalue()
+
+                    executor.images._get_background.side_effect = render
                 first, replay = await asyncio.gather(owner.post(submit, json=payload), owner.post(submit, json=payload))
                 assert first.status_code == replay.status_code == 202, (first.text, replay.text)
                 assert first.json() == replay.json()
@@ -107,8 +130,8 @@ def test_workspace_image_worker_and_private_delivery(mvp_database, configured, m
                 assert worked is (outcome != "lost")
                 read = await owner.get(f"/v2/threads/{thread}/requests/{key}")
                 assert read.status_code == 200, read.text
-                assert read.json()["state"] == {"completed": "completed", "stale": "blocked", "lost": "ambiguous"}[outcome]
-                if outcome == "completed":
+                assert read.json()["state"] == {"completed": "completed", "synthetic": "completed", "stale": "blocked", "lost": "ambiguous"}[outcome]
+                if outcome in {"completed", "synthetic"}:
                     saved = (await owner.get(message + "/result")).json()
                     artifact_id = saved["presentation"]["payload"]["artifact_ids"][0]
                     assert saved["result_kind"] == "IMAGE" and saved["provenance"]["source_kind"] == "workflow_run"

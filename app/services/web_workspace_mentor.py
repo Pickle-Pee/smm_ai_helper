@@ -56,7 +56,7 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
             raise WebFailure(404, "mentor_explanation_missing") from None
         if exc.code == "execution_invalid":
             raise WebFailure(409, "mentor_not_applicable") from None
-        if exc.code not in {"not_found", "request_conflict", "quota_exceeded"}:
+        if exc.code not in {"forbidden", "not_found", "request_conflict", "quota_exceeded"}:
             raise WebFailure(503, "temporarily_unavailable") from None
         raise WebFailure(exc.status, exc.code) from None
     _, _, _, can_ask = await mentor_source(db, uid, message_id)

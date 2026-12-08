@@ -23,7 +23,7 @@ x-runtime: &runtime
     WEB_APP_ORIGIN: https://${STAGING_HOST:?Set dedicated browser TLS hostname}:${STAGING_HTTPS_PORT:-18443}
     WEB_EMAIL_SMTP_HOST: staging-mail
     WEB_EMAIL_SMTP_PORT: "1025"
-    SSL_CERT_FILE: /run/staging/smtp-ca.pem
+    WEB_EMAIL_SMTP_CA_FILE: /run/staging/smtp-ca.pem
     WORKER_CONCURRENCY: "1"
     GRAPH_WORKER_CONCURRENCY: "1"
     IMAGE_MAX_ITERS: "1"

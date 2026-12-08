@@ -6,11 +6,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 
+from app.config import settings
 from app.llm.provider_admission import provider_admission
+from app.llm.staging_policy import live_staging_enabled, payload_digest
 from app.models import Membership, Organization, Project, ProjectBrand, WorkspaceMessage, WorkspaceThread
 from app.services.organizations import ROLE_LEVEL, active_query
 
 SCOPE_KEY = "workspace_scope"
+SYNTHETIC_PROVENANCE = "staging_synthetic_v1"
+_EXTERNAL_INPUTS = {"owned_site_url", "competitor_urls", "market_source_urls", "confirmation"}
 
 
 class WorkspaceAccessChanged(ValueError):
@@ -67,10 +71,52 @@ async def build_execution_context(db, owner_id, message_id):
     scope, message, brand = await _scope_row(db, owner_id, message_id, lock=True)
     return WorkspaceExecutionContext(
         scope=scope,
-        brand={**brand.extra_json, "product_description": brand.product_description,
-               "audience": brand.audience, "tone": brand.tone, "goals": list(brand.goals)},
+        brand=brand_fields(brand),
         submitted=dict(message.input_json),
     )
+
+
+def brand_fields(brand):
+    return {**brand.extra_json, "product_description": brand.product_description,
+            "audience": brand.audience, "tone": brand.tone, "goals": list(brand.goals)}
+
+
+def synthetic_input_digest(scope, category, value, *, brand=None):
+    """Approval for an operator-reviewed source, bound to the durable dialogue and versions."""
+    root = scope.model_dump(mode="json", exclude={"message_id", "request_key"})
+    data = {"category": category, "scope": root, "value": value}
+    if brand is not None:
+        data["brand"] = brand
+    return payload_digest(data)
+
+
+def synthetic_corpus_version():
+    return payload_digest(sorted(settings.WEB_WORKSPACE_STAGING_INPUT_SHA256))
+
+
+def approved_synthetic_submission(scope, submitted, brand):
+    # Inline evidence is approved as part of the complete request. A network
+    # location cannot establish the provenance of the bytes served from it.
+    if any(submitted.get(key) for key in _EXTERNAL_INPUTS):
+        return False
+    return (synthetic_input_digest(scope, "submission", submitted, brand=brand)
+            in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256)
+
+
+def synthetic_record(message, scope, saved):
+    return {
+        "corpus": synthetic_corpus_version(),
+        "execution": payload_digest({"scope": scope, "input": message.input_json, "context": saved}),
+    }
+
+
+def has_synthetic_record(message):
+    saved = message.generation_context or {}
+    proof = saved.get(SYNTHETIC_PROVENANCE)
+    if not proof:
+        return False
+    context = {key: value for key, value in saved.items() if key != SYNTHETIC_PROVENANCE}
+    return proof == synthetic_record(message, saved.get("scope"), context)
 
 
 async def require_scope(db, owner_id, value, *, lock=True):
@@ -80,15 +126,34 @@ async def require_scope(db, owner_id, value, *, lock=True):
         raise WorkspaceAccessChanged() from None
     if scope.owner_id != owner_id:
         raise WorkspaceAccessChanged()
-    current, _, _ = await _scope_row(db, owner_id, scope.message_id, lock=lock)
+    current, message, brand = await _scope_row(db, owner_id, scope.message_id, lock=lock)
     if current != scope:
         raise WorkspaceAccessChanged()
+    return message, brand
 
 
-async def _provider_check(sessions, owner_id, scope):
+async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None):
     async with sessions() as db:
-        await require_scope(db, owner_id, scope, lock=False)
+        message, brand = await require_scope(db, owner_id, scope, lock=False)
+        if not synthetic:
+            return
+        scope = WorkspaceScope.model_validate(scope)
+        saved = message.generation_context or {}
+        if (saved.get("scope") != scope.model_dump(mode="json")
+                or not has_synthetic_record(message)
+                or saved.get("brand") != brand_fields(brand)
+                or not approved_synthetic_submission(scope, message.input_json, saved["brand"])):
+            raise WorkspaceAccessChanged()
+        if context is not None and (
+            context.submitted != message.input_json
+            or context.brand != saved["brand"]
+            or context.conversation != saved.get("continuation", {}).get("context", {})
+            or context.dialogue != tuple(saved.get("dialogue", ()))
+        ):
+            raise WorkspaceAccessChanged()
 
 
-def workspace_provider(sessions, owner_id, scope):
-    return provider_admission(partial(_provider_check, sessions, owner_id, scope), workspace=True)
+def workspace_provider(sessions, owner_id, scope, *, context=None):
+    synthetic = live_staging_enabled()
+    check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context)
+    return provider_admission(check, workspace=True, synthetic=synthetic)

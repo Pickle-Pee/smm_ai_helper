@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: bool = False
     WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()
     WEB_WORKSPACE_STAGING_PAYLOAD_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
+    # No call or monetary allowance is implied by enabling staging.
+    WEB_WORKSPACE_STAGING_INPUT_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
+    WEB_WORKSPACE_STAGING_TEXT_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)
+    WEB_WORKSPACE_STAGING_IMAGE_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)
+    WEB_WORKSPACE_STAGING_SPEND_LIMIT_MICROUSD: int | None = Field(default=None, gt=0, le=1_000_000_000)
+    WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD: dict[str, Annotated[int, Field(gt=0, le=1_000_000_000)]] = Field(default_factory=dict)
     WEB_WORKSPACE_IMAGES_ENABLED: bool = False
     WEB_WORKSPACE_DAILY_LIMIT: int = 50
     WEB_TELEGRAM_LOGIN_ENABLED: bool = False
@@ -30,6 +36,7 @@ class Settings(BaseSettings):
     WEB_TELEGRAM_BRAND_GENERATION_ENABLED: bool = False
     WEB_EMAIL_ATTACHMENT_ENABLED: bool = False
     WEB_FIRST_TELEGRAM_ATTACHMENT_ENABLED: bool = False
+    WEB_EMAIL_SMTP_CA_FILE: str | None = None
     WEB_EMAIL_SMTP_HOST: str = ""
     WEB_EMAIL_SMTP_PORT: int = Field(default=465, ge=1, le=65535)
     WEB_EMAIL_SMTP_USER: SecretStr = SecretStr("")
