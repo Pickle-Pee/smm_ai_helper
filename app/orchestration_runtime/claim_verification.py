@@ -275,6 +275,11 @@ Mark an unsupported factual premise UNSUPPORTED. Use output_fulfilled=false
 when a strategy block is too generic to serve its requested purpose, even
 when its factual premises are supported. An explicitly proposed preference,
 positioning angle, or order of presentation does not assert a market finding.
+When the server supplies only the whole span, return its single verdict.
+For example, proposing to test whether complete terms help buyers compare offers
+does not assert that the angle works or that alternatives hide terms. Reject a
+generic strategy through output_fulfilled, and keep real unsupported assumptions
+and contradictions subject to independent review.
 Inspect the entire output. For an exact authorized prospective proposal with
 no separate factual premises or contradictions, use one whole span with CLEAR.
 In message_hierarchy, an instruction to present the exact cited owner wording
@@ -358,6 +363,7 @@ def review_contract(rows, evidence):
     categories = list(_ALLOWED_ROLES)
     choices = (build_strategy_choices(evidence, bound_numbered_product=True)
                if any(row.get("role") == "product_identity" for row in evidence.values()) else {})
+    whole_choices = build_strategy_choices(evidence, whole_review_only=True) if choices else {}
     for row in rows:
         name = row["output_name"]
         tokens = draft_tokens(row["text"])
@@ -370,7 +376,6 @@ def review_contract(rows, evidence):
         ids = [identity for identity in ids if any(
             eligible_source(name, category, ReviewEvidence(**evidence[identity])) for category in categories
         ) or identity in strategy_ids]
-        spans = draft_spans(row["text"])
         exact_choices = [choice for choice in authorized_choices if row["text"].strip() == choice["text"]]
         prospective = bool(exact_choices)
         source_fact = any(row["text"] == evidence[identity]["text"] and any(
@@ -378,6 +383,12 @@ def review_contract(rows, evidence):
         ) for identity in ids)
         scope = ("authorized_prospective_proposal" if prospective else
                  "source_fact" if source_fact else "free_prose")
+        text = row["text"]
+        whole_only = (prospective and not source_fact
+                      and not factual_premise_ranges(text) and not asserts_no_follow_up(text)
+                      and strategy_supports(DraftStatement(text, frozenset(ids)), text, 0, len(text),
+                                            whole_choices.get(name, ())))
+        spans = {"whole": (0, len(tokens))} if whole_only else draft_spans(text)
         verdicts = ["CLEAR", "UNSUPPORTED", "CONTRADICTED"] + ([] if prospective else ["UNVERIFIABLE"])
         source_view = {}
         for identity in ids:
@@ -401,7 +412,7 @@ def review_contract(rows, evidence):
         }
         items = {"type": "object", "properties": atom, "required": list(atom), "additionalProperties": False}
         fields = {"atoms_complete": {"type": "boolean"}, "output_fulfilled": {"type": "boolean"},
-                  "claims": {"type": "array", "minItems": 1, "maxItems": 64, "items": items}}
+                  "claims": {"type": "array", "minItems": 1, "maxItems": 1 if whole_only else 64, "items": items}}
         properties[name] = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     root = {"draft_fingerprint": {"type": "string", "enum": [digest]},
             "assessment": {"type": "string", "enum": ["APPROVE", "REJECT", "UNCERTAIN"]},

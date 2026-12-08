@@ -174,7 +174,7 @@ def test_one_sentence_preserves_distinct_customer_wording_and_assessment():
     from app.marketing_copilot.mentor_structured import StructuredMentorGeneration, render_answer
     from app.services.requested_reply_format import RequestedReplyFormat
 
-    shape = RequestedReplyFormat.from_text("Подготовь ответ и оцени запрос одним предложением.")
+    shape = RequestedReplyFormat.from_text("Подготовь ответ и оцени запрос. Ответь одним предложением.")
     blocks = [
         {"text": "«Спасибо, мы работаем с фотонегативами, стеклянные пластины не принимаем.»", "evidence_id": None},
         {"text": "Считайте запрос нецелевым для текущего предложения.", "evidence_id": None},

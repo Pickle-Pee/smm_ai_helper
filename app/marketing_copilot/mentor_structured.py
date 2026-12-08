@@ -185,10 +185,15 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
         raise InvalidQualitativeBlock("structured_qualitative_quantity")
     if coverage is not None:
         return coverage.render(catalog, reply_format, prose=[block.text for block in generation.blocks if block.text])
-    if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
-        if len(paragraphs) > 1 and (not reply_format.one_action or len(paragraphs) - len(used) == 1):
-            inline = render_single_sentence(paragraphs, reply_format)
-            if inline is not None:
-                return [inline]
-        raise InvalidReplyFormat("structured_reply_format")
+    if reply_format is not None:
+        single_prose = (reply_format.sentences == 1
+                        and not (reply_format.table_only or reply_format.items or reply_format.list_only))
+        if single_prose and len(paragraphs) > 1:
+            if not reply_format.one_action or len(paragraphs) - len(used) == 1:
+                inline = render_single_sentence(paragraphs, reply_format)
+                if inline is not None:
+                    return [inline]
+            raise InvalidReplyFormat("structured_reply_format")
+        if not reply_format.accepts("\n".join(paragraphs)):
+            raise InvalidReplyFormat("structured_reply_format")
     return paragraphs

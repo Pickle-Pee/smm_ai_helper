@@ -1,4 +1,6 @@
 """Supplied-source market analysis. No search provider or model prior as evidence."""
+import re
+
 from pydantic import ValidationError
 
 from app.marketing_orchestrator.quality_gates.contracts import (
@@ -11,6 +13,14 @@ from .common import (LocalEvidence, blocked, facts_for, first_party_evidence,
                      parent_claims, plain, scoped_facts, stable_id)
 from .intelligence_common import IntelligenceExecutor
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
+from .numeric_quantity import has_numeric_quantity
+
+
+_TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
+
+
+def has_market_quantity(text: str) -> bool:
+    return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
 
 
 class MarketAnalysisExecutor(IntelligenceExecutor):
@@ -103,7 +113,7 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         return await self.generate(request, tuple(evidence))
 
     def validate_statement(self, statement, local, parents):
-        super().validate_statement(statement, local, parents)
+        super().validate_statement(statement, local, parents, quantity_check=has_market_quantity)
         external = any(local[e].record.source_class in (
             EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY
         ) for e in statement.evidence_ids)

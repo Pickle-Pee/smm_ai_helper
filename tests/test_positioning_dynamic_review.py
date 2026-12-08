@@ -5,11 +5,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.module_execution.executors import PositioningExecutor
 from app.module_execution.executors.positioning_strategy import build_strategy_choices
 from app.module_registry import ModuleId
-from app.orchestration_runtime.claim_verification import review_positioning, verification_inputs
+from app.orchestration_runtime.claim_verification import review_contract, review_positioning, verification_inputs
 from tests.test_module_executors import fact, request
 from tests.test_positioning_support_selection import SelectionModel, qualitative, sourced
 
@@ -99,6 +100,36 @@ def test_strategy_context_source_does_not_become_a_factual_target_unit():
     decision, captured = run_review([output(evidence[truth_id]["text"], ids, name="target")], evidence, misuse)
     assert captured["data"]["outputs"]["target"]["units"] == {}
     assert decision["status"] in {"rejected", "blocked"}
+
+
+def test_closed_proposal_has_a_whole_anchor_and_retains_the_independent_veto():
+    evidence = verification_inputs(invocation("course"))
+    choice = dynamic_choice(evidence)
+    row = output(choice["text"], choice["required_source_ids"])
+
+    def reject(report, _data):
+        report["assessment"] = "REJECT"
+        report["reviews"]["value_proposition"]["claims"][0]["verdict"] = "UNSUPPORTED"
+
+    decision, captured = run_review([row], evidence, reject)
+    assert decision["status"] == "rejected"
+    assert decision["findings"][0]["status"] == "UNSUPPORTED"
+    view, schema = review_contract([row], evidence)
+    assert set(view["outputs"]["value_proposition"]["spans"]) == {"whole"}
+    claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["minItems"] == claims["maxItems"] == 1
+    assert Draft202012Validator(captured["schema"]).is_valid(captured["report"])
+
+
+def test_adding_a_factual_premise_keeps_subspan_anchors():
+    evidence = verification_inputs(invocation("course"))
+    choice = dynamic_choice(evidence)
+    row = output(choice["text"] + " Участники получают персональную обратную связь.", choice["required_source_ids"])
+    data, schema = review_contract([row], evidence)
+    assert len(data["outputs"]["value_proposition"]["spans"]) > 1
+    claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["maxItems"] == 64
+    assert "UNVERIFIABLE" in claims["items"]["properties"]["verdict"]["enum"]
 
 
 def test_several_recommendations_inside_a_complete_bound_message_plan_are_reviewable():
