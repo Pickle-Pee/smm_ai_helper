@@ -30,6 +30,7 @@ from tests.test_strategy_builder_postgresql import execute_node
     (("ok",), False, False),
     (("ok", "ok"), "unrelated", False),
     (("excerpt",), True, True),
+    (("multiline",), True, True),
 ])
 def test_required_market_observation(mvp_database, sources, model_observation, accepted):
     async def exercise():
@@ -46,10 +47,13 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
 
         async def fetch(url):
             mode = modes[url]
+            excerpt = f"Buyers discuss delays on {url}." if mode in {"ok", "multiline"} else ""
+            if mode == "multiline":
+                excerpt = excerpt + "\nThe supplier summarizes their timing process below."
             return SimpleNamespace(url_summaries=[{
                 "ok": mode != "down",
                 "final_url": url,
-                "main_text_excerpt": f"Buyers discuss delays on {url}." if mode == "ok" else "",
+                "main_text_excerpt": excerpt,
             }])
 
         fetcher = AsyncMock(side_effect=fetch)
@@ -63,7 +67,12 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
             evidence = [selected["evidence_id"]]
             if model_observation == "unrelated":
                 evidence.append(external[1]["evidence_id"])
-            raw["outputs"][0].update(kind="OBSERVATION", text=selected["value"], evidence_ids=evidence)
+            text = selected["value"]
+            quotes = data.get("market_observation_quotes", {})
+            if sources == ("multiline",):
+                assert "\n" in text
+                text = next(key for key, quote in quotes.items() if quote == text)
+            raw["outputs"][0].update(kind="OBSERVATION", text=text, evidence_ids=evidence)
 
         model.change = output
         executors = build_module_executor_registry(model_call=model, analyzer=analyzer(),
@@ -92,10 +101,15 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
                 observation, = [item for item in findings.findings if item.kind == "OBSERVATION"]
                 cited, = [source for source in findings.sources if source.label.startswith("Источник наблюдения")]
                 assert observation.text[:72] in cited.label
+                if sources == ("multiline",):
+                    schema = model.calls[0]["response_schema"]
+                    aliases = schema["$defs"]["MarketObservationQuote"]["enum"]
+                    assert aliases and all(alias.startswith("Q") and len(alias) == 4 for alias in aliases)
+                    assert "\nThe supplier summarizes" in observation.text
                 if sources == ("excerpt",):
                     assert "Supplied study" in cited.label and cited.url is None
                 else:
-                    assert cited.url == urls[sources.index("ok")]
+                    assert cited.url == urls[0 if sources == ("multiline",) else sources.index("ok")]
             else:
                 assert len(jobs) == 1 and not artifacts
                 assert jobs[0].status is JobStatus.FAILED

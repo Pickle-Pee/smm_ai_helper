@@ -39,6 +39,38 @@ def has_market_quantity(text: str) -> bool:
     return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
 
 
+def observation_quotes(request, evidence):
+    quotes = {}
+    limit = _MAX_OBSERVATION_SCHEMA_CHARS
+    ordered = sorted(evidence, key=lambda item: item.input_key != "market_sources")
+    assertions = [item.value for item in ordered if isinstance(item.value, str)]
+    assertions.extend(quote for parent in parent_claims(request).values()
+                      for quote in assertion_support(parent.value))
+    for value in assertions:
+        source = value.strip()
+        # Keep trailing conditions with a quoted assertion. Allow a later
+        # complete statement without requiring preceding unrelated sentences.
+        excerpts = (source, *(source[boundary.end():]
+                              for boundary in re.finditer(r"(?<=[.!?])\s+", source)))
+        for quote in excerpts:
+            if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
+                quotes[quote] = None
+                limit -= len(quote)
+                if len(quotes) == _MAX_OBSERVATION_QUOTES:
+                    break
+        if len(quotes) == _MAX_OBSERVATION_QUOTES:
+            break
+    return quotes
+
+
+def observation_references(quotes):
+    # The strict provider grammar rejects some control characters in enum strings.
+    # Preserve the source excerpt as data, and keep only opaque IDs in the schema.
+    if not any(any(ord(char) < 32 or ord(char) in {127, 0x2028, 0x2029} for char in quote) for quote in quotes):
+        return {}
+    return {f"Q{index:03d}": quote for index, quote in enumerate(quotes, 1)}
+
+
 class MarketAnalysisExecutor(IntelligenceExecutor):
     module_id = ModuleId.MARKET_ANALYSIS
     executor_key = "market_analysis.v1"
@@ -79,36 +111,34 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         definitions["MarketInterpretation"] = interpretations
         allowed = [{"$ref": "#/$defs/MarketInterpretation"}]
 
-        quotes = {}
-        limit = _MAX_OBSERVATION_SCHEMA_CHARS
-        ordered = sorted(evidence, key=lambda item: item.input_key != "market_sources")
-        assertions = [item.value for item in ordered if isinstance(item.value, str)]
-        assertions.extend(quote for parent in parent_claims(request).values()
-                          for quote in assertion_support(parent.value))
-        for value in assertions:
-            source = value.strip()
-            # Keep trailing conditions with a quoted assertion. Allow a later
-            # complete statement without requiring preceding unrelated sentences.
-            excerpts = (source, *(source[boundary.end():]
-                                  for boundary in re.finditer(r"(?<=[.!?])\s+", source)))
-            for quote in excerpts:
-                if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
-                    quotes[quote] = None
-                    limit -= len(quote)
-                    if len(quotes) == _MAX_OBSERVATION_QUOTES:
-                        break
-            if len(quotes) == _MAX_OBSERVATION_QUOTES:
-                break
+        quotes = observation_quotes(request, evidence)
+        references = observation_references(quotes)
         if quotes:
             for variant in (statement, *statement["anyOf"]):
                 variant["properties"]["kind"]["enum"] = ["OBSERVATION"]
                 variant["properties"]["text"] = {"$ref": "#/$defs/MarketObservationQuote"}
             definitions["MarketObservation"] = statement
-            definitions["MarketObservationQuote"] = {"type": "string", "enum": list(quotes)}
+            definitions["MarketObservationQuote"] = {"type": "string", "enum": list(references or quotes)}
             allowed.append({"$ref": "#/$defs/MarketObservation"})
         schema["properties"]["outputs"]["items"] = {"anyOf": allowed}
         check_schema_bounds(schema)
         return schema
+
+    def model_input_for(self, request, data, evidence, parents):
+        references = observation_references(observation_quotes(request, evidence))
+        if not references:
+            return data
+        return {**data, "market_observation_quotes": references,
+                "market_observation_quote_rule": "For OBSERVATION, choose its exact quote ID in text and cite its source."}
+
+    def decode_wire_payload(self, request, payload, evidence):
+        references = observation_references(observation_quotes(request, evidence))
+        if references:
+            payload = deepcopy(payload)
+            for statement in payload["outputs"]:
+                if statement["kind"] == "OBSERVATION":
+                    statement["text"] = references[statement["text"]]
+        return payload
 
     async def execute(self, request):
         early = self.prepare(request)
