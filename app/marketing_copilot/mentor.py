@@ -429,7 +429,7 @@ class CaseMentorService:
                             coverage=coverage,
                         )
                     except mentor_structured.InvalidQualitativeBlock:
-                        if coverage is not None or mentor_structured.contains_quantity(
+                        if coverage is None and mentor_structured.contains_quantity(
                             mentor_structured.user_statement(request.question), structured_quantity_check,
                         ):
                             raise
@@ -439,13 +439,15 @@ class CaseMentorService:
                             instruction=instruction + (
                                 "\nThe previous answer violated the qualitative block contract. Return a complete "
                                 "qualitative answer in the requested format. State the decision or recommendation "
-                                "using words with no numerical meaning. Leave evidence_id null and text nonempty."
+                                "using words with no numerical meaning. Leave evidence_id null and text nonempty. "
+                                "The server will include any required evidence separately."
                             ),
                             text=provider_input, response_schema=schema,
                         )
                         generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
                         paragraphs = mentor_structured.render_answer(
                             generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                            coverage=coverage,
                         )
                 else:
                     generated = MentorGeneration.model_validate_json(raw)

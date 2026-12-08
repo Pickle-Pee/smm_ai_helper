@@ -47,3 +47,32 @@ def test_qualitative_recovery_runs_only_after_completed_invalid_block(events, ca
     service._claim_question.assert_awaited_once()
     service._finish_question.assert_awaited_once()
     assert model.await_count == calls
+
+
+
+def test_recovery_keeps_confirmed_values_when_provider_spells_out_a_required_quantity():
+    question = MentorQuestion(request_key="reply", question=(
+        "Поставщик А берёт заказы от 100 единиц, о поставщике Б известен только регион. "
+        "Обнови сравнение без заполнения неизвестных полей. Ответь одним предложением, без пояснений."
+    ))
+    model = AsyncMock(side_effect=[
+        json.dumps({"focus": "evidence", "blocks": [{"text": prose, "evidence_id": None}]})
+        for prose in (
+            "Поставщик А принимает заказы от ста единиц.",
+            "Остальные параметры поставщиков оставьте неизвестными.",
+        )
+    ])
+    run_id = "a" * 64
+    plan, saved = case()
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    service._claim_question = AsyncMock(return_value=context_packet(
+        explanation(run_id, plan, saved), [], [], question.question, reported_inputs=[],
+    ))
+    service._finish_question = AsyncMock()
+    answer = asyncio.run(service.question(7, run_id, question))
+    line, = answer.paragraphs
+    assert "100 единиц" in line and "поставщике Б известен только регион" in line
+    assert "Остальные параметры поставщиков оставьте неизвестными" in line
+    assert "ста единиц" not in line
+    assert model.await_count == 2
+    service._finish_question.assert_awaited_once()
