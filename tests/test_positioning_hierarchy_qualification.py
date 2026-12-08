@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from app.module_execution.executors.positioning_strategy import numbered_product_hierarchy
+from app.module_execution.executors.positioning_strategy import bound_numbered_product_choices
 from tests.test_positioning_dynamic_review import (
     ModuleId, PositioningExecutor, SelectionModel, fact, request, run_review, verification_inputs,
 )
@@ -20,7 +20,7 @@ from tests.test_positioning_dynamic_review import (
 def test_complete_owner_offer_reaches_review(offer):
     job = request(ModuleId.POSITIONING, facts=(
         fact("product", offer), fact("target_or_target_hypothesis", "Закупщики"), fact("product_truth", offer),
-    ), outputs=("message_hierarchy", "offer", "RTB"))
+    ), outputs=("message_hierarchy", "positioning_statement", "offer", "RTB"))
     result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
         strategy_selection=True, provider_schema_projection=True).execute(job))
     rows = {row["output_name"]: dict(row) for row in result.payload["outputs"]}
@@ -29,7 +29,18 @@ def test_complete_owner_offer_reaches_review(offer):
     hierarchy = rows["message_hierarchy"]
     assert f"«{offer}»" in hierarchy["text"]
     assert {evidence[key]["role"] for key in hierarchy["evidence_ids"]} == {"product_identity", "product_truth"}
+    statement = rows["positioning_statement"]
+    assert f"«{offer}»" in statement["text"] and "«Закупщики»" in statement["text"]
+    assert {evidence[key]["role"] for key in statement["evidence_ids"]} == {
+        "product_identity", "product_truth", "audience",
+    }
     decision, capture = run_review(list(rows.values()), evidence)
+    assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "authorized_prospective_proposal"
+    wrong_binding = {**statement, "evidence_ids": [
+        key for key in statement["evidence_ids"] if evidence[key]["role"] != "audience"
+    ]}
+    _, unbound_review = run_review([wrong_binding], evidence)
+    assert unbound_review["data"]["outputs"]["positioning_statement"]["audit_scope"] == "free_prose"
     assert capture["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
     assert decision["status"] == "verified"
 
@@ -40,7 +51,7 @@ def test_complete_owner_offer_reaches_review(offer):
     ("Гарантируем рост продаж на 75%.", "Гарантируем рост продаж на 75%."),
 ])
 def test_bound_numeric_hierarchy_does_not_promote_unsupported_offers(identity, truth):
-    assert numbered_product_hierarchy({
+    assert bound_numbered_product_choices({
         "owner:identity": {"role": "product_identity", "text": identity},
         "owner:truth": {"role": "product_truth", "text": truth},
-    }) is None
+    }) == {}

@@ -41,7 +41,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True, bound_hierarchy=True).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True, bound_numbered_product=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -188,32 +188,48 @@ def _quoted(text: str) -> str:
     return "«" + text.strip().removesuffix(".").rstrip() + "»"
 
 
-def numbered_product_hierarchy(evidence):
-    """Build a proposal around the complete owner text bound to identity and terms."""
-    sources = {}
-    for role in ("product_identity", "product_truth"):
-        rows = [(identity, row["text"]) for identity, row in evidence.items()
-                if row.get("role") == role and isinstance(row.get("text"), str) and row["text"].strip()]
-        if len(rows) != 1:
-            return None
-        sources[role] = rows[0]
-    identity, product = sources["product_identity"]
-    truth, terms = sources["product_truth"]
+def _single_source(evidence, role):
+    rows = [(identity, row["text"]) for identity, row in evidence.items()
+            if row.get("role") == role and isinstance(row.get("text"), str) and row["text"].strip()]
+    return rows[0] if len(rows) == 1 else None
+
+
+def bound_numbered_product_choices(evidence):
+    """Keep the entire numbered offer and its authorized bindings in each proposal."""
+    identity = _single_source(evidence, "product_identity")
+    truth = _single_source(evidence, "product_truth")
+    if not identity or not truth:
+        return {}
+    product = identity[1]
     from .positioning_assurance import has_product_assurance
 
-    if (product != terms or not any(char.isdigit() for char in product)
+    if (product != truth[1] or not any(char.isdigit() for char in product)
             or any(mark in product for mark in "«»\r\n") or has_product_assurance(product)):
-        return None
-    text = (f"Начать сообщение с дословного предложения владельца «{product}». "
+        return {}
+    sources = (identity[0], truth[0])
+    proposed = {
+        "message_hierarchy": (
+            f"Начать сообщение с дословного предложения владельца «{product}». "
             "Затем показать полные условия из блока предложения. "
-            "Завершить призывом «Уточнить условия предложения».")
-    if len(text) > 4000:
-        return None
-    return {"text": text, "required_source_ids": sorted((identity, truth))}
+            "Завершить призывом «Уточнить условия предложения».",
+            sources,
+        ),
+    }
+    audience = _single_source(evidence, "audience")
+    if audience and not (any(char.isdigit() or char in "«»\r\n" for char in audience[1])
+                         or has_product_assurance(audience[1])):
+        proposed["positioning_statement"] = (
+            f"Для аудитории {_quoted(audience[1])} предлагаем описывать категорию и ценность "
+            f"через дословное предложение владельца «{product}». "
+            "В беседах проверить, какие из указанных условий важны этой аудитории при выборе.",
+            (*sources, audience[0]),
+        )
+    return {name: {"text": value, "required_source_ids": sorted(source_ids)}
+            for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
 
 
 def build_strategy_choices(
-    evidence: dict[str, dict], *, prefer_specific=False, bound_hierarchy=False,
+    evidence: dict[str, dict], *, prefer_specific=False, bound_numbered_product=False,
 ) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
@@ -352,8 +368,9 @@ def build_strategy_choices(
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
-    if bound_hierarchy and (hierarchy := numbered_product_hierarchy(evidence)):
-        choices["message_hierarchy"].append(hierarchy)
+    if bound_numbered_product:
+        for name, choice in bound_numbered_product_choices(evidence).items():
+            choices[name].append(choice)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
