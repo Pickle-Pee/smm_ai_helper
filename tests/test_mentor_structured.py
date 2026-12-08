@@ -1,0 +1,66 @@
+"""Exercise the Case Mentor generation boundary from the normal context packet."""
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.marketing_copilot.api_errors import ProviderUnavailable
+from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation
+from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion, MentorTurn
+from tests.test_case_mentor import case
+
+
+@pytest.mark.parametrize("block", [
+    {"text": "Рассчитайте маржу на 39 заказах.", "evidence_id": None},
+    {"text": "Возьмите Ⅷ образцов.", "evidence_id": None},
+    {"text": "Группа из четырёх участников.", "evidence_id": None},
+    {"text": "Группа из 3​4 участников.", "evidence_id": None},
+    {"text": "Это гарантия роста.", "evidence_id": "e1"},
+    {"text": None, "evidence_id": "e999"},
+    {"text": None, "evidence_id": None},
+])
+def test_structured_mentor_rejects_unbound_output_and_finishes_claim(block):
+    model = AsyncMock(return_value=json.dumps({"focus": "evidence", "blocks": [block]}))
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    question = MentorQuestion(request_key="new", question="В марте было 24 заявки. Как проверить качество?")
+    plan, saved = case()
+    service._claim_question = AsyncMock(return_value=context_packet(
+        explanation("a" * 64, plan, saved), [], [], question.question, reported_inputs=[]))
+    service._finish_question = AsyncMock()
+    with pytest.raises(ProviderUnavailable):
+        asyncio.run(service.question(7, "a" * 64, question))
+    model.assert_awaited_once()
+    assert service._finish_question.await_args.args[-1] is None
+
+
+def test_structured_mentor_preserves_current_report_and_excludes_ai_and_truncated_feedback():
+    run_id = "a" * 64
+    question = MentorQuestion(
+        request_key="condition", question="Если есть остаток, цена в мае — 2 000 рублей за 5 книг. "
+        "Ответь одним предложением, без пояснений."
+    )
+    prior = MentorTurn(request_key="prior", question="Что известно о продажах?", answer=MentorAnswer(
+        run_id=run_id, question="Что известно о продажах?", focus="evidence",
+        paragraphs=["AI утверждает, что есть 99 заказов."]))
+    report = {"outcome": "applied", "notes": " " * 1001, "metrics": "Расход 60 рублей"}
+    plan, saved = case()
+    packet = context_packet(explanation(run_id, plan, saved), [prior], [report], question.question, reported_inputs=[])
+
+    async def provider(*, instruction, text, response_schema):
+        data = json.loads(text)
+        record, = data["quantity_evidence"]
+        assert "Если есть остаток" in record["text"]
+        assert "99" not in record["text"]
+        assert "60" not in record["text"]
+        assert "Ответь" not in record["text"]
+        assert response_schema["$defs"]["AnswerBlock"]["properties"]["evidence_id"]["anyOf"][0]["enum"] == [record["evidence_id"]]
+        return json.dumps({"focus": "evidence", "blocks": [{"text": None, "evidence_id": record["evidence_id"]}]})
+
+    model = AsyncMock(side_effect=provider)
+    service = CaseMentorService(None, None, structured_grounding=True, model_call=model)
+    service._claim_question = AsyncMock(return_value=packet)
+    service._finish_question = AsyncMock()
+    result = asyncio.run(service.question(7, run_id, question))
+    assert result.paragraphs == ["Из вашего запроса: «Если есть остаток, цена в мае — 2 000 ₽ за 5 книг.»"]
+    model.assert_awaited_once()
