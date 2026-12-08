@@ -30,12 +30,6 @@ RETENTION = timedelta(days=30)
 RESPONSE = TypeAdapter(ExecuteResponse)
 
 
-def workspace_response(value):
-    if isinstance(value, dict) and value.get("kind") == "CHAT_REPLY":
-        return WebChatReply.model_validate(value)
-    return RESPONSE.validate_python(value)
-
-
 def fingerprint(payload):
     # Omitted vs explicitly empty context has defined precedence in this API.
     wire = payload.model_dump(mode="json", exclude_unset=True)
@@ -157,6 +151,12 @@ class ExecutionStore:
     def workspace_identity(owner, key, revision):
         return execution_record_id(WORKSPACE_RECEIPT, owner, f"{key}:{revision}")
 
+    @staticmethod
+    def decode_workspace_response(value):
+        if isinstance(value, dict) and value.get("kind") == "CHAT_REPLY":
+            return WebChatReply.model_validate(value)
+        return RESPONSE.validate_python(value)
+
     async def claim_workspace(self, scope, payload):
         owner = scope.owner_id
         rid = self.workspace_identity(owner, payload.request_key, scope.revision)
@@ -182,7 +182,7 @@ class ExecutionStore:
             if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
                 raise CopilotAPIError(409, "request_conflict")
             if row.status in {"completed", "needs_input"}:
-                return None, workspace_response(row.state_json["response"])
+                return None, self.decode_workspace_response(row.state_json["response"])
             # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
             raise ProviderUnavailable()
 
@@ -213,7 +213,7 @@ class ExecutionStore:
                 if workspace_scope is None:
                     RESPONSE.validate_python(wire)
                 else:
-                    workspace_response(wire)
+                    self.decode_workspace_response(wire)
                 row.status = "needs_input" if response.kind == "NEEDS_INPUT" else "completed"
                 # Keep the exact fingerprint-only input contract unchanged. Display metadata
                 # is immutable receipt state and never becomes model instructions.

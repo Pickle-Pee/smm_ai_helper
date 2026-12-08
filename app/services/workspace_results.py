@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app import web_workspace_dto as dto
 from app.marketing_copilot.api_contracts import RunResponse
-from app.marketing_copilot.execution_store import RESPONSE, WORKSPACE_RECEIPT, ExecutionStore, workspace_response
+from app.marketing_copilot.execution_store import RESPONSE, WORKSPACE_RECEIPT, ExecutionStore
 from app.marketing_copilot.service import identity
 from app.models import MarketingRun, WorkspaceMessage, WorkspaceResultSnapshot
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
@@ -93,7 +93,7 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
         state = RECEIPT_STATES[kind]
         if project and (viewer == message.author_id or kind == "CHAT_REPLY"):
             try:
-                payload = workspace_response(response).model_dump(mode="json")
+                payload = ExecutionStore.decode_workspace_response(response).model_dump(mode="json")
             except ValidationError:
                 raise WebFailure(503, "temporarily_unavailable") from None
             if kind == "CONVERSATION":
