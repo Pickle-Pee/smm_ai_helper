@@ -1,0 +1,136 @@
+"""Source-bound rendering for Case Mentor follow-ups."""
+import re
+import unicodedata
+from dataclasses import dataclass
+
+from pydantic import Field
+
+from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+
+from .api_contracts import StrictDTO, Text
+from .mentor_contracts import MentorFocus
+from .mentor_grounding import MentorGroundingError, _ONE_OFF
+from .mentor_metrics import analyze_metrics
+
+_MAX_SOURCES = 24
+_MAX_SOURCE_LENGTH = 1600
+# A restricted display normalization. Keep the enclosing report, including
+# subjects, periods, hedges, ranges and conditions, intact.
+_RUBLES = re.compile(r"(?<=\d)[ \u00a0\u202f]+рублей\b", re.I)
+
+
+def contains_quantity(text: str) -> bool:
+    if any(char.isnumeric() for char in text):
+        return True
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return has_numeric_quantity(text) or bool(_ONE_OFF.search(text))
+
+
+# These complete trailing sentences affect the answer task only. Extraction
+# stops at the first other sentence, including qualifications and corrections.
+_REPLY_DIRECTIVE = re.compile(
+    r"(?:ответь одним предложением(?:, без пояснений)?|"
+    r"обнови сравнение без заполнения неизвестных полей)\.", re.I
+)
+
+
+def user_statement(text):
+    parts = re.split(r"(?<=\.)\s+", text)
+    while len(parts) > 1 and _REPLY_DIRECTIVE.fullmatch(parts[-1]):
+        parts.pop()
+    return " ".join(parts)
+
+
+class AnswerBlock(StrictDTO):
+    text: Text | None
+    evidence_id: str | None
+
+
+class StructuredMentorGeneration(StrictDTO):
+    focus: MentorFocus
+    blocks: list[AnswerBlock] = Field(min_length=1, max_length=12)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    evidence_id: str
+    source: str
+    text: str
+
+    def render(self) -> str:
+        # Quotes are attributed reports. Even a question containing a hypothetical
+        # value is only cited as a question, with its original punctuation.
+        punctuation = "" if self.text.endswith((".", "!", "?")) else "."
+        return f"{self.source}: «{self.text}»{punctuation}"
+
+
+def evidence_catalog(packet) -> dict[str, Evidence]:
+    """Collect complete, bounded source blocks from the already authorized packet."""
+    candidates = [("Из вашего запроса", user_statement(packet["current_question"]))]
+    candidates.extend(("Вводные сохранённой стратегии", value) for value in packet["reported_inputs"])
+    candidates.extend(("Из вашего предыдущего запроса", user_statement(item["user"])) for item in reversed(packet["dialogue"]))
+    for report in reversed(packet["feedback"]):
+        # Keep notes, results and their context together. Never splice in
+        # calculations from truncated or provider-supplied data.
+        if not report["truncated"]:
+            statement = " / ".join(filter(None, (report["notes"], report["metrics"])))
+            candidates.append(("Ваш отчёт", statement))
+            analysis = analyze_metrics(report["metrics"], report["notes"])
+            labels = {"cost_per_lead": "стоимость заявки", "cost_per_sale": "стоимость продажи",
+                      "lead_to_sale_conversion": "конверсия заявок в продажи"}
+            if analysis["calculations"]:
+                results = "; ".join(f"{labels[key]} — {value}" for key, value in analysis["calculations"].items())
+                candidates.append(("Расчёт по вашему отчёту", f"{statement} / {results}"))
+    catalog = {}
+    seen = set()
+    for source, value in candidates:
+        if len(catalog) == _MAX_SOURCES:
+            break
+        if not (value and len(value) <= _MAX_SOURCE_LENGTH and contains_quantity(value)):
+            continue
+        if any(unicodedata.category(char) in {"Cf", "Cs"} for char in value):
+            continue
+        # Preserve text and punctuation. Flatten line boundaries so data cannot
+        # introduce a new list item, table row or unattributed paragraph.
+        shown = _RUBLES.sub(" ₽", " ".join(line.strip() for line in value.splitlines()))
+        if (source, shown) in seen:
+            continue
+        seen.add((source, shown))
+        identifier = f"e{len(catalog) + 1}"
+        catalog[identifier] = Evidence(identifier, source, shown)
+    return catalog
+
+
+def response_schema(catalog):
+    schema = StructuredMentorGeneration.model_json_schema()
+    schema["$defs"]["AnswerBlock"]["properties"]["evidence_id"] = (
+        {"anyOf": [{"type": "string", "enum": list(catalog)}, {"type": "null"}]}
+        if catalog else {"type": "null"}
+    )
+    return schema
+
+
+def render_answer(generation, catalog, reply_format) -> list[str]:
+    paragraphs = []
+    used = set()
+    for block in generation.blocks:
+        if block.evidence_id is None:
+            if block.text is None or contains_quantity(block.text):
+                raise MentorGroundingError("structured_qualitative_block_required")
+            paragraphs.append(block.text)
+            continue
+        record = catalog.get(block.evidence_id)
+        if block.text is not None or record is None or block.evidence_id in used:
+            raise MentorGroundingError("structured_evidence_selection_invalid")
+        used.add(block.evidence_id)
+        value = record.render()
+        if reply_format is not None and (reply_format.items or reply_format.list_only):
+            value = "- " + value
+        paragraphs.append(value)
+    # Detect quantities split across separate qualitative blocks.
+    if contains_quantity(" ".join(block.text or "" for block in generation.blocks)):
+        raise MentorGroundingError("structured_qualitative_quantity")
+    if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
+        raise MentorGroundingError("structured_reply_format")
+    return paragraphs

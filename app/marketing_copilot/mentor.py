@@ -25,6 +25,7 @@ from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
     MentorGeneration, MentorHistory, MentorTurn)
 from .mentor_metrics import analyze_metrics
+from . import mentor_structured
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -56,9 +57,7 @@ clarifications and limitations. Keep new advice qualitative. Never invent sample
 participant counts, test durations, capacity, prices, allocations or thresholds, even as
 examples or proposed experiments. Do not turn an unspecified lesson into a one-off lesson
 or change pickup, firing, delivery or other product conditions. Preserve supplied conditions.
-Numbers and spelled quantities may appear only as standalone, verbatim lines or excerpts
-from supplied inputs, user questions/reports or feedback.analysis. Keep their unverified/
-source meaning; no new arithmetic, paraphrase or numeric allocation. Prior assistant
+{quantity_policy} Prior assistant
 replies and generated strategy prose are not numerical authority. Use bullets rather than
 numbered lists. Ask for missing population, capacity, budget or baseline instead of making it up.
 Do not use one/single/один/одно before actions, steps or lessons merely as a conversational
@@ -72,7 +71,21 @@ Do not rewrite the accepted strategy or business profile. Output only the reques
 """
 
 
-def context_packet(case, turns, feedback, question):
+LEGACY_QUANTITY_POLICY = """Numbers and spelled quantities may appear only as standalone, verbatim lines or excerpts
+from supplied inputs, user questions/reports or feedback.analysis. Keep their unverified/
+source meaning; no new arithmetic, paraphrase or numeric allocation."""
+
+STRUCTURED_QUANTITY_POLICY = """Return ordered blocks. For qualitative advice, put the entire block in text and set
+evidence_id to null. Free text must contain no digits or spelled quantities, including in
+list markers. To cite a quantitative report, select its evidence_id and set text to null.
+The server renders the complete attributed report; never restate, endorse, or reinterpret its
+figures in prose. Distinguish historical inputs, hypotheticals, and actual user reports. If
+reports disagree, explain the uncertainty and ask which applies. Omit irrelevant reports and
+reports that cannot fit the requested answer format. If the catalog lacks the necessary
+evidence, say what is unknown and provide a qualitative next step."""
+
+
+def context_packet(case, turns, feedback, question, *, reported_inputs=None):
     sections = []
     terms = set(re.findall(r"[\w]{4,}", question.casefold()))
     if turns:
@@ -100,6 +113,10 @@ def context_packet(case, turns, feedback, question):
                      for turn in turns], "current_question": question,
         "window": {"max_prior_turns": 12, "max_reports": 5, "max_section_characters": 4000,
                    "older_turns_omitted": True}}
+    if reported_inputs is not None:
+        packet["reported_inputs"] = reported_inputs
+        for report, original in zip(reports, feedback, strict=True):
+            report["truncated"] = len(original["notes"]) > 1000 or len(original["metrics"]) > 1000
     for prior, turn in zip(packet["dialogue"], turns):
         try:
             validate_quantitative_lines(turn.answer.paragraphs, packet, quantity_check=has_numeric_quantity, saved_answer=True)
@@ -121,8 +138,26 @@ def paragraphs(values):
     return [value[i:i + 4000] for value in values if value for i in range(0, len(value), 4000)]
 
 
+def accepted_strategy_node(plan, accepted):
+    return next((n for n in plan.nodes if n.module_id is ModuleId.VIRTUAL_CMO and n.node_id in accepted), None)
+
+
+def reported_strategy_inputs(node):
+    packet = node.context_packet
+    # Provider-selected excerpts can lose qualifiers even when literal. The
+    # admissible origins below carry complete authenticated business fields.
+    origins = {
+        "CURRENT_REQUEST:Authenticated request business input; not independently verified",
+        "BRAND_PROFILE:Authenticated brand business input; not independently verified",
+    }
+    return [f"{INPUT_LABELS[fact.label]}: {fact.value}"
+            for fact in (*packet.relevant_project_context, *packet.known_facts)
+            if fact.authorized and fact.source in origins and fact.label in INPUT_LABELS
+            and isinstance(fact.value, str)]
+
+
 def explanation(run_id, plan, accepted):
-    node = next((n for n in plan.nodes if n.module_id is ModuleId.VIRTUAL_CMO and n.node_id in accepted), None)
+    node = accepted_strategy_node(plan, accepted)
     if node is None:
         raise CopilotAPIError(409, "execution_invalid")
     result = accepted[node.node_id]
@@ -202,8 +237,9 @@ def explanation(run_id, plan, accepted):
 
 
 class CaseMentorService:
-    def __init__(self, sessions, graph, *, model_call=application_model_call):
+    def __init__(self, sessions, graph, *, model_call=application_model_call, structured_grounding=False):
         self.sessions, self.graph, self.model_call = sessions, graph, model_call
+        self.structured_grounding = structured_grounding
 
     async def _source(self, session, actor, run_id, *, lock=False):
         query = select(MarketingRun).join(User).where(MarketingRun.run_id == run_id,
@@ -303,7 +339,15 @@ class CaseMentorService:
                 .order_by(MarketingArtifact.id.desc()).limit(5))).all()
             # Every field below comes from accepted artifacts or explicitly labelled
             # user reports. Raw executor outputs and hidden reasoning are excluded.
-            packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)], request.question)
+            reported_inputs = None
+            if self.structured_grounding:
+                _, plan = await self.graph._plan(session, source.run_id)
+                # The saved explanation requires an accepted CMO node. Only its
+                # immutable inputs are needed to reconstruct the catalog.
+                node = next((n for n in plan.nodes if n.module_id is ModuleId.VIRTUAL_CMO), None)
+                reported_inputs = reported_strategy_inputs(node) if node is not None else []
+            packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)],
+                                    request.question, reported_inputs=reported_inputs)
             expires = time.time() + 45
             session.add(MarketingArtifact(run_id=companion.run_id, artifact_key=key,
                 artifact_type="case_mentor_execution.v1", step="mentor", payload_json={
@@ -341,22 +385,41 @@ class CaseMentorService:
             await asyncio.sleep(0.05)
         try:
             reply_format = RequestedReplyFormat.from_text(request.question)
-            instruction = MENTOR_INSTRUCTIONS
+            catalog = None
+            schema = MentorGeneration.model_json_schema()
+            quantity_policy = LEGACY_QUANTITY_POLICY
+            if self.structured_grounding:
+                catalog = mentor_structured.evidence_catalog(claimed)
+                claimed["quantity_evidence"] = [vars(record) for record in catalog.values()]
+                schema = mentor_structured.response_schema(catalog)
+                quantity_policy = STRUCTURED_QUANTITY_POLICY
+            instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
+            if self.structured_grounding:
+                instruction = instruction.replace(
+                    "Source_sections must name accepted case sections used. ", ""
+                )
             if reply_format is not None:
                 instruction += (
                     "\nHonor the format of the current question. Answer only what was asked. "
-                    "Put any essential uncertainty inside the requested format in paragraphs. "
-                    "Keep unknowns empty so they do not add a separate section. " + reply_format.instructions()
+                    + ("Put any essential uncertainty inside the requested format in qualitative blocks. "
+                       if self.structured_grounding else
+                       "Put any essential uncertainty inside the requested format in paragraphs. "
+                       "Keep unknowns empty so they do not add a separate section. ")
+                    + reply_format.instructions()
                 )
             instruction = ExpertInstructionComposer().compose(instruction).rendered_text
             async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
                 raw = await self.model_call(instruction=instruction,
-                    text=json.dumps(claimed, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
-            generated = MentorGeneration.model_validate_json(raw)
-            validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
-            paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
-            if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
-                raise ProviderUnavailable()
+                    text=json.dumps(claimed, ensure_ascii=False), response_schema=schema)
+            if catalog is not None:
+                generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                paragraphs = mentor_structured.render_answer(generated, catalog, reply_format)
+            else:
+                generated = MentorGeneration.model_validate_json(raw)
+                validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+                paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
+                if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
+                    raise ProviderUnavailable()
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
                 paragraphs=paragraphs)
         except BaseException as exc:
