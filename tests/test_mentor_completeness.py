@@ -51,7 +51,9 @@ from tests.test_case_mentor import case
     ("Какая цена услуги? Ответь до 2 слов.", ["Цена услуги от 14 ₽ в июле до отмены акции."], "",
      ["14 ₽ в июле до отмены акции", "не помещается"], []),
     ("Есть запись: дилер принимает заказы от 61 пакета. Обнови сравнение.", [], "",
-     ["от 61 пакета", "Из вашего запроса"], []),
+     ["от 61 пакета", "Из вашего запроса"], ["Обнови сравнение"]),
+    ("Дилер принимает заказы от 61 пакета. Обнови сравнение и посоветуй, как выбрать.", [], "",
+     ["от 61 пакета", "Проверьте условия"], []),
     ("Архив предлагает 73 листа без подтверждённых условий. Ответь одним предложением.", [], "",
      ["73 листа", "Проверьте условия", "без подтверждённых условий"], []),
     ("Какая цена услуги? Дай один совет.", ["Цена услуги 31 ₽."], "",
@@ -80,7 +82,10 @@ def test_required_coverage_with_provider_returning_no_evidence(question, inputs,
     shape = RequestedReplyFormat.from_text(question)
     if shape is not None and "не помещается" not in must_include:
         assert shape.accepts(result)
-    model.assert_awaited_once()
+    if "Проверьте условия" in must_include:
+        model.assert_awaited_once()
+    else:
+        model.assert_not_awaited()
     service._finish_question.assert_awaited_once()
     assert service._finish_question.await_args.args[-1] == answer
 

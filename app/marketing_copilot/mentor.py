@@ -85,7 +85,9 @@ matching current report as the answer block. Never restate, endorse, or reinterp
 reports disagree, explain the uncertainty and ask which applies. Omit irrelevant reports.
 The server will include all required_quantity_evidence with source attribution, even if your
 blocks omit those IDs. Do not restate their values or claim the required facts are missing.
-If the catalog lacks the necessary evidence, say what is unknown and give a qualitative next step."""
+If the catalog lacks the necessary evidence, say what is unknown and give a qualitative next step.
+When asked for wording to use with a customer and an assessment, give both usable wording and the
+assessment. Keep short quoted wording and the assessment in one sentence if the user requests it."""
 
 
 def context_packet(case, turns, feedback, question, *, reported_inputs=None):
@@ -394,68 +396,16 @@ class CaseMentorService:
             reply_format = RequestedReplyFormat.from_text(request.question)
             catalog = None
             coverage = None
-            schema = MentorGeneration.model_json_schema()
-            quantity_policy = LEGACY_QUANTITY_POLICY
             if self.structured_grounding:
                 catalog, coverage = prepare_evidence(claimed, reply_format, quantity_check=structured_quantity_check)
-                if coverage is not None:
-                    claimed["required_quantity_evidence"] = list(coverage.required)
-                claimed["quantity_evidence"] = [vars(record) for record in catalog.values()]
-                schema = mentor_structured.response_schema(catalog)
-                quantity_policy = STRUCTURED_QUANTITY_POLICY
-            instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
-            if self.structured_grounding:
-                instruction = instruction.replace(
-                    "Source_sections must name accepted case sections used. ", ""
-                )
-            if reply_format is not None:
-                instruction += (
-                    "\nHonor the format of the current question. Answer only what was asked. "
-                    + ("Put any essential uncertainty inside the requested format in qualitative blocks. "
-                       if self.structured_grounding else
-                       "Put any essential uncertainty inside the requested format in paragraphs. "
-                       "Keep unknowns empty so they do not add a separate section. ")
-                    + reply_format.instructions()
-                )
-            instruction = ExpertInstructionComposer().compose(instruction).rendered_text
-            provider_input = json.dumps(claimed, ensure_ascii=False)
-            async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
-                raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
-                if catalog is not None:
-                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                    try:
-                        paragraphs = mentor_structured.render_answer(
-                            generated, catalog, reply_format, quantity_check=structured_quantity_check,
-                            coverage=coverage,
-                        )
-                    except mentor_structured.InvalidQualitativeBlock:
-                        if coverage is None and mentor_structured.contains_quantity(
-                            mentor_structured.user_statement(request.question), structured_quantity_check,
-                        ):
-                            raise
-                        # The provider completed and returned a locally rejected answer.
-                        # Any timeout or uncertain provider outcome escapes this recovery.
-                        raw = await self.model_call(
-                            instruction=instruction + (
-                                "\nThe previous answer violated the qualitative block contract. Return a complete "
-                                "qualitative answer in the requested format. State the decision or recommendation "
-                                "using words with no numerical meaning. Leave evidence_id null and text nonempty. "
-                                "The server will include any required evidence separately."
-                            ),
-                            text=provider_input, response_schema=schema,
-                        )
-                        generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                        paragraphs = mentor_structured.render_answer(
-                            generated, catalog, reply_format, quantity_check=structured_quantity_check,
-                            coverage=coverage,
-                        )
-                else:
-                    generated = MentorGeneration.model_validate_json(raw)
-                    validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
-                    paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
-                    if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
-                        raise ProviderUnavailable()
-            answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
+            if coverage is not None and coverage.factual_lookup:
+                # The complete attributed records already answer this lookup.
+                # Resolve and save under the same owner-scoped claim without a POST.
+                focus = "evidence"
+                paragraphs = coverage.render(catalog, reply_format)
+            else:
+                focus, paragraphs = await self._generate_followup(claimed, reply_format, catalog, coverage)
+            answer = MentorAnswer(run_id=run_id, question=request.question, focus=focus,
                 paragraphs=paragraphs)
         except BaseException as exc:
             # Persist uncertainty separately from the provider call. Cancellation
@@ -468,6 +418,70 @@ class CaseMentorService:
             raise
         await self._finish_question(actor, run_id, key, token, answer)
         return answer
+
+    async def _generate_followup(self, packet, reply_format, catalog, coverage):
+        if catalog is None:
+            schema = MentorGeneration.model_json_schema()
+            quantity_policy = LEGACY_QUANTITY_POLICY
+        else:
+            if coverage is not None:
+                packet["required_quantity_evidence"] = list(coverage.required)
+            packet["quantity_evidence"] = [vars(record) for record in catalog.values()]
+            schema = mentor_structured.response_schema(catalog)
+            quantity_policy = STRUCTURED_QUANTITY_POLICY
+        instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
+        if self.structured_grounding:
+            instruction = instruction.replace(
+                "Source_sections must name accepted case sections used. ", ""
+            )
+        if reply_format is not None:
+            instruction += (
+                "\nHonor the format of the current question. Answer only what was asked. "
+                + ("Put any essential uncertainty inside the requested format in qualitative blocks. "
+                   if self.structured_grounding else
+                   "Put any essential uncertainty inside the requested format in paragraphs. "
+                   "Keep unknowns empty so they do not add a separate section. ")
+                + reply_format.instructions()
+            )
+        instruction = ExpertInstructionComposer().compose(instruction).rendered_text
+        provider_input = json.dumps(packet, ensure_ascii=False)
+        async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+            raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
+            if catalog is not None:
+                generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                try:
+                    paragraphs = mentor_structured.render_answer(
+                        generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                        coverage=coverage,
+                    )
+                except mentor_structured.InvalidQualitativeBlock:
+                    if coverage is None and mentor_structured.contains_quantity(
+                        mentor_structured.user_statement(packet["current_question"]), structured_quantity_check,
+                    ):
+                        raise
+                    # The provider completed and returned a locally rejected answer.
+                    # Any timeout or uncertain provider outcome escapes this recovery.
+                    raw = await self.model_call(
+                        instruction=instruction + (
+                            "\nThe previous answer violated the qualitative block contract. Return a complete "
+                            "qualitative answer in the requested format. State the decision or recommendation "
+                            "using words with no numerical meaning. Leave evidence_id null and text nonempty. "
+                            "The server will include any required evidence separately."
+                        ),
+                        text=provider_input, response_schema=schema,
+                    )
+                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                    paragraphs = mentor_structured.render_answer(
+                        generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                        coverage=coverage,
+                    )
+            else:
+                generated = MentorGeneration.model_validate_json(raw)
+                validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
+                paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
+                if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
+                    raise ProviderUnavailable()
+        return generated.focus, paragraphs
 
     async def feedback(self, actor, run_id, request):
         async with self.sessions() as session, session.begin():

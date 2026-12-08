@@ -84,8 +84,9 @@ and renders with its full source context. The same durable claim protects genera
 
 For recognized quantitative lookups the server resolves required evidence
 against complete authorized records before applying the 24-entry provider limit.
-The provider schema only exposes matching evidence IDs for these requests.
-Required records are rendered even when the response omitted those IDs. Reports
+Complete factual lookups are rendered and saved directly. For mixed requests
+that also need a recommendation, the provider schema only exposes matching
+IDs and the renderer includes those records even if the model omitted them. Reports
 retain their attribution, period, units, limits and conditions. When matching
 reports disagree, the answer shows the competing reports and asks which applies.
 Table and list requests use server-owned formatting. If a length or shape

@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 
 from .mentor_grounding import MentorGroundingError
-from .mentor_structured import _MAX_SOURCES, contains_quantity, evidence_catalog
+from .mentor_structured import _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, evidence_catalog
 
 _METRICS = {
     "бюджет": r"\b(?:бюджет\w*|budget)\b",
@@ -80,9 +80,8 @@ class EvidenceCoverage:
     notices: tuple[str, ...] = ()
     factual_lookup: bool = True
 
-    def render(self, generation, catalog, shape):
+    def render(self, catalog, shape, *, prose=()):
         quotes = [catalog[key].render() for key in self.required]
-        prose = [block.text for block in generation.blocks if block.text and not self.factual_lookup]
         parts = [*prose, *quotes, *self.notices]
         if not parts:
             raise MentorGroundingError("structured_required_evidence_missing")
@@ -115,13 +114,15 @@ class EvidenceCoverage:
 
 def _resolve(question, catalog, shape, *, quantity_check):
     body = _INSTRUCTIONS.split(question, maxsplit=1)[0].strip()
-    report = _UPDATE.split(body, maxsplit=1)[0]
-    if _contains_report(report) and (_UPDATE.search(body) or (
+    update = _UPDATE.search(body)
+    report = body[:update.start()] if update else body
+    factual_update = bool(update and FACTUAL_UPDATE.fullmatch(body[update.start() + 1:].strip()))
+    if _contains_report(report) and (update or (
         body != question and shape is not None and _REPORT.search(report)
     )):
         for key, entry in catalog.items():
             if entry.source == "Из вашего запроса" and _contains_report(entry.text):
-                return EvidenceCoverage((key,), factual_lookup=False)
+                return EvidenceCoverage((key,), factual_lookup=factual_update)
     if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body):
         return None
 

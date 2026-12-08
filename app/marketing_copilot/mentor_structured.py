@@ -28,15 +28,18 @@ def contains_quantity(text: str, quantity_check) -> bool:
 
 # These complete trailing sentences affect the answer task only. Extraction
 # stops at the first other sentence, including qualifications and corrections.
-_REPLY_DIRECTIVE = re.compile(
-    r"(?:ответь одним предложением(?:, без пояснений)?|"
-    r"обнови сравнение без заполнения неизвестных полей)\.", re.I
+FACTUAL_UPDATE = re.compile(
+    r"(?:обнови(?:те)? (?:сравнение|таблицу|данные|значение|показатель)"
+    r"(?: без (?:заполнения неизвестных полей|новых (?:фактов|данных)|догадок))?"
+    r"|update (?:the )?(?:comparison|table|figures))\.?", re.I
 )
+_REPLY_DIRECTIVE = re.compile(r"ответь одним предложением(?:, без пояснений)?\.", re.I)
 
 
 def user_statement(text):
     parts = re.split(r"(?<=\.)\s+", text)
-    while len(parts) > 1 and _REPLY_DIRECTIVE.fullmatch(parts[-1]):
+    while len(parts) > 1 and (_REPLY_DIRECTIVE.fullmatch(parts[-1])
+                              or FACTUAL_UPDATE.fullmatch(parts[-1])):
         parts.pop()
     return " ".join(parts)
 
@@ -143,7 +146,7 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
     if contains_quantity(" ".join(block.text or "" for block in generation.blocks), quantity_check):
         raise InvalidQualitativeBlock("structured_qualitative_quantity")
     if coverage is not None:
-        return coverage.render(generation, catalog, reply_format)
+        return coverage.render(catalog, reply_format, prose=[block.text for block in generation.blocks if block.text])
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
         raise MentorGroundingError("structured_reply_format")
     return paragraphs
