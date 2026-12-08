@@ -18,6 +18,7 @@ from app.marketing_copilot.execution_store import WORKSPACE_RECEIPT
 from app.marketing_copilot.production import build_production_copilot_api
 from app.models import MarketingRun, Membership, Organization, Project, ProjectBrand, User
 from app.services import project_onboarding, web_auth
+from app.services import workspace_requests
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
@@ -29,7 +30,7 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -99,6 +100,30 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                if kind == "remove_pending":
+                    parked, resume = asyncio.Event(), asyncio.Event()
+                    execute = workspace_requests.execute_prepared
+
+                    async def park_before_claim(*args):
+                        parked.set()
+                        await resume.wait()
+                        return await execute(*args)
+
+                    monkeypatch.setattr(workspace_requests, "execute_prepared", park_before_claim)
+                    payload = {"request_key": key, "revision": 1, "message": "Рассчитай лиды при бюджете 10000 и CPL 500"}
+                    submission = asyncio.create_task(owner.post(path, json=payload))
+                    try:
+                        await asyncio.wait_for(parked.wait(), timeout=5)
+                        recovery = await second_device.get(f"/v2/threads/{thread}/requests/{key}")
+                        assert recovery.json()["next_action"] == "resubmit_same_key"
+                        assert (await second_device.delete(f"/v2/threads/{thread}")).status_code == 204
+                    finally:
+                        resume.set()
+                        response = await submission
+                    assert response.status_code == 404
+                    assert (await owner.post(path, json=payload)).status_code == 404
+                    interpreter.assert_not_awaited()
+                    return
                 if kind == "continuation":
                     root = {"request_key": key, "revision": 1, "message": "Write a marketing post",
                             "context": {"product": ""}}
@@ -196,7 +221,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         explanation = await owner.post(mentor)
                         assert explanation.status_code == 200 and explanation.json()["can_ask"], explanation.text
                         assert len(explanation.json()["explanation"]["sections"]) == 8
-                        assert (await viewer.get(mentor)).json()["can_ask"] is False
+                        assert (await owner.get(mentor)).json() == explanation.json()
+                        assert (await viewer.get(mentor)).json()["code"] == "forbidden"
                         question = {"request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708194", "question": "Как проверить гипотезу?"}
                         assert (await viewer.post(mentor + "/questions", json=question)).status_code == 403
                         answer = await owner.post(mentor + "/questions", json=question)
@@ -204,8 +230,9 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await owner.post(mentor + "/questions", json=question)).json() == answer.json()
                         assert (await owner.post(mentor + "/questions", json={**question, "question": "Иная задача"})).status_code == 409
                         assert mentor_model.await_count == 1
-                        history = await viewer.get(mentor + "/questions")
+                        history = await owner.get(mentor + "/questions")
                         assert history.json()["history"]["turns"][0]["answer"] == answer.json()["answer"]
+                        assert (await viewer.get(mentor + "/questions")).json()["code"] == "forbidden"
                         assert (await stranger.get(mentor + "/questions")).status_code == 404
                         mentor_model.side_effect = httpx.ReadTimeout("PRIVATE_MENTOR_PROVIDER_DETAIL")
                         another = {**question, "request_key": question["request_key"][:-1] + "5"}

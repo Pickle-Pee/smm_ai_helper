@@ -18,12 +18,12 @@ from app.web_security import WebFailure
 from app.workflows.schemas import StartImageRequest
 
 
-async def lock_thread(db, uid, thread_id, minimum="viewer"):
-    row = await threads.thread_row(db, uid, thread_id)
+async def lock_thread(db, uid, thread_id, minimum="viewer", *, include_removed=False):
+    row = await threads.thread_row(db, uid, thread_id, include_removed=include_removed)
     access = await threads.project_access(db, uid, row[0].project_id, minimum, lock=True)
-    thread = await db.scalar(select(WorkspaceThread).where(WorkspaceThread.id == thread_id,
-                             WorkspaceThread.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True))
-    if thread is None:
+    thread = await db.scalar(select(WorkspaceThread).where(WorkspaceThread.id == thread_id)
+                             .with_for_update().execution_options(populate_existing=True))
+    if thread is None or (thread.deleted_at is not None and not include_removed):
         raise WebFailure(404, "not_found")
     return thread, row[1], access
 
@@ -233,8 +233,12 @@ async def thread_view(db, uid, thread, author, access, reader=None, *, materiali
                                    state=outcome.state, started_at=message.created_at)
     row = (thread, author, await results.last_seq(db, thread.id))
     base = threads.summary(row, uid)
-    permissions = dto.ThreadPermissions(can_submit=pointer is None and access.role in {"owner", "editor"}
-                                         and access.status != "archived")
+    manage = can_manage_thread(uid, thread, access)
+    permissions = dto.ThreadPermissions(
+        can_submit=pointer is None and access.role in {"owner", "editor"} and access.status != "archived",
+        can_rename=manage and access.status != "archived",
+        can_remove=manage,
+    )
     return base.model_copy(update={"in_flight": pointer, "permissions": permissions})
 
 
@@ -251,6 +255,30 @@ async def read_threads(db, uid, project_id, limit, cursor):
 async def read_thread(db, uid, thread_id):
     thread, author, access = await lock_thread(db, uid, thread_id)
     return await thread_view(db, uid, thread, author, access)
+
+
+def can_manage_thread(uid, thread, access):
+    return access.role == "owner" or (access.role == "editor" and thread.created_by == uid)
+
+
+async def rename_thread(db, uid, thread_id, title):
+    thread, author, access = await lock_thread(db, uid, thread_id)
+    if not can_manage_thread(uid, thread, access) or access.status == "archived":
+        raise WebFailure(403, "forbidden")
+    if thread.title != title:
+        thread.title = title
+        thread.updated_at = datetime.now(timezone.utc)
+    return await thread_view(db, uid, thread, author, access)
+
+
+async def remove_thread(db, uid, thread_id):
+    thread, _, access = await lock_thread(db, uid, thread_id, include_removed=True)
+    if not can_manage_thread(uid, thread, access):
+        raise WebFailure(403, "forbidden")
+    if thread.deleted_at is None:
+        # Preserve the claim, snapshots and create key as tombstones. Provider admission
+        # already verifies that the thread is visible under the original scope.
+        thread.deleted_at = datetime.now(timezone.utc)
 
 
 async def list_messages(db, uid, thread_id, limit, before, after, reader):

@@ -43,6 +43,16 @@ class ThreadCreate(StrictDTO):
 class ThreadPermissions(StrictDTO):
     can_submit: bool = False
     can_remove: bool = False
+    can_rename: bool = False
+
+
+class ThreadRename(StrictDTO):
+    title: Title
+
+    @field_validator("title")
+    @classmethod
+    def require_visible_title(cls, value):
+        return ThreadCreate.require_visible_title(value.strip())
 
 
 class Thread(Versioned):

@@ -49,6 +49,20 @@ async def get_thread(thread_id: UUID, db: DB, principal: Principal) -> dto.Threa
     return result
 
 
+@router.patch("/threads/{thread_id}")
+async def rename_thread(thread_id: UUID, body: dto.ThreadRename, db: DB, principal: Principal) -> dto.Thread:
+    result = await requests.rename_thread(db, principal.user_id, thread_id, body.title)
+    await db.commit()
+    return result
+
+
+@router.delete("/threads/{thread_id}", status_code=204)
+async def remove_thread(thread_id: UUID, db: DB, principal: Principal) -> Response:
+    await requests.remove_thread(db, principal.user_id, thread_id)
+    await db.commit()
+    return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/threads/{thread_id}/messages")
 async def list_messages(thread_id: UUID, request: Request, db: DB, principal: Principal,
                         limit: int = Query(50, ge=1, le=100),

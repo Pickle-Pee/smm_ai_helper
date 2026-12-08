@@ -7,10 +7,10 @@ from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceSc
 from app.web_security import WebFailure
 
 
-async def mentor_source(db, uid, message_id, *, write=False):
+async def mentor_source(db, uid, message_id):
     message = await requests.request_message(db, message_id)
     _, _, access = await requests.lock_thread(db, uid, message.thread_id)
-    if write and message.author_id != uid:
+    if message.author_id != uid:
         raise WebFailure(403, "forbidden")
     snapshot = await workspace_results.snapshot_for(db, message)
     if (snapshot is None or snapshot.kind != "RUN" or not snapshot.run_id
@@ -24,7 +24,7 @@ async def mentor_source(db, uid, message_id, *, write=False):
     except WebFailure:
         raise WebFailure(503, "temporarily_unavailable") from None
     scope = WorkspaceScope.model_validate(message.generation_context["scope"])
-    can_ask = message.author_id == uid and access.role in {"owner", "editor"}
+    can_ask = access.role in {"owner", "editor"}
     if can_ask:
         try:
             await require_scope(db, uid, scope, lock=False)
@@ -34,7 +34,7 @@ async def mentor_source(db, uid, message_id, *, write=False):
 
 
 async def project_mentor(db, uid, message_id, api, operation, *, question=None, limit=50):
-    scope, run_id, reply_id, _ = await mentor_source(db, uid, message_id, write=operation in {"explain", "question"})
+    scope, run_id, reply_id, _ = await mentor_source(db, uid, message_id)
     await db.commit()
     try:
         if operation == "saved":

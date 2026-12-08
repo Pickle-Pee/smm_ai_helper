@@ -33,13 +33,14 @@ def author_view(user, viewer):
     return UserRef(id=user.id, display_name=user.first_name or user.username or None, is_self=user.id == viewer)
 
 
-def summary_query():
+def summary_query(*, include_removed=False):
     last_seq = (select(func.coalesce(func.max(WorkspaceMessage.seq), 0))
                 .where(WorkspaceMessage.thread_id == WorkspaceThread.id)
                 .correlate(WorkspaceThread).scalar_subquery())
-    return (select(WorkspaceThread, User, last_seq)
-            .join(User, User.id == WorkspaceThread.created_by)
-            .where(WorkspaceThread.deleted_at.is_(None)))
+    query = select(WorkspaceThread, User, last_seq).join(User, User.id == WorkspaceThread.created_by)
+    if not include_removed:
+        query = query.where(WorkspaceThread.deleted_at.is_(None))
+    return query
 
 
 def summary(row, viewer):
@@ -49,9 +50,9 @@ def summary(row, viewer):
                       created_at=thread.created_at, updated_at=thread.updated_at, last_seq=last_seq)
 
 
-async def thread_row(db, uid, thread_id):
+async def thread_row(db, uid, thread_id, *, include_removed=False):
     permitted_org = organizations.active_query(uid).with_only_columns(Organization.id)
-    row = (await db.execute(summary_query().where(
+    row = (await db.execute(summary_query(include_removed=include_removed).where(
         WorkspaceThread.id == thread_id, WorkspaceThread.org_id.in_(permitted_org)))).one_or_none()
     if row is None:
         raise WebFailure(404, "not_found")

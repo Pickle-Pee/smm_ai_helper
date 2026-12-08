@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, func, update
+from sqlalchemy import delete, func, select, update
 
 from app.config import settings
 from app.db import get_session
@@ -117,6 +117,27 @@ def test_workspace_access_idempotency_and_history(mvp_database, configured, monk
                 incremental = (await viewer.get(messages, params={"after_seq": 1, "limit": 1})).json()
                 assert [item["id"] for item in incremental["items"]] == [latest["items"][0]["id"]]
                 assert (await viewer.get(messages, params={"before_seq": 3, "after_seq": 1})).status_code == 422
+
+                assert (await viewer.patch(target, json={"title": "Changed"})).json()["code"] == "forbidden"
+                assert (await viewer.delete(target)).json()["code"] == "forbidden"
+                assert (await foreign.delete(target)).status_code == 404
+                assert (await owner.patch(target, headers={"X-CSRF-Token": "invalid"}, json={"title": "Changed"})).json()["code"] == "csrf_failed"
+                assert (await owner.delete(target, headers={"X-CSRF-Token": "invalid"})).json()["code"] == "csrf_failed"
+                assert (await owner.patch(target, json={"title": "   "})).status_code == 422
+                renamed = await owner.patch(target, json={"title": "  Renamed  "})
+                assert renamed.status_code == 200 and renamed.json()["title"] == "Renamed"
+                assert (await other_device.get(target)).json()["title"] == "Renamed"
+                assert (await owner.delete(target)).status_code == 204
+                assert (await other_device.delete(target)).status_code == 204
+                assert (await other_device.get(target)).status_code == 404
+                assert (await other_device.get(messages)).status_code == 404
+                listing = (await viewer.get(collection)).json()["items"]
+                assert all(item["id"] != str(thread_id) for item in listing)
+                assert (await owner.post(collection, headers=key, json={"kind": "copilot"})).status_code == 404
+                async with mvp_database() as db:
+                    assert await db.get(WorkspaceThread, thread_id) is not None
+                    assert await db.scalar(select(WorkspaceMessage.id).where(
+                        WorkspaceMessage.thread_id == thread_id).limit(1)) is not None
 
                 async with mvp_database.begin() as db:
                     await db.execute(update(Membership).where(Membership.org_id == org_id, Membership.user_id == viewer_id)
