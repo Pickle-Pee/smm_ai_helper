@@ -192,11 +192,16 @@ def test_no_production_ingress_imports_graph_runtime():
     root = Path(__file__).resolve().parents[1]
     for directory in (root / "app", root / "bot"):
         for path in directory.rglob("*.py"):
-            if path == root / "app/services/project_history_service.py":
-                source = path.read_text(encoding="utf-8")
-                assert boundary_imports(source, "orchestration_runtime") == {
+            read_only_adapters = {
+                root / "app/services/project_history_service.py": {
                     "app.orchestration_runtime.contracts.WORKFLOW_TYPE",
-                    "app.orchestration_runtime.errors.RuntimeContractError"}
+                    "app.orchestration_runtime.errors.RuntimeContractError",
+                },
+                root / "app/services/workspace_results.py": {"app.orchestration_runtime.contracts.WORKFLOW_TYPE"},
+            }
+            if path in read_only_adapters:
+                source = path.read_text(encoding="utf-8")
+                assert boundary_imports(source, "orchestration_runtime") == read_only_adapters[path]
                 calls = {node.func.attr for node in ast.walk(ast.parse(source))
                          if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
                 assert not calls.intersection({"start", "start_compiled_run", "advance", "enqueue", "wake", "publish"})
