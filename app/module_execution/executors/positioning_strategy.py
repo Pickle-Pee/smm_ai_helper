@@ -41,7 +41,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True, bound_hierarchy=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -188,7 +188,33 @@ def _quoted(text: str) -> str:
     return "«" + text.strip().removesuffix(".").rstrip() + "»"
 
 
-def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) -> dict[str, tuple[dict, ...]]:
+def numbered_product_hierarchy(evidence):
+    """Build a proposal around the complete owner text bound to identity and terms."""
+    sources = {}
+    for role in ("product_identity", "product_truth"):
+        rows = [(identity, row["text"]) for identity, row in evidence.items()
+                if row.get("role") == role and isinstance(row.get("text"), str) and row["text"].strip()]
+        if len(rows) != 1:
+            return None
+        sources[role] = rows[0]
+    identity, product = sources["product_identity"]
+    truth, terms = sources["product_truth"]
+    from .positioning_assurance import has_product_assurance
+
+    if (product != terms or not any(char.isdigit() for char in product)
+            or any(mark in product for mark in "«»\r\n") or has_product_assurance(product)):
+        return None
+    text = (f"Начать сообщение с дословного предложения владельца «{product}». "
+            "Затем показать полные условия из блока предложения. "
+            "Завершить призывом «Уточнить условия предложения».")
+    if len(text) > 4000:
+        return None
+    return {"text": text, "required_source_ids": sorted((identity, truth))}
+
+
+def build_strategy_choices(
+    evidence: dict[str, dict], *, prefer_specific=False, bound_hierarchy=False,
+) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -326,6 +352,8 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
+    if bound_hierarchy and (hierarchy := numbered_product_hierarchy(evidence)):
+        choices["message_hierarchy"].append(hierarchy)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
