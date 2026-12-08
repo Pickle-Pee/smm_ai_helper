@@ -6,6 +6,11 @@ not grant graph execution capabilities to Telegram, legacy routes or workers.
 import ast
 
 PROJECT_COPILOT_IMPORTS = {
+    "app/web_workspace_dto.py": {
+        "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.Confirmation",
+        "app.marketing_copilot.api_contracts.MarketSource", "app.marketing_copilot.api_contracts.StrictDTO",
+        "app.marketing_copilot.api_contracts.Url",
+    },
     "app/routers/projects.py": {
         "app.marketing_copilot.api_contracts.ErrorResponse", "app.marketing_copilot.api_contracts.StrictDTO"},
     "app/routers/chat_router.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
