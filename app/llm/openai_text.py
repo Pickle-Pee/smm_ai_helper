@@ -308,6 +308,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
                 # provider. Other transport failures leave completion unknown.
                 receipt = {**fields, "request_not_sent": isinstance(
                     primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
+                if response is not None and response.status_code == 429:
+                    receipt["retry_after"] = response.headers.get("Retry-After")
                 if len(hooks) == 3 and outcome == "success":
                     await hooks[1](receipt, _single_attempt_output(data), payload)
                 else:

@@ -12,6 +12,8 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
 from app.db import AsyncSessionLocal
+from app.llm.provider_retry import retry_available_at
+from app.llm.telemetry import provider_execution_remaining
 from app.models import BrandProfile, Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, ProjectDiscussionTurn, User, UserPreferredName, WorkflowDelivery
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
@@ -25,6 +27,7 @@ from app.workflows.schemas import BusinessInput, StartImageRequest, StartRequest
 onboarding_log = logging.getLogger("telegram_onboarding")
 FIXED_WORKFLOW = "marketing_mvp.v1"
 IMAGE_OUTCOME_UNKNOWN = "Не удалось подтвердить генерацию изображения. Повторный запуск автоматически не выполняется."
+RESPONSES_RETRY_DEADLINE = "Провайдер временно ограничил запросы. Допустимое время повтора превышает срок выполнения шага."
 RESPONSES_OUTCOME_UNKNOWN = "Не удалось сохранить подтверждённый результат шага. Повторный запуск автоматически не выполняется."
 
 
@@ -302,7 +305,11 @@ class MarketingWorkflowService:
             if _image_attempt_may_have_run(lease, job, run):
                 await self._fail_locked(session, lease, job, run, IMAGE_OUTCOME_UNKNOWN)
                 return None
-            if _responses_attempt_may_have_run(_responses_checkpoint(job, run)):
+            checkpoint = _responses_checkpoint(job, run)
+            if checkpoint.get("outcome") == "retry_deadline":
+                await self._fail_locked(session, lease, job, run, RESPONSES_RETRY_DEADLINE)
+                return None
+            if _responses_attempt_may_have_run(checkpoint):
                 await self._fail_locked(session, lease, job, run, RESPONSES_OUTCOME_UNKNOWN)
                 return None
             if lease.attempts >= 3:
@@ -354,7 +361,7 @@ class MarketingWorkflowService:
             active = await self._active(session, item)
             if active is None:
                 raise WorkflowError("Responses claim is no longer active.")
-            _, job, run = active
+            lease, job, run = active
             saved = _responses_checkpoint(job, run)
             call_id = fields["provider_call_id"]
             if finished:
@@ -362,6 +369,13 @@ class MarketingWorkflowService:
                     raise WorkflowError("Responses reservation is unavailable.")
                 safe_retry = fields["request_not_sent"] or fields.get("http_status") == 429
                 outcome = "safe_retry" if safe_retry else "completed" if fields["outcome"] == "success" else "uncertain"
+                if fields.get("http_status") == 429 and fields.get("retry_after") is not None:
+                    available_at = retry_available_at(fields["retry_after"], now=self.clock(), attempts=lease.attempts,
+                                                      remaining=provider_execution_remaining())
+                    if available_at is None:
+                        outcome = "retry_deadline"
+                    else:
+                        lease.available_at = max(lease.available_at, available_at)
                 saved = {**saved, "outcome": outcome}
             else:
                 if saved.get("outcome") in {"reserved", "uncertain"}:
@@ -410,11 +424,13 @@ class MarketingWorkflowService:
             lease, job, run = active
             if retryable and _image_attempt_may_have_run(lease, job, run):
                 await self._fail_locked(session, lease, job, run, IMAGE_OUTCOME_UNKNOWN)
+            elif _responses_checkpoint(job, run).get("outcome") == "retry_deadline":
+                await self._fail_locked(session, lease, job, run, RESPONSES_RETRY_DEADLINE)
             elif retryable and _responses_attempt_may_have_run(_responses_checkpoint(job, run)):
                 await self._fail_locked(session, lease, job, run, RESPONSES_OUTCOME_UNKNOWN)
             elif retryable and lease.attempts < 3:
                 lease.claim_token = lease.lease_until = None
-                lease.available_at = self.clock() + timedelta(seconds=5 * 2 ** (lease.attempts - 1))
+                lease.available_at = max(lease.available_at, retry_available_at(None, now=self.clock(), attempts=lease.attempts))
                 run.status = "queued"
             else:
                 await self._fail_locked(session, lease, job, run, message)

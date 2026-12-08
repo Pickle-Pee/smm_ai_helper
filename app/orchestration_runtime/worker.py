@@ -5,7 +5,7 @@ import hashlib
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
-from app.llm.telemetry import graph_call_context
+from app.llm.telemetry import graph_call_context, remaining_execution_seconds
 from app.llm.openai_text import ModelResponseError, ModelResponseFailureReason
 
 from app.module_execution import ModuleExecutorDispatcher
@@ -49,6 +49,16 @@ def transient(exc):
     return False
 
 
+def retry_after_header(exc):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.headers.get("Retry-After") if exc.response.status_code == 429 else None
+        exc = exc.__cause__
+    return None
+
+
 class ModuleGraphWorker:
     def __init__(self, service, *, timeout_seconds=300):
         if not 0 < timeout_seconds < service.lease_seconds:
@@ -62,6 +72,7 @@ class ModuleGraphWorker:
         if item is None:
             return False
         log.info("Graph claimed run_id=%s job_id=%s", item.run_id, item.job_id)
+        hooks = timeout = None
         try:
             work = await self.service.load_work(item)
             if work is None:
@@ -118,7 +129,12 @@ class ModuleGraphWorker:
                             "graph_attempt_id": attempt_id, "module_execution_id": item.job_id,
                             "retry_owner": "workflow", "retry_decision": reason, "usage_state": "not_applicable"})
             try:
-                await self.service.fail(item, code="provider_transient" if retryable else "execution_invalid", retryable=retryable)
+                header = retry_after_header(exc) if retryable and hooks is None else None
+                schedule = {} if header is None else {
+                    "retry_after": header, "remaining": remaining_execution_seconds(timeout),
+                }
+                await self.service.fail(item, code="provider_transient" if retryable else "execution_invalid",
+                                        retryable=retryable, **schedule)
             except SQLAlchemyError as persistence_error:
                 log.error("Graph failure persistence failed run_id=%s job_id=%s error_type=%s",
                           item.run_id, item.job_id, type(persistence_error).__name__)
