@@ -131,8 +131,10 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             entered.set()
                             await release.wait()
                         if "таблиц" in question:
-                            text = "| Пункт | План |\n| Канал | Пилот |\n| Шаг | Заявки |"
-                        elif "предложений" in question:
+                            rows = options["response_format"]["schema"]["properties"]["rows"]
+                            assert rows["minItems"] == rows["maxItems"] == 3
+                            return json.dumps({"rows": [["Пункт", "План"], ["Канал", "Пилот"], ["Шаг", "Заявки"]]}), {}
+                        if "предложений" in question:
                             text = "Выберите канал. Запустите пилот. Измерьте заявки."
                         else:
                             text = "Сначала выберите канал. Второй пункт: запустите пилот QA-ANCHOR."
