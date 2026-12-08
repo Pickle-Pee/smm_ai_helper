@@ -64,7 +64,7 @@ class Evidence:
         return f"{self.source}: «{self.text}»{punctuation}"
 
 
-def evidence_catalog(packet, *, quantity_check) -> dict[str, Evidence]:
+def evidence_catalog(packet, *, quantity_check, bounded=True) -> dict[str, Evidence]:
     """Collect complete, bounded source blocks from the already authorized packet."""
     candidates = [("Из вашего запроса", user_statement(packet["current_question"]))]
     candidates.extend(("Вводные сохранённой стратегии", value) for value in packet["reported_inputs"])
@@ -84,7 +84,7 @@ def evidence_catalog(packet, *, quantity_check) -> dict[str, Evidence]:
     catalog = {}
     seen = set()
     for source, value in candidates:
-        if len(catalog) == _MAX_SOURCES:
+        if bounded and len(catalog) == _MAX_SOURCES:
             break
         if not (value and len(value) <= _MAX_SOURCE_LENGTH and contains_quantity(value, quantity_check)):
             continue
@@ -117,7 +117,7 @@ def response_schema(catalog):
     return schema
 
 
-def render_answer(generation, catalog, reply_format, *, quantity_check) -> list[str]:
+def render_answer(generation, catalog, reply_format, *, quantity_check, coverage=None) -> list[str]:
     paragraphs = []
     used = set()
     for block in generation.blocks:
@@ -128,7 +128,7 @@ def render_answer(generation, catalog, reply_format, *, quantity_check) -> list[
             continue
         record = catalog.get(block.evidence_id)
         if (block.text is not None or record is None or block.evidence_id in used
-                or (reply_format is not None and reply_format.table_only)):
+                or (coverage is None and reply_format is not None and reply_format.table_only)):
             raise MentorGroundingError("structured_evidence_selection_invalid")
         used.add(block.evidence_id)
         value = record.render()
@@ -138,6 +138,8 @@ def render_answer(generation, catalog, reply_format, *, quantity_check) -> list[
     # Detect quantities split across separate qualitative blocks.
     if contains_quantity(" ".join(block.text or "" for block in generation.blocks), quantity_check):
         raise MentorGroundingError("structured_qualitative_quantity")
+    if coverage is not None:
+        return coverage.render(generation, catalog, reply_format)
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
         raise MentorGroundingError("structured_reply_format")
     return paragraphs

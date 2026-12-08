@@ -1,0 +1,100 @@
+"""Independent fixtures for required answer content at the Case Mentor boundary."""
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation
+from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion, MentorTurn
+from app.services.requested_reply_format import RequestedReplyFormat
+from tests.test_case_mentor import case
+
+
+@pytest.mark.parametrize(("question", "inputs", "previous", "must_include", "must_omit"), [
+    ("Какой бюджет рекламы?", ["Бюджет рекламы — 7 430 ₽ в квартал."], "",
+     ["7 430 ₽ в квартал", "Вводные сохранённой стратегии"], []),
+    ("Сколько заказов?", ["Получили 81 заказ при повторном открытии."], "",
+     ["81 заказ", "при повторном открытии"], []),
+    ("Какая цена настройки?", ["Цена настройки от 940 ₽ при предоплате."], "",
+     ["от 940 ₽", "при предоплате"], []),
+    ("Какая вместимость павильона?", ["Вместимость павильона до 63 гостей при открытой террасе."], "",
+     ["до 63 гостей", "при открытой террасе"], []),
+    ("Какова длительность стажировки?", ["Длительность стажировки 11 недель с включённой практикой."], "",
+     ["11 недель", "с включённой практикой"], []),
+    ("Сравни бюджет запуска и бюджет поддержки.", [
+        "Бюджет запуска 710 ₽ на неделю.", "Бюджет поддержки 190 ₽ на месяц."], "",
+     ["710 ₽ на неделю", "190 ₽ на месяц"], []),
+    ("Сравни вместимость автобуса и вместимость катера.", ["Вместимость автобуса 28 человек."], "",
+     ["28 человек", "не удалось подтвердить", "вместимость катера"], []),
+    ("Какая цена билета в предыдущем сообщении?", [], "Цена билета — 310 ₽ до конца июня.",
+     ["310 ₽ до конца июня", "Из вашего предыдущего запроса"], []),
+    ("Какой бюджет обучения в сохранённой стратегии?", ["Бюджет обучения — 3200 ₽ в семестр."], "",
+     ["3200 ₽ в семестр", "Вводные сохранённой стратегии"], []),
+    ("Какая стоимость продажи?", ["Стоимость заявки 98 ₽.", "Стоимость продажи 720 ₽."], "",
+     ["720 ₽"], ["98 ₽"]),
+    ("Какая цена ремонта в ноябре?", ["Цена ремонта в ноябре 920 ₽.", "Цена ремонта в ноябре 980 ₽."], "",
+     ["920 ₽", "980 ₽", "Уточните"], []),
+    ("Допустим, бюджет равен 1070 ₽. Можно ли запустить пилот?", [], "",
+     ["Проверьте условия"], ["1070", "Вводные"]),
+    ("Какой бюджет аренды? Ответь одним предложением.", ["Бюджет аренды — 4180 ₽ в месяц."], "",
+     ["4180 ₽ в месяц"], []),
+    ("Какая цена доставки? Ответь только таблицей.", ["Цена доставки 480 ₽ в пределах зоны."], "",
+     ["480 ₽", "в пределах зоны", "| Источник | Свидетельство |"], []),
+    ("Какая вместимость?", ["Вместимость до 17 слушателей.", "Цена услуги 390 ₽."], "",
+     ["до 17 слушателей"], ["390 ₽"]),
+    ("Какой бюджет? Ответь только списком.", ["Бюджет 32 ₽.", "Бюджет 94 ₽."], "",
+     ["- Вводные", "32 ₽", "94 ₽"], []),
+    ("Какой бюджет на март и цена доставки?", [
+        "Бюджет на март 1200 ₽.", "Бюджет на апрель 8800 ₽.", "Цена доставки в июле 21 ₽."], "",
+     ["на март 1200 ₽", "в июле 21 ₽"], ["8800 ₽"]),
+    ("Какая цена услуги? Ответь до 2 слов.", ["Цена услуги от 14 ₽ в июле до отмены акции."], "",
+     ["14 ₽ в июле до отмены акции", "не помещается"], []),
+    ("Есть запись: дилер принимает заказы от 61 пакета. Обнови сравнение.", [], "",
+     ["от 61 пакета", "Из вашего запроса"], []),
+    ("Архив предлагает 73 листа без подтверждённых условий. Ответь одним предложением.", [], "",
+     ["73 листа", "Проверьте условия", "без подтверждённых условий"], []),
+    ("Какая цена услуги? Дай один совет.", ["Цена услуги 31 ₽."], "",
+     ["31 ₽", "Проверьте условия"], []),
+    ("Какая цена услуги?", ["Цена услуги не указана, поступило 12 заявок."], "",
+     ["не удалось подтвердить", "цена услуги"], ["12 заявок"]),
+    ("Какая цена билета в предыдущем сообщении?", ["Цена билета — 210 ₽."], "Цена билета — 310 ₽.",
+     ["310 ₽"], ["210 ₽"]),
+])
+def test_required_coverage_with_provider_returning_no_evidence(question, inputs, previous, must_include, must_omit):
+    run_id = "a" * 64
+    plan, saved = case()
+    turns = [MentorTurn(request_key="prior", question=previous, answer=MentorAnswer(
+        run_id=run_id, question=previous, focus="evidence", paragraphs=["Сохранён ответ."]))] if previous else []
+    packet = context_packet(explanation(run_id, plan, saved), turns, [], question, reported_inputs=inputs)
+    model = AsyncMock(return_value=json.dumps({
+        "focus": "evidence", "blocks": [{"text": "Проверьте условия.", "evidence_id": None}],
+    }))
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    service._claim_question = AsyncMock(return_value=packet)
+    service._finish_question = AsyncMock()
+    answer = asyncio.run(service.question(7, run_id, MentorQuestion(request_key="new", question=question)))
+    result = "\n".join(answer.paragraphs)
+    assert all(value in result for value in must_include), result
+    assert all(value not in result for value in must_omit), result
+    shape = RequestedReplyFormat.from_text(question)
+    if shape is not None and "не помещается" not in must_include:
+        assert shape.accepts(result)
+    model.assert_awaited_once()
+    service._finish_question.assert_awaited_once()
+    assert service._finish_question.await_args.args[-1] == answer
+
+
+def test_required_source_survives_provider_catalog_limit():
+    from app.marketing_copilot.mentor import structured_quantity_check
+    from app.marketing_copilot.mentor_coverage import prepare_evidence
+
+    packet = {
+        "run_id": "a" * 64, "current_question": "Какая цена абонемента?",
+        "reported_inputs": [f"Регистрация номер {value}." for value in range(25)],
+        "dialogue": [{"user": "Цена абонемента — 320 ₽ за сеанс."}], "feedback": [],
+    }
+    catalog, coverage = prepare_evidence(packet, None, quantity_check=structured_quantity_check)
+    key, = coverage.required
+    assert list(catalog) == [key]
+    assert catalog[key].text == "Цена абонемента — 320 ₽ за сеанс."

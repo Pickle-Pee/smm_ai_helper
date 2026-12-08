@@ -26,6 +26,7 @@ from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, S
     MentorGeneration, MentorHistory, MentorTurn)
 from .mentor_metrics import analyze_metrics
 from . import mentor_structured
+from .mentor_coverage import prepare_evidence
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -81,9 +82,10 @@ list markers. To cite a quantitative report, select its evidence_id and set text
 The server renders the complete attributed report. When a relevant report answers the question,
 return its evidence_id so its key values remain visible. For a concise numerical answer, choose the
 matching current report as the answer block. Never restate, endorse, or reinterpret figures in prose. Distinguish historical inputs, hypotheticals, and actual user reports. If
-reports disagree, explain the uncertainty and ask which applies. Omit irrelevant reports and
-reports that cannot fit the requested answer format. If the catalog lacks the necessary
-evidence, say what is unknown and provide a qualitative next step."""
+reports disagree, explain the uncertainty and ask which applies. Omit irrelevant reports.
+The server will include all required_quantity_evidence with source attribution, even if your
+blocks omit those IDs. Do not restate their values or claim the required facts are missing.
+If the catalog lacks the necessary evidence, say what is unknown and give a qualitative next step."""
 
 
 def context_packet(case, turns, feedback, question, *, reported_inputs=None):
@@ -391,10 +393,13 @@ class CaseMentorService:
         try:
             reply_format = RequestedReplyFormat.from_text(request.question)
             catalog = None
+            coverage = None
             schema = MentorGeneration.model_json_schema()
             quantity_policy = LEGACY_QUANTITY_POLICY
             if self.structured_grounding:
-                catalog = mentor_structured.evidence_catalog(claimed, quantity_check=structured_quantity_check)
+                catalog, coverage = prepare_evidence(claimed, reply_format, quantity_check=structured_quantity_check)
+                if coverage is not None:
+                    claimed["required_quantity_evidence"] = list(coverage.required)
                 claimed["quantity_evidence"] = [vars(record) for record in catalog.values()]
                 schema = mentor_structured.response_schema(catalog)
                 quantity_policy = STRUCTURED_QUANTITY_POLICY
@@ -419,7 +424,7 @@ class CaseMentorService:
             if catalog is not None:
                 generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
                 paragraphs = mentor_structured.render_answer(
-                    generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                    generated, catalog, reply_format, quantity_check=structured_quantity_check, coverage=coverage,
                 )
             else:
                 generated = MentorGeneration.model_validate_json(raw)
