@@ -270,6 +270,8 @@ def test_structured_mentor_catalog_saved_strategy_and_restart(mvp_database, monk
     async def model(**kwargs):
         calls.append(kwargs)
         packet = json.loads(kwargs["text"])
+        if packet["current_question"] == "Что дальше?":
+            raise TimeoutError()
         selected, = (record for record in packet["quantity_evidence"] if terms in record["text"])
         assert selected["source"] == "Вводные сохранённой стратегии"
         return json.dumps({"focus": "evidence", "blocks": [{"text": None, "evidence_id": selected["evidence_id"]}]})
@@ -288,6 +290,15 @@ def test_structured_mentor_catalog_saved_strategy_and_restart(mvp_database, monk
             assert (await fresh.history(actor, rid)).turns[0].answer == answer
             assert await fresh.question(actor, rid, request) == answer
             assert len(calls) == 1
+            ambiguous = MentorQuestion(request_key="ambiguous", question="Что дальше?")
+            import pytest
+            from app.marketing_copilot.api_errors import ProviderUnavailable
+            with pytest.raises(ProviderUnavailable):
+                await api.mentor.question(actor, rid, ambiguous)
+            with pytest.raises(ProviderUnavailable):
+                await fresh.question(actor, rid, ambiguous)
+            assert len(calls) == 2
+            assert (await fresh.history(actor, rid)).turns[0].answer == answer
         finally:
             await remove_actor(mvp_database, actor)
 
