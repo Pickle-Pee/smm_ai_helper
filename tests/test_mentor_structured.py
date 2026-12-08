@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.marketing_copilot.api_errors import ProviderUnavailable
-from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation
+from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation, structured_quantity_check
 from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion, MentorTurn
 from tests.test_case_mentor import case
 
@@ -89,8 +89,8 @@ def test_catalog_isolates_runs_and_preserves_ambiguous_historical_reports():
     question = "Какие цифры прислал владелец?"
     first = context_packet(explanation("a" * 64, plan, saved), [], [report], question, reported_inputs=[])
     second = context_packet(explanation("b" * 64, plan, saved), [], [report], question, reported_inputs=[])
-    first_record, = evidence_catalog(first).values()
-    second_record, = evidence_catalog(second).values()
+    first_record, = evidence_catalog(first, quantity_check=structured_quantity_check).values()
+    second_record, = evidence_catalog(second, quantity_check=structured_quantity_check).values()
     assert first_record.evidence_id != second_record.evidence_id
     assert report["notes"] in first_record.render()
     assert "Ваш отчёт" in first_record.render()

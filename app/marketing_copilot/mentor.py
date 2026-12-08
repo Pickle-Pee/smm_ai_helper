@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.intelligence_schemas import StrategyOutput, ExperimentsOutput
 from app.module_registry import ModuleId
@@ -127,6 +127,10 @@ def context_packet(case, turns, feedback, question, *, reported_inputs=None):
             prior["assistant_omitted"] = True
             prior["assistant_omission_reason"] = "unsupported_quantities"
     return packet
+
+
+def structured_quantity_check(text):
+    return has_numeric_quantity(text) or has_spelled_cardinal(text)
 
 
 def digest(value):
@@ -389,7 +393,7 @@ class CaseMentorService:
             schema = MentorGeneration.model_json_schema()
             quantity_policy = LEGACY_QUANTITY_POLICY
             if self.structured_grounding:
-                catalog = mentor_structured.evidence_catalog(claimed)
+                catalog = mentor_structured.evidence_catalog(claimed, quantity_check=structured_quantity_check)
                 claimed["quantity_evidence"] = [vars(record) for record in catalog.values()]
                 schema = mentor_structured.response_schema(catalog)
                 quantity_policy = STRUCTURED_QUANTITY_POLICY
@@ -413,7 +417,9 @@ class CaseMentorService:
                     text=json.dumps(claimed, ensure_ascii=False), response_schema=schema)
             if catalog is not None:
                 generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                paragraphs = mentor_structured.render_answer(generated, catalog, reply_format)
+                paragraphs = mentor_structured.render_answer(
+                    generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                )
             else:
                 generated = MentorGeneration.model_validate_json(raw)
                 validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)

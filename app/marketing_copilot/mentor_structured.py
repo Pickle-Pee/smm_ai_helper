@@ -6,8 +6,6 @@ from dataclasses import dataclass
 
 from pydantic import Field
 
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
-
 from .api_contracts import StrictDTO, Text
 from .mentor_contracts import MentorFocus
 from .mentor_grounding import MentorGroundingError, _ONE_OFF
@@ -20,12 +18,12 @@ _MAX_SOURCE_LENGTH = 1600
 _RUBLES = re.compile(r"(?<=\d)[ \u00a0\u202f]+рублей\b", re.I)
 
 
-def contains_quantity(text: str) -> bool:
+def contains_quantity(text: str, quantity_check) -> bool:
     if any(char.isnumeric() for char in text):
         return True
     text = unicodedata.normalize("NFKC", text)
     text = "".join(char for char in text if unicodedata.category(char) != "Cf")
-    return has_numeric_quantity(text) or has_spelled_cardinal(text) or bool(_ONE_OFF.search(text))
+    return quantity_check(text) or bool(_ONE_OFF.search(text))
 
 
 # These complete trailing sentences affect the answer task only. Extraction
@@ -66,7 +64,7 @@ class Evidence:
         return f"{self.source}: «{self.text}»{punctuation}"
 
 
-def evidence_catalog(packet) -> dict[str, Evidence]:
+def evidence_catalog(packet, *, quantity_check) -> dict[str, Evidence]:
     """Collect complete, bounded source blocks from the already authorized packet."""
     candidates = [("Из вашего запроса", user_statement(packet["current_question"]))]
     candidates.extend(("Вводные сохранённой стратегии", value) for value in packet["reported_inputs"])
@@ -88,7 +86,7 @@ def evidence_catalog(packet) -> dict[str, Evidence]:
     for source, value in candidates:
         if len(catalog) == _MAX_SOURCES:
             break
-        if not (value and len(value) <= _MAX_SOURCE_LENGTH and contains_quantity(value)):
+        if not (value and len(value) <= _MAX_SOURCE_LENGTH and contains_quantity(value, quantity_check)):
             continue
         if any(unicodedata.category(char) in {"Cf", "Cs"} for char in value):
             continue
@@ -113,12 +111,12 @@ def response_schema(catalog):
     return schema
 
 
-def render_answer(generation, catalog, reply_format) -> list[str]:
+def render_answer(generation, catalog, reply_format, *, quantity_check) -> list[str]:
     paragraphs = []
     used = set()
     for block in generation.blocks:
         if block.evidence_id is None:
-            if block.text is None or contains_quantity(block.text):
+            if block.text is None or contains_quantity(block.text, quantity_check):
                 raise MentorGroundingError("structured_qualitative_block_required")
             paragraphs.append(block.text)
             continue
@@ -132,7 +130,7 @@ def render_answer(generation, catalog, reply_format) -> list[str]:
             value = "- " + value
         paragraphs.append(value)
     # Detect quantities split across separate qualitative blocks.
-    if contains_quantity(" ".join(block.text or "" for block in generation.blocks)):
+    if contains_quantity(" ".join(block.text or "" for block in generation.blocks), quantity_check):
         raise MentorGroundingError("structured_qualitative_quantity")
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
         raise MentorGroundingError("structured_reply_format")
