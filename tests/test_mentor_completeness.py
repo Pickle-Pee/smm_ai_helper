@@ -54,6 +54,9 @@ from tests.test_case_mentor import case
      ["от 61 пакета", "Из вашего запроса"], ["Обнови сравнение"]),
     ("Дилер принимает заказы от 61 пакета. Обнови сравнение и посоветуй, как выбрать.", [], "",
      ["от 61 пакета", "Проверьте условия"], []),
+    ("Кооператив А принимает заказы от 61 пакета при наличии сырья, а по кооперативу Б известен только регион. "
+     "Ответь одним предложением.", [], "",
+     ["61 пакета", "при наличии сырья", "известен только регион"], []),
     ("Архив предлагает 73 листа без подтверждённых условий. Ответь одним предложением.", [], "",
      ["73 листа", "Проверьте условия", "без подтверждённых условий"], []),
     ("Какая цена услуги? Дай один совет.", ["Цена услуги 31 ₽."], "",
@@ -84,6 +87,10 @@ def test_required_coverage_with_provider_returning_no_evidence(question, inputs,
         assert shape.accepts(result)
     if "Проверьте условия" in must_include:
         model.assert_awaited_once()
+        request_schema = model.await_args.kwargs["response_schema"]
+        wire_packet = json.loads(model.await_args.kwargs["text"])
+        if wire_packet.get("required_quantity_evidence"):
+            assert request_schema["$defs"]["AnswerBlock"]["properties"]["evidence_id"] == {"type": "null"}
     else:
         model.assert_not_awaited()
     service._finish_question.assert_awaited_once()

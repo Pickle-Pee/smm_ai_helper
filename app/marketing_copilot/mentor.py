@@ -427,7 +427,7 @@ class CaseMentorService:
             if coverage is not None:
                 packet["required_quantity_evidence"] = list(coverage.required)
             packet["quantity_evidence"] = [vars(record) for record in catalog.values()]
-            schema = mentor_structured.response_schema(catalog)
+            schema = mentor_structured.response_schema({} if coverage is not None else catalog)
             quantity_policy = STRUCTURED_QUANTITY_POLICY
         instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
         if self.structured_grounding:

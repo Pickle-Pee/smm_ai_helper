@@ -29,6 +29,10 @@ _INSTRUCTIONS = re.compile(
 )
 _UPDATE = re.compile(r"\.\s+(?:обнови\w*|пересмотри\w*|update|revise)\b", re.I)
 _REPORT = re.compile(r"\b(?:сообща\w*|предлага\w*|принима\w*|бер[её]\w*|ука[зж]\w*|reported|offers?|accepts?)\b", re.I)
+_REPORTED_CONTRAST = re.compile(
+    r"[,;]\s+(?:а|тогда как|while|whereas)\s+[^.!?]+\b"
+    r"(?:извест\w* только|неизвест\w*|нет (?:сведени\w*|данных)|only known|unknown)\b", re.I
+)
 _CLAUSES = re.compile(r";|\s+/\s+|(?<=[.!?])\s+")
 _MISSING = re.compile(r"\b(?:неизвест\w*|не (?:указа|сообщ|подтверж)\w*|нет данных|unknown|not (?:stated|provided|known))\b", re.I)
 _PREVIOUS = re.compile(r"\b(?:предыдущ\w* сообщени\w*|prior message)\b", re.I)
@@ -122,7 +126,9 @@ def _resolve(question, catalog, shape, *, quantity_check):
     )):
         for key, entry in catalog.items():
             if entry.source == "Из вашего запроса" and _contains_report(entry.text):
-                return EvidenceCoverage((key,), factual_lookup=factual_update)
+                return EvidenceCoverage((key,), factual_lookup=(factual_update or (
+                    update is None and bool(_REPORTED_CONTRAST.search(report))
+                )))
     if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body):
         return None
 

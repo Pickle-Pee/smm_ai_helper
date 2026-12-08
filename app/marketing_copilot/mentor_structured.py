@@ -134,8 +134,8 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
             paragraphs.append(block.text)
             continue
         record = catalog.get(block.evidence_id)
-        if (block.text is not None or record is None or block.evidence_id in used
-                or (coverage is None and reply_format is not None and reply_format.table_only)):
+        if (block.text is not None or record is None or block.evidence_id in used or coverage is not None
+                or (reply_format is not None and reply_format.table_only)):
             raise MentorGroundingError("structured_evidence_selection_invalid")
         used.add(block.evidence_id)
         value = record.render()
