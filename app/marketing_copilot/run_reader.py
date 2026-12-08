@@ -28,7 +28,7 @@ class GraphRunReader:
             rows = (await session.execute(select(
                 MarketingRun.run_id, MarketingRun.status, MarketingRun.created_at, MarketingRun.updated_at,
             ).join(User).where(MarketingRun.workflow_type == WORKFLOW_TYPE,
-                User.telegram_id == telegram_id, ~MarketingRun.input_json.has_key(SCOPE_KEY)).order_by(
+                User.telegram_id == telegram_id, MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True)).order_by(
                 MarketingRun.created_at.desc(), MarketingRun.run_id.desc()).offset(offset).limit(limit + 1))).all()
             return dto.RunListResponse(items=[dto.RunSummary(
                 run_id=row.run_id, status=dto.RunStatus(row.status.upper()),
@@ -41,7 +41,7 @@ class GraphRunReader:
         if telegram_id is None:
             raise CopilotAPIError(404, "not_found")
         query = select(MarketingRun).join(User).where(User.telegram_id == telegram_id,
-                                                     ~MarketingRun.input_json.has_key(SCOPE_KEY))
+                                                     MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True))
         return await self._get(query, run_id)
 
     async def get_for_owner(self, owner_id: int, run_id: str):
