@@ -231,3 +231,59 @@ def test_generate_falls_back_to_policy_result_when_qc_fails(monkeypatch):
         {"reply": "Raw"},
         {"reply": "Raw", "safe": True},
     ]
+
+
+@pytest.mark.parametrize("message,subjects,response,expected_rows", [
+    (
+        "Сравни Telegram и электронную почту для вымышленной доставки книг. "
+        "Ответь только таблицей из двух столбцов с одной строкой данных.",
+        ["Telegram", "электронную почту"],
+        {"headers": ["Канал", "Преимущества"], "options": {"option_0": ["Быстрая доставка сообщений"]}},
+        ["Вариант|Сравнение", "Telegram / электронную почту|Telegram — Быстрая доставка сообщений / электронную почту — Нет данных"],
+    ),
+    (
+        "Сравни Telegram и Email. Ответь только таблицей с одной строкой данных и двумя столбцами.",
+        ["Telegram", "Email"],
+        {"headers": ["Левый столбец", "Правый столбец"],
+         "options": {"option_0": ["Telegram"], "option_1": ["Email"]}},
+        ["Вариант|Сравнение", "Telegram / Email|Telegram — Нет данных / Email — Нет данных"],
+    ),
+    (
+        "Сравни Telegram, VK и email для доставки. Ответь только таблицей.",
+        ["Telegram", "VK", "email"],
+        {"headers": ["Канал", "Применение"], "options": {
+            "option_0": ["Уведомления"], "option_1": ["Подписчики"], "option_2": ["Подтверждения"]}},
+        ["Канал|Применение", "Telegram|Уведомления", "VK|Подписчики", "email|Подтверждения"],
+    ),
+    (
+        "Сравни бумажную книгу и электронную книгу. Ответь только таблицей со столбцами «Товар», «Плюсы», «Риски».",
+        ["бумажную книгу", "электронную книгу"],
+        {"headers": ["Неверная шапка"], "options": {
+            "option_0": ["Физический экземпляр", "Затраты на доставку"], "option_1": ["Доступ после покупки", None]}},
+        ["Товар|Плюсы|Риски", "бумажную книгу|Физический экземпляр|Затраты на доставку", "электронную книгу|Доступ после покупки|Нет данных"],
+    ),
+    (
+        "Сравни поиск, рекламу в сообществах и партнёрства. Выбери лучший вариант. Ответь только таблицей.",
+        ["поиск", "рекламу в сообществах", "партнёрства"],
+        {"headers": ["Подход", "Аргумент"], "options": {
+            "option_0": ["Захватывает сформированный спрос"], "option_1": ["Охват 55%"]}, "winner": "option_0"},
+        ["Подход|Аргумент", "поиск (рекомендация)|Захватывает сформированный спрос",
+         "рекламу в сообществах|Нет данных", "партнёрства|Нет данных"],
+    ),
+])
+def test_comparison_table_preserves_all_subjects(monkeypatch, message, subjects, response, expected_rows):
+    provider = AsyncMock(return_value=(json.dumps(response, ensure_ascii=False), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    result = asyncio.run(ChatResponseService().generate(
+        user_message=message, summary="", facts_json={},
+        last_messages=[{"role": "assistant", "text": "Ранее обсудили только Telegram."}],
+    ))
+    expected = dict(zip((f"option_{i}" for i in range(len(subjects))), subjects, strict=True))
+    request = provider.await_args.kwargs
+    payload = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
+    assert payload["comparison_subjects"] == expected
+    assert request["response_format"]["schema"]["properties"]["options"]["required"] == list(expected)
+    assert "Fictional scenarios still allow qualitative comparisons" in request["messages"][0]["content"]
+    assert "plain-text pipe-delimited" not in request["messages"][0]["content"]
+    assert result == {"reply": "\n".join(expected_rows), "actions": [], "follow_up_question": None}
+    provider.assert_awaited_once()
