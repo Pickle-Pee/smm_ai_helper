@@ -2,8 +2,6 @@
 import re
 from dataclasses import dataclass
 
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
-
 _COMPARE = re.compile(r"(?:^|[.!?]\s+)(?:сравни(?:те)?|compare)\s+([^.!?\n]+)", re.I)
 _SCOPE = re.compile(r"\s+(?:для|по|чтобы|for|by|in terms of|with respect to)\s+|;|:\s", re.I)
 _SEPARATOR = re.compile(r"\s*(?:,\s*(?:(?:и|and)\s+)?|\s+(?:и|and|против|vs)\s+)\s*", re.I)
@@ -47,7 +45,11 @@ class ComparisonTable:
 
     def properties(self, reply_format):
         width = len(self.columns) or reply_format.table_columns
-        values = {"type": "array", "items": {"type": ["string", "null"]}}
+        values = {
+            "type": "array",
+            "items": {"type": ["string", "null"],
+                      "description": "A concrete comparison attribute of this option. Do not copy its name."},
+        }
         if width:
             values.update(minItems=width - 1, maxItems=width - 1)
         options = dict.fromkeys(self.slots, values)
@@ -62,9 +64,12 @@ class ComparisonTable:
 
     def instructions(self):
         return (
-            "For a comparison table, use comparison_subjects as the authoritative subject list. "
-            "Return headers in the requested order; the first column identifies each subject. "
-            "Provide one cell per remaining column for every subject, using the slot keys. "
+            "Return a comparison record for every key in comparison_subjects. "
+            "The number of visual rows and columns in last_user_message is a rendering constraint, "
+            "so it never changes the required options or makes the options column labels. "
+            "Return meaningful headers describing the kind of information, with the first header "
+            "labeling the subject. Provide one concrete comparison attribute per remaining header "
+            "for every subject. Never use an option's name as the attribute value. "
             "For qualitative advantages or tradeoffs, give useful general characteristics of each "
             "named option and apply them to the scenario conditionally. Fictional scenarios still "
             "allow qualitative comparisons. Use null for specific missing facts, such as the "
@@ -84,6 +89,7 @@ class ComparisonTable:
         raw_options = response.get("options")
         options = raw_options if isinstance(raw_options, dict) else {}
         winner = response.get("winner")
+        subject_words = {tuple(re.findall(r"\w+", subject.casefold())) for subject in self.subjects}
         cells_by_subject = []
         for slot, subject in zip(self.slots, self.subjects, strict=True):
             raw = options.get(slot)
@@ -92,7 +98,11 @@ class ComparisonTable:
                 cell = _text(raw[index]) if isinstance(raw, list) and index < len(raw) else None
                 # Runtime evidence is prose. Carry no new measured indicators
                 # into a comparison cell without a typed supporting source.
-                cells.append(cell if cell and not has_numeric_quantity(cell) else unknown)
+                if (cell is None or any(char.isnumeric() for char in cell)
+                        or tuple(re.findall(r"\w+", cell.casefold())) in subject_words):
+                    cells.append(unknown)
+                else:
+                    cells.append(cell)
             name = f"{subject} ({selected})" if self.select_winner and winner == slot and any(
                 cell != unknown for cell in cells
             ) else subject
@@ -100,6 +110,8 @@ class ComparisonTable:
         target = reply_format.table_rows - 1 if reply_format.table_rows is not None else len(self.subjects)
         if not 1 <= target <= len(self.subjects):
             return ""
+        if width == 2 and not self.columns and target < len(self.subjects):
+            headers = ("Option", "Comparison") if self.english else ("Вариант", "Сравнение")
         rows = [headers]
         for index in range(target):
             group = cells_by_subject[index::target]
