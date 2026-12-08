@@ -19,9 +19,14 @@ from app.product_context.errors import SourceOutcome
 from app.product_context.snapshot_store import OwnedSnapshotStore
 from app.services.brand_profile_service import BrandProfileService
 from app.services.chat_memory_service import ChatMemoryService
+from app.services.chat_response_service import ChatResponseService
 from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.telegram_brand_selection import selected_brand_provider
 from app.services.workspace_execution import workspace_provider
+from app.services.workspace_dialogue import (
+    provider_history, redact_provider_text, references_dialogue, synthetic_dialogue_enabled,
+)
+from app.web_workspace_dto import WebChatReply
 from app.module_registry import ToolCapability
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
@@ -47,6 +52,7 @@ class CopilotAPIService:
         self.executions = ExecutionStore(sessions)
         self.snapshots = OwnedSnapshotStore(sessions)
         self.interpretations = InterpretationStore(sessions)
+        self.chat_response = ChatResponseService(log)
 
     async def close(self):
         await self.queue.close()
@@ -108,6 +114,7 @@ class CopilotAPIService:
                     None, scope.owner_id, brand_entries(context.brand), payload, time.monotonic(),
                     workspace_scope=scope.model_dump(mode="json"),
                     conversation=tuple(entry(key, value, layer="conversation") for key, value in context.conversation.items()),
+                    dialogue=context.dialogue,
                 )
         except BaseException:
             await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope))
@@ -120,10 +127,15 @@ class CopilotAPIService:
         return await self.executions.get(owner, request_key)
 
     async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None,
-                               workspace_scope=None, conversation=()):
+                               workspace_scope=None, conversation=(), dialogue=()):
+        synthetic_chat = workspace_scope is not None and synthetic_dialogue_enabled()
+        if not synthetic_chat:
+            dialogue = ()
+        interpretation_message = redact_provider_text(payload.message) if synthetic_chat else payload.message
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand, conversation=conversation,
-            owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}))
+            owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}),
+            has_prior_chat=bool(dialogue))
         acquired = None
         try:
             async with asyncio.timeout(settings.GRAPH_TIMEOUT_SECONDS):
@@ -155,14 +167,14 @@ class CopilotAPIService:
                         if "product_truth" not in payload.context.model_fields_set:
                             request = replace(request, current_request=(*request.current_request, truth))
                 with stage_timing("intent_interpretation_load", request_key=payload.request_key, user_id=owner):
-                    interpreted = await self.interpretations.load(owner, payload.request_key, payload.message)
+                    interpreted = await self.interpretations.load(owner, payload.request_key, interpretation_message)
                 source = "persisted"
                 if interpreted is None:
                     with stage_timing("intent_interpretation_provider", request_key=payload.request_key, user_id=owner):
                         await check_provider_admission()
-                        interpreted = await self.copilot.interpreter.interpret_request(payload.message)
+                        interpreted = await self.copilot.interpreter.interpret_request(interpretation_message)
                     with stage_timing("intent_interpretation_save", request_key=payload.request_key, user_id=owner):
-                        interpreted = await self.interpretations.save(owner, payload.request_key, payload.message, interpreted)
+                        interpreted = await self.interpretations.save(owner, payload.request_key, interpretation_message, interpreted)
                     source = "provider"
                 if (actor is not None and interpreted.intent.kind is IntentKind.CONVERSATION and interpreted.intent.ambiguous
                         and not (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls
@@ -177,12 +189,22 @@ class CopilotAPIService:
                         request = replace(request, has_prior_chat=bool(memory.previous_answer_topic(messages)))
                 log.info("Copilot interpretation source=%s request_key=%s user_id=%s",
                          source, payload.request_key, owner)
+                if (synthetic_chat and dialogue
+                        and not interpreted.intent.external_evidence_required
+                        and not interpreted.intent.deterministic_calculation_required
+                        and not (payload.owned_site_url or payload.market_sources or payload.market_source_urls
+                                 or payload.competitor_urls or interpreted.intent.provided_urls)
+                        and not RequestedReplyFormat.asks_for_full_strategy(payload.message)
+                        and references_dialogue(payload.message, has_strategy=any(turn["kind"] == "RUN" for turn in dialogue))):
+                    return await self._workspace_reply(payload, brand, conversation, dialogue)
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):
                     await check_provider_admission()
                     options = {"telegram_brand": telegram_brand} if telegram_brand else {}
                     if workspace_scope is not None:
                         options["workspace_scope"] = workspace_scope
                     result = await self.copilot.execute(request, interpreted=interpreted, **options)
+                if result.kind is ResultKind.CONVERSATION and synthetic_chat:
+                    return await self._workspace_reply(payload, brand, conversation, dialogue)
         except StartIdentityConflict as exc:
             raise CopilotAPIError(409, "request_conflict") from exc
         except ExecutorOutputError as exc:
@@ -212,3 +234,21 @@ class CopilotAPIService:
                  owner, payload.request_key, response.kind, getattr(response, "run_id", None),
                  int((time.monotonic() - started) * 1000))
         return response
+
+    async def _workspace_reply(self, payload, brand, business_context, dialogue):
+        if not synthetic_dialogue_enabled():
+            raise ProviderUnavailable()
+        await check_provider_admission()
+        fields = {item.semantic_key: item.fact.value for item in (*business_context, *brand)}
+        fields.update({item.semantic_key: item.fact.value for item in (
+            entry(key, value) for key, value in payload.context.model_dump(exclude_unset=True).items()
+        )})
+        facts = {key: redact_provider_text(value) for key, value in fields.items() if isinstance(value, str)}
+        result = await self.chat_response.generate(
+            user_message=redact_provider_text(payload.message), summary="", facts_json=facts,
+            last_messages=provider_history(dialogue), synthetic_workspace=True,
+        )
+        reply = result.get("reply")
+        if not reply or len(reply) > 16000:
+            raise ExecutionInvalid()
+        return WebChatReply(reply=reply, follow_up_question=result.get("follow_up_question"))

@@ -18,8 +18,9 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
 from app.services.telegram_brand_selection import SelectionUnavailable
-from app.services.workspace_execution import SCOPE_KEY, require_scope
+from app.services.workspace_execution import SCOPE_KEY, WorkspaceAccessChanged, require_scope
 from app.telegram_request_identity import COPILOT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
+from app.web_workspace_dto import WebChatReply
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
@@ -27,6 +28,12 @@ REJECTED_TYPE = "copilot_admission_rejected.v1"
 WORKSPACE_RECEIPT = "web_copilot_execution.v1"
 RETENTION = timedelta(days=30)
 RESPONSE = TypeAdapter(ExecuteResponse)
+
+
+def workspace_response(value):
+    if isinstance(value, dict) and value.get("kind") == "CHAT_REPLY":
+        return WebChatReply.model_validate(value)
+    return RESPONSE.validate_python(value)
 
 
 def fingerprint(payload):
@@ -175,7 +182,7 @@ class ExecutionStore:
             if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
                 raise CopilotAPIError(409, "request_conflict")
             if row.status in {"completed", "needs_input"}:
-                return None, RESPONSE.validate_python(row.state_json["response"])
+                return None, workspace_response(row.state_json["response"])
             # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
             raise ProviderUnavailable()
 
@@ -186,7 +193,13 @@ class ExecutionStore:
         expected = {"fingerprint": fingerprint(payload)}
         if workspace_scope is not None:
             expected[SCOPE_KEY] = workspace_scope.model_dump(mode="json")
+        access_changed = False
         async with self.sessions() as session, session.begin():
+            if workspace_scope is not None and getattr(response, "kind", None) == "CHAT_REPLY":
+                try:
+                    await require_scope(session, owner, workspace_scope)
+                except WorkspaceAccessChanged:
+                    access_changed, response = True, None
             row = await session.scalar(select(MarketingRun).where(
                 MarketingRun.run_id == rid).with_for_update())
             if (row is None or row.user_id != owner or row.workflow_type != workflow_type
@@ -197,7 +210,10 @@ class ExecutionStore:
                 row.status, row.state_json = "ambiguous", {}
             else:
                 wire = response.model_dump(mode="json")
-                RESPONSE.validate_python(wire)
+                if workspace_scope is None:
+                    RESPONSE.validate_python(wire)
+                else:
+                    workspace_response(wire)
                 row.status = "needs_input" if response.kind == "NEEDS_INPUT" else "completed"
                 # Keep the exact fingerprint-only input contract unchanged. Display metadata
                 # is immutable receipt state and never becomes model instructions.
@@ -205,6 +221,8 @@ class ExecutionStore:
                 title = " ".join(message.split())[:140] if isinstance(message, str) else ""
                 brand = {k: row.state_json[k] for k in ("web_brand_reference",) if k in row.state_json}
                 row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос", **brand}
+        if access_changed:
+            raise WorkspaceAccessChanged()
 
     async def get(self, owner, key):
         async with self.sessions() as session:

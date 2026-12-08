@@ -1,0 +1,136 @@
+"""Accepted dialogue selection for the isolated Workspace conversation tests."""
+import json
+import re
+from urllib.parse import urlsplit
+
+from sqlalchemy import select
+
+from app.config import settings
+from app.models import WorkspaceMessage, WorkspaceResultSnapshot
+from app.services.requested_reply_format import RequestedReplyFormat
+
+
+MAX_TURNS = 4
+MAX_CONTEXT_BYTES = 10000
+_CHAT_KINDS = ("CHAT_REPLY", "DIRECT_RESULT", "MODULE_RESULT", "RUN")
+_REFERENCES = re.compile(
+    r"предыдущ\w*\s+(?:ответ\w*|текст\w*|результат\w*|стратег\w*)|"
+    r"\b(?:первый|второй|третий|четв[её]ртый|последний)\s+пункт\b|"
+    r"^\s*(?:продолжай|продолжи|сократи|перепиши|распиши подробнее)\b|"
+    r"\b(?:это|этот ответ)\s+(?:в виде|таблиц\w*|к моему бренду)|"
+    r"\b(?:а какие ещё варианты|previous answer|previous result|prior strategy|second point)\b",
+    re.IGNORECASE,
+)
+_STRATEGY_EDIT = re.compile(
+    r"\b(?:адаптируй|обнови|измени|переделай|скорректируй|пересмотри)\w*\s+"
+    r"(?:эту\s+|прошлую\s+|предыдущую\s+|существующую\s+)?стратеги\w*|"
+    r"\b(?:revise|adjust|adapt|update)\s+(?:the|this|previous|prior)\s+strategy\b",
+    re.IGNORECASE,
+)
+_PRIVATE_TEXT = re.compile(
+    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
+    r"\b(?:sk-[A-Z0-9_-]{12,}|[0-9]{6,}:[A-Z0-9_-]{20,}|"
+    r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{32,64})\b|"
+    r"\b(?:bearer\s+[^\s,;]+|(?:password|session_token|cookie|api_key|telegram_id)\s*[:=]\s*[^\s,;]+)",
+    re.IGNORECASE,
+)
+
+
+def synthetic_dialogue_enabled():
+    """Keep stored dialogue local until a production data policy is approved."""
+    database = urlsplit(settings.DATABASE_URL).path.removeprefix("/")
+    return (
+        settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
+        and database.startswith("smm_mvp_test_w2_")
+        and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"
+        and settings.OPENAI_API_KEY == "w2-synthetic-offline"
+    )
+
+
+def redact_provider_text(value):
+    return _PRIVATE_TEXT.sub("[скрыто]", value)
+
+
+def references_dialogue(message, *, has_strategy):
+    return bool(_REFERENCES.search(message) or (has_strategy and _STRATEGY_EDIT.search(message)))
+
+
+def dialogue_reply_format(message):
+    normalized = re.sub(r"\bтр[её]х\s+предложен", "три предложен", message, flags=re.IGNORECASE)
+    normalized = re.sub(r"\b(?:в виде|как)\s+таблиц\w*", "только таблицей", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"\bэто\s+таблицей\b", "это только таблицей", normalized, flags=re.IGNORECASE)
+    return RequestedReplyFormat.from_text(normalized)
+
+
+def _excerpt(text, maximum):
+    return redact_provider_text(text).encode("utf-8")[:maximum].decode("utf-8", errors="ignore")
+
+
+def _accepted_text(snapshot):
+    from app.services.workspace_results import canonical_hash, decode_snapshot
+
+    if canonical_hash(snapshot.payload) != snapshot.payload_hash:
+        return ""
+    decoded = decode_snapshot(snapshot)
+    if snapshot.kind == "CHAT_REPLY":
+        return decoded.reply
+    if snapshot.kind == "DIRECT_RESULT":
+        value = decoded.calculation.model_dump(mode="json", exclude_none=True)
+    elif snapshot.kind == "MODULE_RESULT":
+        value = decoded.result.model_dump(mode="json", exclude_none=True)
+    elif decoded.strategy is not None:
+        value = decoded.strategy.model_dump(mode="json", exclude_none=True)
+    else:
+        value = {"details": [detail.model_dump(mode="json", exclude_none=True) for detail in decoded.details]}
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+async def select_dialogue(db, scope):
+    """Freeze excerpts and immutable references while holding the thread lock."""
+    from app.web_security import WebFailure
+
+    if not synthetic_dialogue_enabled():
+        return []
+    source = WorkspaceMessage.generation_context["scope"]
+    query = select(WorkspaceMessage, WorkspaceResultSnapshot).join(
+        WorkspaceResultSnapshot, WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
+    ).where(
+        WorkspaceMessage.thread_id == scope.thread_id,
+        WorkspaceMessage.author_id == scope.owner_id,
+        WorkspaceMessage.request_key != scope.request_key,
+        source["project_id"].astext == str(scope.project_id),
+        source["org_id"].astext == str(scope.org_id),
+        source["brand_version"].astext == str(scope.brand_version),
+        source["membership_version"].astext == str(scope.membership_version),
+        WorkspaceResultSnapshot.kind.in_(_CHAT_KINDS),
+        WorkspaceResultSnapshot.state.in_(("completed", "completed_with_limitations")),
+    ).order_by(WorkspaceResultSnapshot.seq.desc()).limit(MAX_TURNS)
+    dialogue = []
+    for request, snapshot in (await db.execute(query)).all():
+        try:
+            answer = _accepted_text(snapshot)
+        except WebFailure:
+            continue
+        if not answer:
+            continue
+        candidate = {
+            "request_id": str(request.id), "snapshot_id": str(snapshot.id),
+            "kind": snapshot.kind, "user": _excerpt(request.input_json["message"], 600),
+            "assistant": _excerpt(answer, 4400 if snapshot.kind == "RUN" else 1400),
+        }
+        selected = [candidate, *dialogue]
+        if len(json.dumps(provider_history(selected), ensure_ascii=False).encode("utf-8")) <= MAX_CONTEXT_BYTES:
+            dialogue = selected
+    return dialogue
+
+
+def provider_history(dialogue):
+    """Provenance IDs, scope, keys and timestamps stay on the server."""
+    return [
+        message
+        for turn in dialogue
+        for message in (
+            {"role": "user", "text": turn["user"]},
+            {"role": "assistant", "text": turn["assistant"]},
+        )
+    ]

@@ -37,6 +37,7 @@ class WorkspaceExecutionContext:
     brand: dict
     submitted: dict
     conversation: dict = field(default_factory=dict)
+    dialogue: tuple[dict, ...] = ()
 
 
 async def _scope_row(db, owner_id, message_id, *, lock):

@@ -428,7 +428,10 @@ async def chat(
     timeout = httpx.Timeout(settings.HTTP_TIMEOUT)
     posts = 1 if single_attempt else min(MAX_LEGACY_POSTS, max(1, settings.HTTP_RETRIES + 1))
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    client_options = {}
+    if settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1":
+        client_options["trust_env"] = False
+    async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
         for attempt in range(posts):
             # The payload is never enlarged; the one loop accounts for every POST.
             # Do not catch transport errors: a lost response has an unknown outcome.

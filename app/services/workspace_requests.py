@@ -13,6 +13,7 @@ from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, Workspac
 from app.services import web_workspace as threads
 from app.services import workspace_images as images
 from app.services import workspace_results as results
+from app.services.workspace_dialogue import select_dialogue
 from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceExecutionContext, WorkspaceScope, build_execution_context
 from app.web_security import WebFailure
 from app.workflows.schemas import StartImageRequest
@@ -123,10 +124,14 @@ async def prepared(db, uid, thread_id, body, reader):
                 or context.scope.membership_version != frozen.scope.membership_version):
             raise WebFailure(409, "revision_conflict")
     continuation = None
+    dialogue = []
     if body.image is None:
         continuation = (previous.generation_context.get("continuation") if previous else await previous_context(db, context.scope))
+        dialogue = (previous.generation_context.get("dialogue", []) if previous
+                    else await select_dialogue(db, context.scope))
     message.generation_context = {"scope": context.scope.model_dump(mode="json"), "brand": context.brand,
-                                  **({"continuation": continuation} if continuation else {})}
+                                  **({"continuation": continuation} if continuation else {}),
+                                  **({"dialogue": dialogue} if dialogue else {})}
     if thread.title is None:
         thread.title = " ".join(body.message.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)
@@ -139,7 +144,7 @@ def context_of(message):
         raise WebFailure(409, "request_conflict")
     return WorkspaceExecutionContext(
         WorkspaceScope.model_validate(saved["scope"]), saved["brand"], message.input_json,
-        saved.get("continuation", {}).get("context", {}),
+        saved.get("continuation", {}).get("context", {}), tuple(saved.get("dialogue", ())),
     )
 
 

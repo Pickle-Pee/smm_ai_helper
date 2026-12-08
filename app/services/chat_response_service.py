@@ -27,8 +27,15 @@ class ChatResponseService:
         facts_json: Dict[str, Any],
         last_messages: List[Dict[str, str]],
         url_summaries: List[Dict[str, Any]] | None = None,
+        *,
+        synthetic_workspace: bool = False,
     ) -> Dict[str, Any]:
-        reply_format = RequestedReplyFormat.from_text(user_message)
+        if synthetic_workspace:
+            from app.services.workspace_dialogue import dialogue_reply_format
+
+            reply_format = dialogue_reply_format(user_message)
+        else:
+            reply_format = RequestedReplyFormat.from_text(user_message)
         assistant_raw = await generate_assistant_reply(
             user_message=user_message,
             summary=summary,
@@ -36,12 +43,15 @@ class ChatResponseService:
             last_messages=last_messages,
             url_summaries=url_summaries,
             **({"reply_format": reply_format} if reply_format is not None else {}),
+            **({"synthetic_workspace": True} if synthetic_workspace else {}),
         )
         if reply_format is not None:
             raw_reply = assistant_raw.get("reply")
             reply = normalize_plain_text(raw_reply).strip() if isinstance(raw_reply, str) else ""
             if not reply_format.accepts(reply):
                 self.logger.info("Assistant result did not match the requested reply format")
+                if synthetic_workspace:
+                    return {"reply": "", "actions": [], "follow_up_question": None}
                 reply = "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз."
             return {"reply": reply, "actions": [], "follow_up_question": None}
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))

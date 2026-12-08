@@ -74,6 +74,13 @@ class ThreadList(Versioned):
     next_cursor: str | None
 
 
+class WebChatReply(StrictDTO):
+    schema_version: Literal["web_chat.v1"] = "web_chat.v1"
+    kind: Literal["CHAT_REPLY"] = "CHAT_REPLY"
+    reply: Annotated[str, Field(min_length=1, max_length=16000)]
+    follow_up_question: Annotated[str, Field(max_length=4000)] | None
+
+
 class WorkspaceImageOptions(StrictDTO):
     platform: str = Field(default="auto", min_length=1, max_length=128)
     use_case: str = Field(default="auto", min_length=1, max_length=128)

@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from redis.asyncio import Redis
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 
 from app.config import settings
 from app.db import get_session
@@ -16,9 +16,11 @@ from app.main import app
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.execution_store import WORKSPACE_RECEIPT
 from app.marketing_copilot.production import build_production_copilot_api
-from app.models import MarketingRun, Membership, Organization, Project, ProjectBrand, User
-from app.services import project_onboarding, web_auth
+from app.models import (MarketingRun, Membership, Organization, Project, ProjectBrand, User, WorkspaceMessage,
+                        WorkspaceResultSnapshot)
+from app.services import assistant_core, project_onboarding, qc_shortener, web_auth
 from app.services import workspace_requests
+from app.services.workspace_dialogue import MAX_CONTEXT_BYTES, synthetic_dialogue_enabled
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
@@ -30,7 +32,7 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -43,6 +45,14 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     monkeypatch.setitem(app.dependency_overrides, get_session, database)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
+    if kind == "dialogue":
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
+        monkeypatch.setattr(settings, "DATABASE_URL", "postgresql+asyncpg://localhost/smm_mvp_test_w2_dialogue")
+        assert not synthetic_dialogue_enabled()
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "http://127.0.0.1:8090/v1")
+        assert synthetic_dialogue_enabled()
 
     async def login(db, browser, uid):
         grant = await web_auth.rotate_session(db, uid, None, "email")
@@ -51,8 +61,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
     async def run():
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
-        intent = {"graph": IntentKind.MARKETING_STRATEGY, "continuation": IntentKind.POST_GENERATION}.get(
-            kind, IntentKind.LEAD_FUNNEL_CALCULATION)
+        intent = {"graph": IntentKind.MARKETING_STRATEGY, "continuation": IntentKind.POST_GENERATION,
+                  "dialogue": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         mentor_model = AsyncMock(return_value=json.dumps({
@@ -78,7 +88,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     db.add(Organization(id=org, kind="team", name="Execution"))
                     await db.flush()
                     db.add_all([Membership(org_id=org, user_id=uid, role="editor"),
-                                Membership(org_id=org, user_id=viewer_uid, role="viewer")])
+                                Membership(org_id=org, user_id=viewer_uid, role="editor" if kind == "dialogue" else "viewer")])
                     db.add(Project(id=project, org_id=org, name="Workspace", created_by=uid))
                     await db.flush()
                     db.add(ProjectBrand(project_id=project, org_id=org, brand_name="Clinic",
@@ -100,6 +110,131 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                if kind == "dialogue":
+                    attempts = []
+                    entered, release = asyncio.Event(), asyncio.Event()
+
+                    async def model(*, messages, **options):
+                        prompt = messages[-1]["content"].removeprefix("INPUT_JSON:\n")
+                        wire = json.loads(prompt)
+                        if "last_user_message" not in wire:
+                            return json.dumps(wire), {}
+                        attempts.append(wire)
+                        question = wire["last_user_message"]
+                        if "отзыва" in question:
+                            entered.set()
+                            await release.wait()
+                        if "таблиц" in question:
+                            text = "| Пункт | План |\n| --- | --- |\n| Канал | Пилот |\n| Шаг | Заявки |"
+                        elif "предложений" in question:
+                            text = "Выберите канал. Запустите пилот. Измерьте заявки."
+                        else:
+                            text = "Сначала выберите канал. Второй пункт: запустите пилот QA-ANCHOR."
+                        return json.dumps({"reply": text, "follow_up_question": None, "actions": []}), {}
+
+                    monkeypatch.setattr(assistant_core, "openai_chat", model)
+                    monkeypatch.setattr(qc_shortener, "openai_chat", model)
+
+                    async def send(browser, message, *, endpoint=path, **extra):
+                        identifier = str(uuid4())
+                        request_key = "w-" + identifier[:14] + "7" + identifier[15:]
+                        body = {"request_key": request_key, "revision": 1, "message": message, **extra}
+                        response = await browser.post(endpoint, json=body)
+                        return response, body
+
+                    first, _ = await send(owner, "Как продвигать QA-FIRST с контактом fake@example.com?")
+                    assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+                    assert first.json()["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY"
+                    assert attempts[-1]["last_messages"] == []
+                    assert "fake@example.com" not in json.dumps(attempts)
+                    assert "fake@example.com" not in interpreter.await_args.kwargs["text"]
+                    app.state.copilot_api = composition()
+                    second, body = await send(second_device, "Подробнее распиши второй пункт")
+                    assert second.status_code == 200 and second.json()["state"] == "completed", second.text
+                    history = attempts[-1]["last_messages"]
+                    assert [turn["role"] for turn in history] == ["user", "assistant"]
+                    assert "QA-FIRST" in history[0]["text"] and "QA-ANCHOR" in history[1]["text"]
+                    assert all(set(turn) == {"role", "text"} for turn in history)
+                    assert thread not in json.dumps(attempts) and key not in json.dumps(attempts)
+                    before = len(attempts)
+                    assert (await second_device.post(path, json=body)).json() == second.json()
+                    reply = second.json()["assistant_message"]["id"]
+                    assert (await owner.get(f"/v2/messages/{reply}/result")).status_code == 200
+                    assert len(attempts) == before
+                    brief, _ = await send(owner, "Сократи предыдущий ответ до трёх предложений")
+                    assert brief.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"].count(".") == 3
+                    table, _ = await send(owner, "Представь предыдущий ответ в виде таблицы из трёх строк")
+                    assert "| Канал |" in table.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"]
+                    for _ in range(5):
+                        response, _ = await send(owner, "Продолжай " + "Б" * 800)
+                        assert response.json()["state"] == "completed"
+                    assert all(len(item["last_messages"]) <= 8 and
+                               len(json.dumps(item["last_messages"], ensure_ascii=False).encode()) <= MAX_CONTEXT_BYTES
+                               for item in attempts)
+
+                    interpreter.side_effect = intent_model(IntentKind.MARKETING_STRATEGY)
+                    strategy, strategy_body = await send(owner, "Build a marketing strategy", context=CONTEXT)
+                    assert strategy.status_code == 202, strategy.text
+                    async with mvp_database() as db:
+                        run_id = await db.scalar(select(MarketingRun.run_id).where(
+                            MarketingRun.user_id == uid, MarketingRun.input_json.has_key("workspace_scope"),
+                            MarketingRun.workflow_type != WORKSPACE_RECEIPT))
+                    await drain(app.state.copilot_api.copilot.graph_service, mvp_database, run_id)
+                    accepted = await owner.get(f"/v2/threads/{thread}/requests/{strategy_body['request_key']}")
+                    assert accepted.json()["assistant_message"]["result"]["result_kind"] == "RUN"
+                    calls = len(modules.calls) if hasattr(modules, "calls") else None
+                    revision, _ = await send(owner, "Скорректируй стратегию с бюджетом 70 000 рублей")
+                    assert revision.json()["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY", revision.text
+                    assert "70 000" in attempts[-1]["last_user_message"]
+                    assert "strategic_diagnosis" in attempts[-1]["last_messages"][-1]["text"]
+                    if calls is not None:
+                        assert len(modules.calls) == calls
+                    interpreter.side_effect = intent_model(IntentKind.CONVERSATION)
+
+                    other = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
+                    response, _ = await send(owner, "Как проверить рекламный канал?",
+                                             endpoint=f"/v2/threads/{other.json()['id']}/messages")
+                    assert response.json()["state"] == "completed" and not attempts[-1]["last_messages"]
+                    response, _ = await send(viewer, "Как проверить рекламный канал?")
+                    assert response.json()["state"] == "completed" and not attempts[-1]["last_messages"]
+                    other_project = uuid4()
+                    async with mvp_database.begin() as db:
+                        db.add(Project(id=other_project, org_id=org, name="Other synthetic project", created_by=uid))
+                        await db.flush()
+                        db.add(ProjectBrand(project_id=other_project, org_id=org, brand_name="Coffee",
+                                            product_description="Filter coffee", goals=[]))
+                    project_thread = await owner.post(f"/v2/projects/{other_project}/threads", json={"kind": "copilot"})
+                    response, _ = await send(owner, "Что тестировать в другом проекте?",
+                                             endpoint=f"/v2/threads/{project_thread.json()['id']}/messages")
+                    assert response.json()["state"] == "completed" and not attempts[-1]["last_messages"]
+                    async with mvp_database.begin() as db:
+                        brand = await db.get(ProjectBrand, project)
+                        brand.version += 1
+                    response, _ = await send(owner, "Как проверить рекламный канал после обновления?")
+                    assert response.json()["state"] == "completed" and not attempts[-1]["last_messages"]
+                    async with mvp_database.begin() as db:
+                        await db.execute(update(Membership).where(Membership.org_id == org, Membership.user_id == uid)
+                                         .values(role="owner"))
+                    response, _ = await send(owner, "Как проверить рекламный канал при новом доступе?")
+                    assert response.json()["state"] == "completed" and not attempts[-1]["last_messages"]
+                    before = len(attempts)
+                    pending = asyncio.create_task(send(owner, "Проверка отзыва доступа"))
+                    try:
+                        await asyncio.wait_for(entered.wait(), timeout=5)
+                        async with mvp_database.begin() as db:
+                            await db.execute(update(Membership).where(Membership.org_id == org, Membership.user_id == uid)
+                                             .values(revoked_at=func.now()))
+                    finally:
+                        release.set()
+                        revoked, revoked_body = await pending
+                    assert revoked.status_code == 404
+                    assert (await owner.post(path, json=revoked_body)).status_code == 404
+                    assert len(attempts) == before + 1
+                    async with mvp_database() as db:
+                        assert await db.scalar(select(WorkspaceResultSnapshot.id).join(WorkspaceMessage,
+                            WorkspaceMessage.id == WorkspaceResultSnapshot.request_id).where(
+                            WorkspaceMessage.author_id == uid, WorkspaceMessage.request_key == revoked_body["request_key"])) is None
+                    return
                 if kind == "remove_pending":
                     parked, resume = asyncio.Event(), asyncio.Event()
                     execute = workspace_requests.execute_prepared
@@ -246,7 +381,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
             async with mvp_database.begin() as db:
                 await db.execute(delete(Organization).where(Organization.id == org))
                 if "uid" in locals():
-                    await db.execute(delete(MarketingRun).where(MarketingRun.user_id == uid))
+                    await db.execute(delete(MarketingRun).where(MarketingRun.user_id.in_([uid, viewer_uid, foreign_uid])))
                     await db.execute(delete(User).where(User.id.in_([uid, viewer_uid, foreign_uid])))
 
     asyncio.run(run())

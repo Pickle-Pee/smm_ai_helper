@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app import web_workspace_dto as dto
 from app.marketing_copilot.api_contracts import RunResponse
-from app.marketing_copilot.execution_store import RESPONSE, WORKSPACE_RECEIPT, ExecutionStore
+from app.marketing_copilot.execution_store import RESPONSE, WORKSPACE_RECEIPT, ExecutionStore, workspace_response
 from app.marketing_copilot.service import identity
 from app.models import MarketingRun, WorkspaceMessage, WorkspaceResultSnapshot
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
@@ -23,7 +23,7 @@ ACTIVE = {"pending", "running"}
 GRAPH_STATES = {"COMPLETED": "completed", "COMPLETED_WITH_LIMITATIONS": "completed_with_limitations",
                 "FAILED": "failed", "BLOCKED": "blocked"}
 RECEIPT_STATES = {"DIRECT_RESULT": "completed", "MODULE_RESULT": "completed",
-                  "NEEDS_INPUT": "needs_input", "CONVERSATION": "unsupported"}
+                  "NEEDS_INPUT": "needs_input", "CONVERSATION": "unsupported", "CHAT_REPLY": "completed"}
 UNSUPPORTED = {"schema_version": "web_api.v2", "kind": "UNSUPPORTED", "reason": "conversation_not_available"}
 
 
@@ -91,9 +91,9 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
     kind = response.get("kind") if isinstance(response, dict) else None
     if kind in RECEIPT_STATES:
         state = RECEIPT_STATES[kind]
-        if project and viewer == message.author_id:
+        if project and (viewer == message.author_id or kind == "CHAT_REPLY"):
             try:
-                payload = RESPONSE.validate_python(response).model_dump(mode="json")
+                payload = workspace_response(response).model_dump(mode="json")
             except ValidationError:
                 raise WebFailure(503, "temporarily_unavailable") from None
             if kind == "CONVERSATION":
@@ -131,20 +131,21 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
     return Outcome("pending")
 
 
-def project_snapshot(snapshot, request, author):
-    """Verify the stored representation before any decoder reads it."""
-    if canonical_hash(snapshot.payload) != snapshot.payload_hash:
-        raise WebFailure(503, "result_corrupted")
+def decode_snapshot(snapshot):
     kind = snapshot.kind
     schema = snapshot.schema_version
     try:
         if schema == "copilot_api.v1" and kind == "RUN":
-            RunResponse.model_validate_json(json.dumps(snapshot.payload))
+            return RunResponse.model_validate_json(json.dumps(snapshot.payload))
         elif schema == "copilot_api.v1" and kind in {"DIRECT_RESULT", "MODULE_RESULT", "NEEDS_INPUT"}:
-            if RESPONSE.validate_json(json.dumps(snapshot.payload)).kind != kind:
+            decoded = RESPONSE.validate_json(json.dumps(snapshot.payload))
+            if decoded.kind != kind:
                 raise ValueError("Wrong result kind")
+            return decoded
         elif schema == "web_api.v2" and kind == "IMAGE":
-            dto.WorkspaceImageResult.model_validate(snapshot.payload)
+            return dto.WorkspaceImageResult.model_validate(snapshot.payload)
+        elif schema == "web_chat.v1" and kind == "CHAT_REPLY":
+            return dto.WebChatReply.model_validate(snapshot.payload)
         elif schema == "web_api.v2" and kind == "UNSUPPORTED":
             if snapshot.payload != UNSUPPORTED:
                 raise ValueError("Wrong unsupported payload")
@@ -152,6 +153,14 @@ def project_snapshot(snapshot, request, author):
             raise WebFailure(409, "result_format_unsupported")
     except (ValueError, ValidationError):
         raise WebFailure(503, "result_unreadable") from None
+
+
+def project_snapshot(snapshot, request, author):
+    """Verify the stored representation before any decoder reads it."""
+    if canonical_hash(snapshot.payload) != snapshot.payload_hash:
+        raise WebFailure(503, "result_corrupted")
+    decode_snapshot(snapshot)
+    kind, schema = snapshot.kind, snapshot.schema_version
     source_kind = "workflow_run" if kind == "IMAGE" else ("graph_run" if snapshot.run_id else "receipt")
     return {
         "id": snapshot.id, "message_id": snapshot.assistant_id, "envelope_version": 1, "result_kind": kind,
