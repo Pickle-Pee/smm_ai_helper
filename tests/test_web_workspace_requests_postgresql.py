@@ -17,7 +17,7 @@ from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.execution_store import WORKSPACE_RECEIPT
 from app.marketing_copilot.production import build_production_copilot_api
 from app.models import MarketingRun, Membership, Organization, Project, ProjectBrand, User
-from app.services import web_auth
+from app.services import project_onboarding, web_auth
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
@@ -72,6 +72,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     await db.flush()
                     uid, viewer_uid, foreign_uid = [user.id for user in users]
                     assert users[0].telegram_id is None
+                    await project_onboarding.initialize(db, uid)
                     db.add(Organization(id=org, kind="team", name="Execution"))
                     await db.flush()
                     db.add_all([Membership(org_id=org, user_id=uid, role="editor"),
@@ -86,7 +87,9 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     csrf = await browser.get("/v2/auth/csrf")
                     assert csrf.status_code == 200
                     browser.headers["X-CSRF-Token"] = csrf.json()["csrf_token"]
-                features = (await owner.get("/v2/me")).json()["features"]
+                me = await owner.get("/v2/me")
+                assert me.status_code == 200, me.text
+                features = me.json()["features"]
                 assert features["copilot_requests"] and features["mentor"]
                 monkeypatch.setitem(app.state._state, "copilot_api", composition())
                 created = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
