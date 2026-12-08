@@ -45,11 +45,13 @@ def test_every_emitted_statement_schema_and_parser_agree(emitted_contract, local
     for name, definition in schema["$defs"].items():
         if "evidence_ids" not in definition.get("properties", {}):
             continue
-        statement_type = getattr(schemas, name, None) or getattr(intelligence_schemas, name)
+        canonical_name = "MarketStatement" if name in {"MarketInterpretation", "MarketObservation"} else name
+        statement_type = getattr(schemas, canonical_name, None) or getattr(intelligence_schemas, canonical_name)
         properties = definition["properties"]
         def literal(field):
             return field["const"] if "const" in field else field["enum"][0]
-        payload = dict(output_name=literal(properties["output_name"]), text="Synthetic finding",
+        text = literal(schema["$defs"]["MarketObservationQuote"]) if name == "MarketObservation" else "Synthetic finding"
+        payload = dict(output_name=literal(properties["output_name"]), text=text,
                        kind=literal(properties["kind"]), confidence="MEDIUM",
                        evidence_ids=[schema["$defs"].get("AllowedEvidenceId", {"enum": ["evd_unavailable"]})["enum"][0]] if local else [],
                        parent_claim_ids=[schema["$defs"].get("AllowedParentClaimId", {"enum": ["clm_unavailable"]})["enum"][0]] if parent else [])

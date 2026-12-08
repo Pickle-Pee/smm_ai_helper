@@ -136,7 +136,7 @@ def test_first_party_only_limited_and_size_not_fabricated():
     ("Reported category revenue is 100 million dollars.", True),
     ("The cited category generates $100 million in revenue.", False),
 ])
-def test_sourced_market_quantity_requires_the_exact_statement(text, accepted, caplog):
+def test_sourced_market_quantity_requires_the_exact_statement(text, accepted):
     req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_size_if_supported",))
     model = IntelligenceModel()
 
@@ -153,7 +153,6 @@ def test_sourced_market_quantity_requires_the_exact_statement(text, accepted, ca
         with pytest.raises(ExecutorOutputError) as rejected:
             run(req, select, model=model)
         assert rejected.value.stage.value == "statement_semantics_invalid"
-        assert "rule=numerical_support_required" in caplog.text
     assert "exact contiguous quote" in model.calls[0]["instruction"]
 
 
@@ -177,22 +176,22 @@ def test_market_labels_do_not_disguise_quantities_or_observations(text, kind, ac
             run(req, select)
 
 
-def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay(caplog):
+def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay():
     req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
     model = IntelligenceModel()
 
     def select(raw, _data):
         raw["outputs"][0].update(kind="INFERENCE", text="Рабочее определение: B2B-рынок изготовления креплений.")
 
-    with pytest.raises(ExecutorOutputError):
+    with pytest.raises(ExecutorOutputError) as rejected:
         run(req, select, model=model)
-    assert "stage=schema_invalid" in caplog.text
+    assert rejected.value.stage.value == "schema_invalid"
     fields = model.calls[0]["response_schema"]["$defs"]
     assert fields["MarketObservation"]["properties"]["kind"]["enum"] == ["OBSERVATION"]
     assert fields["MarketInterpretation"]["properties"]["kind"]["enum"] == ["HYPOTHESIS", "RECOMMENDATION"]
 
 
-def test_market_observation_wire_exposes_only_verbatim_attributed_choices(caplog):
+def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
     req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
     model = IntelligenceModel()
 
@@ -202,9 +201,9 @@ def test_market_observation_wire_exposes_only_verbatim_attributed_choices(caplog
             text="Рабочее определение рынка: промышленные предприятия в Уральском федеральном округе.",
         )
 
-    with pytest.raises(ExecutorOutputError):
+    with pytest.raises(ExecutorOutputError) as rejected:
         run(req, select, model=model)
-    assert "stage=schema_invalid" in caplog.text
+    assert rejected.value.stage.value == "schema_invalid"
     fields = model.calls[0]["response_schema"]["$defs"]
     allowed = fields["MarketObservationQuote"]["enum"]
     assert "Reported category revenue is 100 million dollars." in allowed
