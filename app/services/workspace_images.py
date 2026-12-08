@@ -1,4 +1,5 @@
 """Web adapter for the fixed workflow's durable image artifacts."""
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select
 
 from app.models import MarketingArtifact, MarketingRun, WorkspaceMessage
@@ -58,3 +59,16 @@ def artifact_path(message, artifact_id):
     if path is None:
         raise WebFailure(404, "not_found")
     return path
+
+
+def verify_artifact(path):
+    """Verify the stored PNG without regenerating or exposing storage errors."""
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            image.verify()
+    except FileNotFoundError:
+        raise WebFailure(404, "not_found") from None
+    except (UnidentifiedImageError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise WebFailure(503, "result_corrupted") from None
+    except OSError:
+        raise WebFailure(503, "result_unreadable") from None

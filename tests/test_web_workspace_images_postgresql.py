@@ -122,6 +122,14 @@ def test_workspace_image_worker_and_private_delivery(mvp_database, configured, m
                     assert executor.images.resolve_image_path(artifact_id, user_id=str(uid)) is None
                     assert (await owner.get(message + "/result")).json() == saved
                     assert (await owner.post(submit, json=payload)).status_code == 200
+                    file_path, = tmp_path.rglob(artifact_id + ".png")
+                    file_path.write_bytes(b"partial output")
+                    damaged = await owner.get(asset)
+                    assert damaged.status_code == 503 and damaged.json()["code"] == "result_corrupted"
+                    assert damaged.headers["cache-control"] == "private, no-store"
+                    file_path.unlink()
+                    assert (await owner.get(asset)).status_code == 404
+                    assert (await owner.get(message + "/result")).json() == saved
                     executor.images._get_background.assert_awaited_once()
                     async with mvp_database.begin() as db:
                         await db.execute(delete(Membership).where(Membership.org_id == org, Membership.user_id == uid))

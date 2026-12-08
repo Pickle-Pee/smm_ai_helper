@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse
 
 from app import web_workspace_dto as dto
@@ -125,6 +126,7 @@ async def get_result(message_id: UUID, request: Request, db: DB, principal: Prin
 async def image_artifact(message_id: UUID, artifact_id: str, db: DB, principal: Principal):
     path = await requests.authorized_image(db, principal.user_id, message_id, artifact_id)
     await db.commit()
+    await run_in_threadpool(images.verify_artifact, path)
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
