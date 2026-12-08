@@ -147,7 +147,7 @@ def verify_claim_review(
                              for source in evidence.values())
     findings = []
     choices = (build_strategy_choices({identity: {"text": source.text, "role": source.role}
-                                       for identity, source in evidence.items()})
+                                       for identity, source in evidence.items()}, bound_hierarchy=True)
                if any(source.role == "product_identity" for source in evidence.values()) else {})
     for review in reviews:
         row = draft[review.output_name]
@@ -270,6 +270,12 @@ atoms_complete false or output_fulfilled false. Never turn an unproven factual
 premise into a hypothesis. Source_fact and free_prose keep UNVERIFIABLE.
 Inspect the entire output. For an exact authorized prospective proposal with
 no separate factual premises or contradictions, use one whole span with CLEAR.
+In message_hierarchy, an instruction to present the exact cited owner wording
+and put the full terms from the offer beneath it is a proposal about placement.
+The cited owner wording supports that quote even when delimiters change sentence
+punctuation. The instruction about placement and the call to ask for terms do
+not assert additional terms. Check the actual quote for fidelity independently.
+An output listing only generic section names can still fail output_fulfilled.
 Keep distinct material factual premises separate, including in an otherwise
 prospective output. Do not duplicate the whole-span verdict on its subspans.
 
@@ -343,7 +349,8 @@ def review_contract(rows, evidence):
     digest = fingerprint({"version": "scoped_verdicts.v5", "outputs": rows, "evidence": evidence})
     outputs, properties = {}, {}
     categories = list(_ALLOWED_ROLES)
-    choices = build_strategy_choices(evidence) if any(row.get("role") == "product_identity" for row in evidence.values()) else {}
+    choices = (build_strategy_choices(evidence, bound_hierarchy=True)
+               if any(row.get("role") == "product_identity" for row in evidence.values()) else {})
     for row in rows:
         name = row["output_name"]
         tokens = draft_tokens(row["text"])
