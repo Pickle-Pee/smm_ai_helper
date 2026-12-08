@@ -297,6 +297,9 @@ class MarketingOrchestratorPlanner:
                 i, module, SCENARIO, "Supply " + k), k in known) for i, k in enumerate(required))
             objective = (f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
                          if module is ModuleId.CREATOR else self._objective_for(module, interpretation))
+            if module is ModuleId.VIRTUAL_CMO and (
+                    interpretation.calendar_weeks is not None or interpretation.ready_post_requested or interpretation.funnel_report):
+                objective += "\nRequested strategy deliverables: " + interpretation.requested_output
             nodes.append(PlanNode(node_id, module, objective, inputs,
                 descriptor.outputs, descriptor.quality_gate,
                 dependency_references=tuple(e.upstream_node_id for e in edges if e.downstream_node_id == node_id),

@@ -105,12 +105,14 @@ _WEEK_NUMBERS = {name: index for names in (
 def parse_calendar_weeks(phrase):
     if phrase is None:
         return None
-    match = re.fullmatch(r"([0-9]{1,2}|[^\W\d_]+)\s+(?:weeks?|недел(?:ю|я|и|ь))", phrase.strip().lower())
-    if match is None:
-        return None
-    number = match[1]
-    weeks = int(number) if number.isascii() and number.isdigit() else _WEEK_NUMBERS.get(number, 0)
-    return weeks if 1 <= weeks <= 12 else None
+    weeks = set()
+    for match in re.finditer(r"\b([0-9]{1,3}|[^\W\d_]+)[\s-]+(?:weeks?|недел(?:ю|я|и|ь))\b", phrase.lower()):
+        number = match[1]
+        if number.isascii() and number.isdigit():
+            weeks.add(int(number))
+        elif number in _WEEK_NUMBERS:
+            weeks.add(_WEEK_NUMBERS[number])
+    return next(iter(weeks)) if len(weeks) == 1 else None
 
 
 def requested_calendar_weeks(packet):

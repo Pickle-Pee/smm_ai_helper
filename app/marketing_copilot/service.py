@@ -13,7 +13,7 @@ from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
 from app.marketing_orchestrator.quality_gates.errors import QualityGateContractError
 from app.marketing_orchestrator.strategy import (
     SCENARIO as STRATEGY_SCENARIO, explicitly_requests_external_basis,
-    explicitly_requests_market_research, external_research_nodes, parse_calendar_weeks,
+    explicitly_requests_market_research, external_research_nodes,
 )
 from app.marketing_tools import ToolInputNeeded
 from app.module_execution import ModuleExecutionRequest
@@ -24,6 +24,7 @@ from app.services.safe_http import UnsafeURL
 from .application_contracts import (
     Clarification, CopilotExecutionResult, CopilotRequest, ResultKind, WorkflowStarted,
 )
+from .orchestrator_adapter import explicit_calendar_weeks
 from .context_resolver import ContextEntry
 from .context_projection import InterpretedRequest, merge_projected_context, validate_interpreted_request
 from .contracts import CopilotContractError, ExecutionMode, IntentKind, ReasonCode
@@ -122,9 +123,10 @@ class MarketingCopilotService:
                 return needs("invalid_calculation_range", (("valid_numeric_parameters",),))
             return result(ResultKind.DIRECT_RESULT, direct_result=output)
 
-        if (decision.scenario_key == STRATEGY_SCENARIO and intent.calendar_horizon is not None
-                and parse_calendar_weeks(intent.calendar_horizon) is None):
-            return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
+        if decision.scenario_key == STRATEGY_SCENARIO:
+            duration = explicit_calendar_weeks(intent)
+            if duration is not None and not 1 <= duration <= 12:
+                return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
         interpretation, scoped = self.adapter.adapt(decision, context)
         try:
             plan = self.planner.plan(interpretation, scoped)

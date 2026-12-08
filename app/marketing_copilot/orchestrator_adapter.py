@@ -7,6 +7,12 @@ from app.marketing_tools.actual_funnel import analyze_actual_funnel
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
 
 
+def explicit_calendar_weeks(intent):
+    """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
+    weeks = parse_calendar_weeks(intent.calendar_horizon)
+    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
+
+
 class OrchestratorAdapter:
     def adapt(self, decision: ExecutionDecision, context: PlanningContext) -> tuple[RequestInterpretation, PlanningContext]:
         if type(decision) is not ExecutionDecision or type(context) is not PlanningContext:
@@ -52,7 +58,7 @@ class OrchestratorAdapter:
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
             ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
-            calendar_weeks=parse_calendar_weeks(intent.calendar_horizon) if decision.scenario_key == "strategy_builder_v1" else None,
+            calendar_weeks=explicit_calendar_weeks(intent) if decision.scenario_key == "strategy_builder_v1" else None,
             funnel_report=funnel_report,
         )
         resolved = PlanningContext(

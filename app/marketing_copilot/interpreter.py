@@ -21,7 +21,8 @@ actual text of a ready-to-publish post. Planning topics, examples of channels, a
 on writing, and a content calendar alone do not request the text of a post.
 For strategy with an explicitly requested week-by-week plan, copy the exact horizon phrase
 (e.g. «8 недель» or «eight weeks») into calendar_horizon. Do not copy a results target or
-reporting period unless it is also the requested calendar horizon. Otherwise return null.
+reporting period unless it is also the requested calendar horizon. Return null for months,
+quarters, unscheduled strategies and any request without a stated number of weeks.
 For strategy with an explicitly requested historical funnel calculation, select every requested
 metric in funnel_metrics. Preserve distinctions between lead, booking, completed visit, and sale.
 Copy the single complete factual report including the period into actual_funnel as a verbatim
