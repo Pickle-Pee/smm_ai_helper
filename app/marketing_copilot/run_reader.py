@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from app.models import MarketingRun, User
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
 from app.orchestration_runtime.errors import RuntimeContractError
+from app.services.workspace_execution import SCOPE_KEY
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .presentation import module_presentation, coverage_presentation
@@ -27,7 +28,7 @@ class GraphRunReader:
             rows = (await session.execute(select(
                 MarketingRun.run_id, MarketingRun.status, MarketingRun.created_at, MarketingRun.updated_at,
             ).join(User).where(MarketingRun.workflow_type == WORKFLOW_TYPE,
-                User.telegram_id == telegram_id).order_by(
+                User.telegram_id == telegram_id, ~MarketingRun.input_json.has_key(SCOPE_KEY)).order_by(
                 MarketingRun.created_at.desc(), MarketingRun.run_id.desc()).offset(offset).limit(limit + 1))).all()
             return dto.RunListResponse(items=[dto.RunSummary(
                 run_id=row.run_id, status=dto.RunStatus(row.status.upper()),
@@ -39,7 +40,9 @@ class GraphRunReader:
     async def get(self, telegram_id: int, run_id: str):
         if telegram_id is None:
             raise CopilotAPIError(404, "not_found")
-        return await self._get(select(MarketingRun).join(User).where(User.telegram_id == telegram_id), run_id)
+        query = select(MarketingRun).join(User).where(User.telegram_id == telegram_id,
+                                                     ~MarketingRun.input_json.has_key(SCOPE_KEY))
+        return await self._get(query, run_id)
 
     async def get_for_owner(self, owner_id: int, run_id: str):
         """Read a graph for an internally verified owner.

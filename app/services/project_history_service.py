@@ -18,6 +18,7 @@ from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailabl
 from app.marketing_copilot.execution_store import RESPONSE, RETENTION, WORKFLOW_TYPE as RECEIPT_TYPE
 from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService, context_packet, explanation
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE as GRAPH_TYPE
+from app.services.workspace_execution import SCOPE_KEY
 from app.orchestration_runtime.errors import RuntimeContractError
 from app.services.telegram_brand_selection import require_generation_reference
 from app.workflows.schemas import RESULT_TYPES
@@ -134,7 +135,7 @@ class ProjectHistoryService:
             func.greatest(MarketingRun.updated_at, latest.c.activity),
             and_(MarketingRun.status.in_(SUCCESS), plan_has_strategy),
         ).join(User, User.id == MarketingRun.user_id).outerjoin(latest, latest.c.source_id == MarketingRun.run_id).where(
-            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE)
+            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE, ~MarketingRun.input_json.has_key(SCOPE_KEY))
         workflow = select(literal("w:") + MarketingRun.run_id, literal("workflow"), MarketingRun.run_id,
             func.coalesce(func.nullif(func.left(MarketingRun.input_json["history_title"].astext, 200), ""),
                 literal("Маркетинговый проект — ") + func.coalesce(func.nullif(func.left(MarketingRun.input_json["product"].astext, 120), ""), "без названия")),
@@ -270,7 +271,8 @@ class ProjectHistoryService:
         else:
             query, table = select(MarketingRun).join(User).where(MarketingRun.run_id == identity,
                 User.telegram_id == actor, MarketingRun.workflow_type == {
-                    "graph": GRAPH_TYPE, "workflow": "marketing_mvp.v1", "receipt": RECEIPT_TYPE}[kind]), MarketingRun
+                    "graph": GRAPH_TYPE, "workflow": "marketing_mvp.v1", "receipt": RECEIPT_TYPE}[kind],
+                ~MarketingRun.input_json.has_key(SCOPE_KEY)), MarketingRun
         if lock:
             query = query.with_for_update(read=True, key_share=True, of=table)
         source = await session.scalar(query)

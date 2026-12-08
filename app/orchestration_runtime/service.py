@@ -17,6 +17,7 @@ from app.db import AsyncSessionLocal
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
 from app.services.job_persistence_service import JobPersistenceService
 from app.services.telegram_brand_selection import require_generation_reference
+from app.services.workspace_execution import SCOPE_KEY, require_scope
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.module_execution import ModuleExecutionRequest, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
@@ -116,7 +117,7 @@ class GraphExecutionService:
         validate_compiled_plan(plan, self.executors)
         return row.revision, plan
 
-    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan, telegram_brand=None):
+    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan, telegram_brand=None, workspace_scope=None):
         # Caller owns authorization. Revalidate before opening any DB session.
         validate_identity(run_id, 1, "start")
         if type(owner_id) is not int or owner_id <= 0:
@@ -128,6 +129,10 @@ class GraphExecutionService:
             owner = await session.get(User, owner_id)
             if owner is None:
                 raise RuntimeContractError("owner not found")
+            if workspace_scope is not None:
+                if telegram_brand is not None:
+                    raise RuntimeContractError("graph must use only one channel")
+                await require_scope(session, owner_id, workspace_scope)
             if telegram_brand is not None:
                 if owner.telegram_id != telegram_brand["actor"]:
                     raise RuntimeContractError("Telegram actor does not own graph")
@@ -138,6 +143,7 @@ class GraphExecutionService:
                 input_json={
                     "history_title": history_title(plan),
                     **({"telegram_brand": telegram_brand} if telegram_brand else {}),
+                    **({SCOPE_KEY: workspace_scope} if workspace_scope is not None else {}),
                     **({"positioning_verification": VERIFICATION_OPERATION}
                        if self.positioning_verifier is not None else {}),
                     **({"responses_retry": new_policy(len(plan.nodes), self.responses_output_budget)}
@@ -156,7 +162,8 @@ class GraphExecutionService:
                 await session.flush()
             else:
                 _, existing = await self._plan(session, run_id)
-                if plan != existing or run.input_json.get("telegram_brand") != telegram_brand:
+                if (plan != existing or run.input_json.get("telegram_brand") != telegram_brand
+                        or run.input_json.get(SCOPE_KEY) != workspace_scope):
                     raise StartIdentityConflict("run identity has a different plan")
             wake = await self._advance_locked(session, run)
         await self._wake(wake)
@@ -291,6 +298,8 @@ class GraphExecutionService:
         """
         anchor = await session.scalar(select(Job.job_id).where(
             Job.marketing_run_id == run.run_id, Job.kind == JOB_KIND).order_by(Job.job_id).limit(1))
+        if SCOPE_KEY in run.input_json:
+            return
         actor = await session.scalar(select(User.telegram_id).where(User.id == run.user_id))
         if anchor is None or actor is None:
             return
@@ -349,7 +358,7 @@ class GraphExecutionService:
             run.status, run.current_step = "running", job.workflow_step
             # Revision comes from immutable routing, validated before external I/O.
             return GraphWorkItem(job.job_id, run.run_id, 1, job.workflow_step, lease.claim_token, lease.attempts,
-                                 run.input_json.get("telegram_brand"))
+                                 run.input_json.get("telegram_brand"), run.input_json.get(SCOPE_KEY), run.user_id)
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.claim_token)
@@ -539,6 +548,8 @@ class GraphExecutionService:
             node = next(n for n in plan.nodes if n.node_id == item.node_id)
             if not self._ready(plan, node, jobs, accepted):
                 raise RuntimeContractError("dependency barrier is not satisfied")
+            if SCOPE_KEY in run.input_json:
+                await require_scope(session, run.user_id, run.input_json[SCOPE_KEY])
             expected_quality = evaluate_result(item.job_id, result, self._upstream(plan, node, accepted))
             if (result.module_id is not node.module_id or quality != expected_quality
                     or not fully_accepted(result, quality["accepted_result_ids"], quality["accepted_claim_ids"])

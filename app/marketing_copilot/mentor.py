@@ -20,6 +20,7 @@ from app.module_execution.executors.common import plain
 from app.module_execution.executors.intelligence_schemas import StrategyOutput, ExperimentsOutput
 from app.module_registry import ModuleId
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
+from app.services.workspace_execution import SCOPE_KEY
 from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
@@ -209,7 +210,8 @@ class CaseMentorService:
 
     async def _source(self, session, actor, run_id, *, lock=False):
         query = select(MarketingRun).join(User).where(MarketingRun.run_id == run_id,
-            MarketingRun.workflow_type == WORKFLOW_TYPE, User.telegram_id == actor)
+            MarketingRun.workflow_type == WORKFLOW_TYPE, User.telegram_id == actor,
+            ~MarketingRun.input_json.has_key(SCOPE_KEY))
         if lock:
             query = query.with_for_update(of=MarketingRun)
         run = await session.scalar(query)

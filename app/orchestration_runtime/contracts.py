@@ -67,6 +67,8 @@ class GraphWorkItem:
     claim_token: str
     attempt: int = 1
     telegram_brand: dict | None = None
+    workspace_scope: dict | None = None
+    owner_id: int | None = None
 
 
 class NodeFailureMode(str, Enum):

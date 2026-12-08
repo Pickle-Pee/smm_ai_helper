@@ -16,6 +16,7 @@ from app.module_execution.errors import ModuleExecutionContractError
 from app.module_execution.executors.common import ExecutorOutputError
 from app.module_registry import ModuleId, ModuleResultStatus
 from app.services.telegram_brand_selection import selected_brand_provider
+from app.services.workspace_execution import WorkspaceAccessChanged, workspace_provider
 from .claim_verification import review_positioning, verification_inputs
 from .errors import RuntimeContractError
 from .service import evaluate_result
@@ -61,6 +62,8 @@ class ModuleGraphWorker:
         self.timeout_seconds = timeout_seconds
 
     def _brand_admission(self, item):
+        if (scope := getattr(item, "workspace_scope", None)) is not None:
+            return workspace_provider(self.service.sessions, item.owner_id, scope)
         provenance = getattr(item, "telegram_brand", None)
         if provenance is None:
             return nullcontext()
@@ -106,6 +109,8 @@ class ModuleGraphWorker:
                 return True
             accepted = await self.service.finish(item, result, quality)
             log.info("Graph finish run_id=%s job_id=%s accepted=%s", item.run_id, item.job_id, accepted)
+        except WorkspaceAccessChanged:
+            await self.service.fail(item, code="execution_invalid", retryable=False)
         except SQLAlchemyError:
             # A persistence outage must leave the lease for replacement/recovery.
             raise
