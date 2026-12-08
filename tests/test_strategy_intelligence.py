@@ -142,7 +142,9 @@ def test_sourced_market_quantity_requires_the_exact_statement(text, accepted, ca
 
     def select(raw, data):
         source, = (row for row in data["local_evidence"] if row["input_key"] == "market_sources")
-        raw["outputs"][0].update(kind="OBSERVATION", text=text, evidence_ids=[source["evidence_id"]])
+        raw["outputs"][0].update(
+            kind="OBSERVATION" if accepted else "HYPOTHESIS", text=text, evidence_ids=[source["evidence_id"]],
+        )
 
     if accepted:
         result = run(req, select, model=model)
@@ -184,9 +186,30 @@ def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay(
 
     with pytest.raises(ExecutorOutputError):
         run(req, select, model=model)
-    assert "rule=strategy_kind_invalid" in caplog.text
-    fields = model.calls[0]["response_schema"]["$defs"]["MarketStatement"]["properties"]
-    assert fields["kind"]["enum"] == ["OBSERVATION", "HYPOTHESIS", "RECOMMENDATION"]
+    assert "stage=schema_invalid" in caplog.text
+    fields = model.calls[0]["response_schema"]["$defs"]
+    assert fields["MarketObservation"]["properties"]["kind"]["enum"] == ["OBSERVATION"]
+    assert fields["MarketInterpretation"]["properties"]["kind"]["enum"] == ["HYPOTHESIS", "RECOMMENDATION"]
+
+
+def test_market_observation_wire_exposes_only_verbatim_attributed_choices(caplog):
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
+    model = IntelligenceModel()
+
+    def select(raw, _data):
+        raw["outputs"][0].update(
+            kind="OBSERVATION",
+            text="Рабочее определение рынка: промышленные предприятия в Уральском федеральном округе.",
+        )
+
+    with pytest.raises(ExecutorOutputError):
+        run(req, select, model=model)
+    assert "stage=schema_invalid" in caplog.text
+    fields = model.calls[0]["response_schema"]["$defs"]
+    allowed = fields["MarketObservationQuote"]["enum"]
+    assert "Reported category revenue is 100 million dollars." in allowed
+    assert "Local businesses describe scheduling delays. Reported category revenue is 100 million dollars." in allowed
+    assert fields["MarketObservation"]["properties"]["text"] == {"$ref": "#/$defs/MarketObservationQuote"}
 
 
 def test_source_url_requires_capability_and_fake_safe_fetch():

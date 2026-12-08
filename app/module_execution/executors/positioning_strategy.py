@@ -195,7 +195,8 @@ def _single_source(evidence, role):
 
 
 BOUND_OFFER_OUTPUTS = frozenset({
-    "message_hierarchy", "positioning_statement", "value_proposition", "differentiation", "USP_directions",
+    "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
+    "points_of_difference", "USP_directions",
 })
 
 
@@ -243,6 +244,11 @@ def bound_offer_choices(evidence):
             "differentiation": (
                 f"Проверить у аудитории {audience_quote}, отличает ли она предложение {offer_quote} "
                 "от своего текущего способа решения задачи и какие условия влияют на выбор.",
+                audience_sources,
+            ),
+            "points_of_difference": (
+                f"При сравнении с альтернативами предложить аудитории {audience_quote} отметить, "
+                f"какие условия предложения {offer_quote} она считает отличительными и почему.",
                 audience_sources,
             ),
             "USP_directions": (

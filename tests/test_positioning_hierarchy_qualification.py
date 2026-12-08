@@ -101,7 +101,7 @@ def test_sourced_service_label_can_form_a_concrete_message_hierarchy(offer):
     ("Печать этикеток от 90 экземпляров по готовому макету.", "Владельцы малых магазинов."),
 ])
 def test_fallback_proposals_use_the_complete_offer_and_audience(offer, audience):
-    outputs = ("value_proposition", "positioning_statement", "differentiation", "USP_directions")
+    outputs = ("value_proposition", "positioning_statement", "differentiation", "points_of_difference", "USP_directions")
     job = request(ModuleId.POSITIONING, facts=(
         fact("product", offer), fact("target_or_target_hypothesis", audience), fact("product_truth", offer),
     ), outputs=outputs)

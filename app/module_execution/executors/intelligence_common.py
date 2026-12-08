@@ -40,4 +40,4 @@ class IntelligenceExecutor(BaseExecutor):
         supports = supported_text(statement, local, parents)
         require_supported_numbers(statement.text, supports, quantity_check=quantity_check)
         if statement.kind == "OBSERVATION" and not any(statement.text in s for s in supports):
-            raise ValueError("Observations must quote supplied support")
+            raise StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)

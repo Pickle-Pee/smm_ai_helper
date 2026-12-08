@@ -1,4 +1,5 @@
 """Supplied-source market analysis. No search provider or model prior as evidence."""
+from copy import deepcopy
 import re
 
 from pydantic import ValidationError
@@ -9,15 +10,19 @@ from app.marketing_orchestrator.quality_gates.contracts import (
 from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
 
+from .claim_support import assertion_support
 from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, blocked, facts_for,
                      first_party_evidence, parent_claims, plain, scoped_facts, stable_id)
 from .intelligence_common import IntelligenceExecutor
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
 from .numeric_quantity import has_numeric_quantity
+from .support_schema import check_schema_bounds
 
 
 _TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
 _MARKET_KINDS = ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION")
+_MAX_OBSERVATION_QUOTES = 64
+_MAX_OBSERVATION_SCHEMA_CHARS = 14000
 
 
 def has_market_quantity(text: str) -> bool:
@@ -52,9 +57,45 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         super().__init__(model_call=model_call, composer=composer)
         self._analyzer = analyzer
 
-    def provider_schema_for(self, request, validation_schema):
-        schema = super().provider_schema_for(request, validation_schema)
-        schema["$defs"]["MarketStatement"]["properties"]["kind"]["enum"] = list(_MARKET_KINDS)
+    def wire_schema_for(self, request, validation_schema, evidence):
+        schema = deepcopy(validation_schema)
+        definitions = schema["$defs"]
+        statement = definitions.pop("MarketStatement")
+        interpretations = deepcopy(statement)
+        for variant in (interpretations, *interpretations["anyOf"]):
+            variant["properties"]["kind"]["enum"] = ["HYPOTHESIS", "RECOMMENDATION"]
+        definitions["MarketInterpretation"] = interpretations
+        allowed = [{"$ref": "#/$defs/MarketInterpretation"}]
+
+        quotes = {}
+        limit = _MAX_OBSERVATION_SCHEMA_CHARS
+        ordered = sorted(evidence, key=lambda item: item.input_key != "market_sources")
+        assertions = [item.value for item in ordered if isinstance(item.value, str)]
+        assertions.extend(quote for parent in parent_claims(request).values()
+                          for quote in assertion_support(parent.value))
+        for value in assertions:
+            source = value.strip()
+            # Keep trailing conditions with a quoted assertion. Allow a later
+            # complete statement without requiring preceding unrelated sentences.
+            excerpts = (source, *(source[boundary.end():]
+                                  for boundary in re.finditer(r"(?<=[.!?])\s+", source)))
+            for quote in excerpts:
+                if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
+                    quotes[quote] = None
+                    limit -= len(quote)
+                    if len(quotes) == _MAX_OBSERVATION_QUOTES:
+                        break
+            if len(quotes) == _MAX_OBSERVATION_QUOTES:
+                break
+        if quotes:
+            for variant in (statement, *statement["anyOf"]):
+                variant["properties"]["kind"]["enum"] = ["OBSERVATION"]
+                variant["properties"]["text"] = {"$ref": "#/$defs/MarketObservationQuote"}
+            definitions["MarketObservation"] = statement
+            definitions["MarketObservationQuote"] = {"type": "string", "enum": list(quotes)}
+            allowed.append({"$ref": "#/$defs/MarketObservation"})
+        schema["properties"]["outputs"]["items"] = {"anyOf": allowed}
+        check_schema_bounds(schema)
         return schema
 
     async def execute(self, request):
