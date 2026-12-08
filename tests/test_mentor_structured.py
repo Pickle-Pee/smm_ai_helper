@@ -15,6 +15,7 @@ from tests.test_case_mentor import case
     {"text": "Рассчитайте маржу на 39 заказах.", "evidence_id": None},
     {"text": "Возьмите Ⅷ образцов.", "evidence_id": None},
     {"text": "Группа из четырёх участников.", "evidence_id": None},
+    {"text": "На складе двадцать комплектов.", "evidence_id": None},
     {"text": "Группа из 3​4 участников.", "evidence_id": None},
     {"text": "Это гарантия роста.", "evidence_id": "known"},
     {"text": None, "evidence_id": "e999"},

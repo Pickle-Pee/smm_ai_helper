@@ -121,3 +121,9 @@ def has_numeric_quantity(text: str) -> bool:
                 break
             previous = following
     return False
+
+
+
+def has_spelled_cardinal(text: str) -> bool:
+    """Recognize a bounded cardinal without requiring a known unit."""
+    return any(word.group().casefold() in _CARDINALS for word in _WORD.finditer(text))

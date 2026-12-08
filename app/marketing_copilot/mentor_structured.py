@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pydantic import Field
 
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
 
 from .api_contracts import StrictDTO, Text
 from .mentor_contracts import MentorFocus
@@ -25,7 +25,7 @@ def contains_quantity(text: str) -> bool:
         return True
     text = unicodedata.normalize("NFKC", text)
     text = "".join(char for char in text if unicodedata.category(char) != "Cf")
-    return has_numeric_quantity(text) or bool(_ONE_OFF.search(text))
+    return has_numeric_quantity(text) or has_spelled_cardinal(text) or bool(_ONE_OFF.search(text))
 
 
 # These complete trailing sentences affect the answer task only. Extraction
