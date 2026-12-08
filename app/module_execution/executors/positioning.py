@@ -432,12 +432,16 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if (choice is None or statement.text != choice["text"]
                 or not set(choice["required_source_ids"]).issubset(statement.evidence_ids)):
             require_supported_numbers(statement.text, supported_text(statement, local, parents))
-        if statement.output_name == "RTB" or has_product_assurance(statement.text):
+        if statement.output_name == "RTB" or _ASSURANCE.search(statement.text):
             proof = statement.model_copy(update={
                 "evidence_ids": [e for e in statement.evidence_ids if local[e].input_key in PRODUCT_CATEGORIES],
                 "parent_claim_ids": [],
             })
-            if not any(statement.text in source for source in supported_text(proof, local, parents)):
+            owner_sources = supported_text(proof, local, parents)
+            needs_quote = statement.output_name == "RTB" or has_product_assurance(
+                statement.text, product_sources=owner_sources,
+            )
+            if needs_quote and not any(statement.text in source for source in owner_sources):
                 rule = (SemanticRule.RTB_QUOTE_REQUIRED if statement.output_name == "RTB"
                         else SemanticRule.PRODUCT_ASSURANCE_SUPPORT_REQUIRED)
                 raise StatementSemanticsError(rule)

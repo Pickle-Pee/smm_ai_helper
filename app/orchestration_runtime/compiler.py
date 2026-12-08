@@ -100,24 +100,28 @@ def validate_compiled_plan(plan, executors=None):
     if plan.scenario_key == "explicit_single_module_v1" and (len(plan.nodes) != 1 or edges):
         raise CompilationError("invalid single-module topology")
     if plan.scenario_key == "strategy_builder_v1":
-        from app.marketing_orchestrator.strategy import strategy_topology, key, nonempty
+        from app.marketing_orchestrator.strategy import external_research_nodes, strategy_topology, key, nonempty
         if type(plan) is not CompiledExecutionPlanV2 or plan.registry_version not in _STRATEGY_KEYS_BY_REGISTRY:
             raise CompilationError("strategy requires approved strategy Registry and compiled v2")
         if not set(plan.limitations) <= {"market_research_not_supplied", "competitor_research_not_supplied",
                                          "economics_unavailable", "experiments_disabled"}:
             raise CompilationError("unknown strategy planning limitation")
         strategy_topology(plan.nodes, plan.dependencies, plan.limitations)
+        research_nodes = external_research_nodes(plan.nodes)
         for node in plan.nodes:
             required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO}
-            if optional(node) == required:
+            if optional(node) == required and node.node_id not in research_nodes:
                 raise CompilationError("invalid strategy failure policy")
             expected = _STRATEGY_KEYS_BY_REGISTRY[plan.registry_version][1:] if node.module_id is ModuleId.POSITIONING else (
                 ("business_goal", "product") if node.module_id is ModuleId.VIRTUAL_CMO else ())
             known = {key(f) for f in (*node.context_packet.known_facts, *node.context_packet.relevant_project_context) if nonempty(f.value)}
             if not set(expected) <= known or node.context_packet.upstream_findings:
                 raise CompilationError("invalid strategy first-party context or upstream findings")
+        optional_nodes = {node.node_id for node in plan.nodes if optional(node)}
         for edge in plan.dependencies:
-            expected = DependencyMode.OPTIONAL_CONTRIBUTOR if edge.downstream_node_id == "positioning" else DependencyMode.HARD
+            expected = (DependencyMode.OPTIONAL_CONTRIBUTOR
+                        if edge.downstream_node_id == "positioning" and edge.upstream_node_id in optional_nodes
+                        else DependencyMode.HARD)
             if edge.mode is not expected:
                 raise CompilationError("invalid strategy dependency policy")
     elif type(plan) is CompiledExecutionPlanV2:
@@ -132,13 +136,14 @@ class PlanCompiler:
     def __init__(self, registry: ModuleRegistry, executors):
         self.registry, self.executors = registry, executors
 
-    def compile(self, plan: OrchestrationPlan) -> CompiledExecutionPlan | CompiledExecutionPlanV2:
+    def compile(self, plan: OrchestrationPlan, *, required_research: frozenset[str] = frozenset()
+                ) -> CompiledExecutionPlan | CompiledExecutionPlanV2:
         try:
-            return self._compile(plan)
+            return self._compile(plan, required_research)
         except (ValueError, LookupError, TypeError) as exc:
             raise CompilationError("plan is not eligible for execution") from exc
 
-    def _compile(self, plan):
+    def _compile(self, plan, required_research):
         if self.registry.version not in EXECUTION_REGISTRY_VERSIONS:
             raise CompilationError("explicit approved execution Registry required")
         if type(plan) is not OrchestrationPlan or (
@@ -153,6 +158,10 @@ class PlanCompiler:
             raise CompilationError("strategy requires approved strategy Registry")
         baseline = ModuleRegistry.load("1.0.0")
         PlanValidator(baseline).validate(plan)
+        if required_research:
+            from app.marketing_orchestrator.strategy import SCENARIO, external_research_nodes
+            if plan.scenario_key != SCENARIO or not required_research <= external_research_nodes(plan.nodes):
+                raise CompilationError("required research needs a scoped external source")
         nodes = []
         for node in plan.nodes:
             descriptor = self.registry.get(node.module_id)
@@ -162,7 +171,10 @@ class PlanCompiler:
             if any(not i.present and i.classification.value in {"REQUIRED", "BLOCKING"} for i in node.scoped_inputs):
                 raise CompilationError("missing blocking input")
             node_type = CompiledExecutionNodeV2 if plan.scenario_key == "strategy_builder_v1" else CompiledExecutionNode
-            policy = {"failure_mode": NodeFailureMode.REQUIRED if node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO} else NodeFailureMode.OPTIONAL} if node_type is CompiledExecutionNodeV2 else {}
+            required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO} or node.node_id in required_research
+            policy = {}
+            if node_type is CompiledExecutionNodeV2:
+                policy["failure_mode"] = NodeFailureMode.REQUIRED if required else NodeFailureMode.OPTIONAL
             compiled = node_type(node.node_id, node.module_id, node.objective, node.expected_outputs,
                                              node.context_packet, node.dependency_references, descriptor.execution_binding, **policy)
             _binding(compiled, self.registry, self.executors)
@@ -170,7 +182,9 @@ class PlanCompiler:
         if plan.scenario_key == "strategy_builder_v1":
             compiled = CompiledExecutionPlanV2(PLAN_SCHEMA_V2, plan.plan_id, plan.scenario_key, self.registry.version,
                 tuple(nodes), tuple(CompiledDependency(e.upstream_node_id, e.downstream_node_id,
-                    DependencyMode.OPTIONAL_CONTRIBUTOR if e.downstream_node_id == "positioning" else DependencyMode.HARD)
+                    DependencyMode.OPTIONAL_CONTRIBUTOR
+                    if e.downstream_node_id == "positioning" and e.upstream_node_id not in required_research
+                    else DependencyMode.HARD)
                     for e in plan.dependencies), "", plan.limitations)
         else:
             compiled = CompiledExecutionPlan(PLAN_SCHEMA, plan.plan_id, plan.scenario_key, self.registry.version,

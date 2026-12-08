@@ -8,6 +8,7 @@ import time
 import uuid
 import hashlib
 import json
+import logging
 import re
 
 from pydantic import ValidationError
@@ -32,6 +33,9 @@ from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from app.services.requested_reply_format import RequestedReplyFormat
 from .presentation import sources
+
+
+log = logging.getLogger(__name__)
 
 COMPANION_TYPE = "case_mentor.v1"
 EXPLANATION_KEY = "explanation.v1"
@@ -411,6 +415,8 @@ class CaseMentorService:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
             await self._finish_question(actor, run_id, key, token, None)
+            if isinstance(exc, MentorGroundingError) and str(exc) == "structured_reply_format":
+                log.warning("Case Mentor response rejected at structured_reply_format")
             if isinstance(exc, (ValidationError, MentorGroundingError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
                 if isinstance(exc, asyncio.CancelledError):
                     raise

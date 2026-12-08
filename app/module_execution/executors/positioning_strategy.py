@@ -195,7 +195,7 @@ def _single_source(evidence, role):
 
 
 def bound_numbered_product_choices(evidence):
-    """Keep the entire numbered offer and its authorized bindings in each proposal."""
+    """Bind the complete owner offer and audience when their labels carry digits."""
     identity = _single_source(evidence, "product_identity")
     truth = _single_source(evidence, "product_truth")
     if not identity or not truth:
@@ -203,21 +203,23 @@ def bound_numbered_product_choices(evidence):
     product = identity[1]
     from .positioning_assurance import has_product_assurance
 
-    if (product != truth[1] or not any(char.isdigit() for char in product)
-            or any(mark in product for mark in "«»\r\n") or has_product_assurance(product)):
+    if (product != truth[1] or any(mark in product for mark in "«»\r\n")
+            or has_product_assurance(product)):
         return {}
     sources = (identity[0], truth[0])
-    proposed = {
-        "message_hierarchy": (
+    numbered_product = any(char.isdigit() for char in product)
+    proposed = {}
+    if numbered_product:
+        proposed["message_hierarchy"] = (
             f"Начать сообщение с дословного предложения владельца «{product}». "
             "Затем показать полные условия из блока предложения. "
             "Завершить призывом «Уточнить условия предложения».",
             sources,
-        ),
-    }
+        )
     audience = _single_source(evidence, "audience")
-    if audience and not (any(char.isdigit() or char in "«»\r\n" for char in audience[1])
-                         or has_product_assurance(audience[1])):
+    if (audience and (numbered_product or any(char.isdigit() for char in audience[1]))
+            and not any(mark in audience[1] for mark in "«»\r\n")
+            and not has_product_assurance(audience[1])):
         proposed["positioning_statement"] = (
             f"Для аудитории {_quoted(audience[1])} предлагаем описывать категорию и ценность "
             f"через дословное предложение владельца «{product}». "

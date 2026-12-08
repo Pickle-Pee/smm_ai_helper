@@ -1,6 +1,7 @@
 """Bounded strategy topology and explicitly scoped research, without I/O."""
 from collections.abc import Mapping
 from dataclasses import replace
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from app.module_registry import ModuleId
@@ -29,6 +30,44 @@ def nonempty(value):
 
 def key(fact):
     return fact.input_key.value if fact.input_key else fact.label
+
+
+_EXPLICIT_EXTERNAL_BASIS = re.compile(
+    r"\b(?:using|based on|use|requir(?:e|es|ing))\s+(?:external|independent|third[ -]party)\s+"
+    r"(?:evidence|sources?|research|(?:market )?data)\b"
+    r"|\b(?:на основе|с опорой на|используй(?:те)?)\s+"
+    r"(?:(?:внешн\w*|независим\w*)\s+(?:источник\w*|данн\w*|исследован\w*|доказательств\w*)"
+    r"|(?:данн\w*|результат\w* анализа)\s+(?:рынка|конкурент\w*))\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_external_basis(message: str) -> bool:
+    """Detect direct source requirements without treating advisory intent as a prerequisite."""
+    return bool(_EXPLICIT_EXTERNAL_BASIS.search(message))
+
+
+_EXPLICIT_MARKET_RESEARCH = re.compile(
+    r"\b(?:проведи(?:те)?|выполни(?:те)?)\s+(?:анализ|исследование)\s+рынка\b"
+    r"|\bс\s+(?:исследованием|анализом)\s+рынка\b"
+    r"|\b(?:conduct|perform|run|include)\s+(?:a\s+)?market\s+(?:analysis|research)\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_market_research(message: str) -> bool:
+    return bool(_EXPLICIT_MARKET_RESEARCH.search(message))
+
+
+def external_research_nodes(nodes, *, market_only=False):
+    """Find research nodes with a scoped external source."""
+    return frozenset(node.node_id for node in nodes if (
+        (not market_only and node.module_id is ModuleId.COMPETITOR_ANALYSIS)
+        or (node.module_id is ModuleId.MARKET_ANALYSIS and any(
+            key(fact) in {"market_source_urls", "market_sources"}
+            for fact in (*node.context_packet.known_facts, *node.context_packet.relevant_project_context)
+        ))
+    ))
 
 
 def normalize_competitors(values):

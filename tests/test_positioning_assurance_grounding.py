@@ -160,3 +160,47 @@ def test_rejection_on_dispatch_is_bounded_and_does_not_retry_or_repair(monkeypat
         "POSITIONING", "statement_semantics_invalid", "product_assurance_support_required")
     assert "Guaranteed result" not in str(warning.call_args) + str(caught.value)
     assert len(model.calls) == 1
+
+
+
+@pytest.mark.parametrize("offer", [
+    "Первичная консультация и профессиональная гигиена по записи",
+    "Профессиональная уборка офисов после ремонта",
+    "Professional photography for independent retailers",
+])
+def test_attributed_service_label_can_form_a_category(offer):
+    local = {"product": SimpleNamespace(input_key="product_truth", value=offer + ".")}
+    text = f"Предлагаем проверить рабочую категорию «{offer}» — так владелец описывает предложение."
+    executor = PositioningExecutor(model_call=None)
+    executor.validate_statement(statement(text, output="category", kind="HYPOTHESIS"), local, {})
+    with pytest.raises(StatementSemanticsError) as caught:
+        executor.validate_statement(statement(text + " Результат гарантирован.", output="category", kind="HYPOTHESIS"), local, {})
+    assert caught.value.rule is SemanticRule.PRODUCT_ASSURANCE_SUPPORT_REQUIRED
+
+
+@pytest.mark.parametrize("offer", [
+    "Профессиональный преподаватель ведёт занятие",
+    "Опытный мастер предлагает профессиональную чистку",
+    "Professional cleaning with a guaranteed result",
+    "Профессиональная уборка офисов с выездом в день заказа",
+])
+def test_attribution_cannot_add_unsourced_terms_or_authorize_qualifications(offer):
+    local = {"product": SimpleNamespace(input_key="product_truth", value="Профессиональная уборка офисов.")}
+    text = f"Предлагаем рабочую категорию «{offer}»."
+    with pytest.raises(StatementSemanticsError) as caught:
+        PositioningExecutor(model_call=None).validate_statement(
+            statement(text, output="category", kind="HYPOTHESIS"), local, {},
+        )
+    assert caught.value.rule is SemanticRule.PRODUCT_ASSURANCE_SUPPORT_REQUIRED
+
+
+def test_attribution_cannot_extract_a_service_from_a_negated_source():
+    local = {"product": SimpleNamespace(
+        input_key="product_truth", value="Услуга не включает профессиональную чистку.",
+    )}
+    with pytest.raises(StatementSemanticsError) as caught:
+        PositioningExecutor(model_call=None).validate_statement(
+            statement("Проверить «профессиональную чистку» как категорию.", output="category", kind="HYPOTHESIS"),
+            local, {},
+        )
+    assert caught.value.rule is SemanticRule.PRODUCT_ASSURANCE_SUPPORT_REQUIRED

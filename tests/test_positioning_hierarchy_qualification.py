@@ -55,3 +55,23 @@ def test_bound_numeric_hierarchy_does_not_promote_unsupported_offers(identity, t
         "owner:identity": {"role": "product_identity", "text": identity},
         "owner:truth": {"role": "product_truth", "text": truth},
     }) == {}
+
+
+
+@pytest.mark.parametrize("offer,audience", [
+    ("Выездная поверка манометров.", "B2B-подрядчики без собственной лаборатории."),
+    ("Обучение работе с картой.", "Группы до 8 слушателей."),
+    ("Оцифровка семейных архивов.", "Волонтёры местных музеев с опытом до 2 лет."),
+])
+def test_positioning_preserves_complete_numbered_audience_label(offer, audience):
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", offer), fact("target_or_target_hypothesis", audience), fact("product_truth", offer),
+    ), outputs=("positioning_statement",))
+    result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    row, = result.payload["outputs"]
+    assert f"«{offer}»" in row["text"]
+    assert f"«{audience.removesuffix('.')}»" in row["text"]
+    evidence = verification_inputs(job)
+    _, capture = run_review([dict(row)], evidence)
+    assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "authorized_prospective_proposal"

@@ -3,7 +3,9 @@ import re
 from dataclasses import dataclass
 
 from .mentor_grounding import MentorGroundingError
-from .mentor_structured import _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, evidence_catalog
+from .mentor_structured import (
+    _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, evidence_catalog, render_single_sentence,
+)
 
 _METRICS = {
     "бюджет": r"\b(?:бюджет\w*|budget)\b",
@@ -108,11 +110,9 @@ class EvidenceCoverage:
                 bullets = [*(f"- {part.removeprefix('- ')}" for part in prose), *bullets]
             if shape.accepts("\n".join(bullets)):
                 return ["\n".join(bullets)]
-        if shape.sentences == 1 and not (shape.table_only or shape.items or shape.list_only):
-            # Move only boundary punctuation to fit the surrounding sentence.
-            inline = " — ".join(re.sub(r"\.(»)?$", r"\1", part) for part in parts) + "."
-            if shape.accepts(inline):
-                return [inline]
+        inline = render_single_sentence(parts, shape)
+        if inline is not None:
+            return [inline]
         return [*parts, _FORMAT_LIMIT]
 
 

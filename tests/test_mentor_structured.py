@@ -96,3 +96,41 @@ def test_catalog_isolates_runs_and_preserves_ambiguous_historical_reports():
     assert first_record.evidence_id != second_record.evidence_id
     assert report["notes"] in first_record.render()
     assert "Ваш отчёт" in first_record.render()
+
+
+
+def test_one_sentence_joins_advice_and_two_attributed_reports():
+    from app.marketing_copilot.mentor_structured import Evidence, StructuredMentorGeneration, render_answer
+    from app.services.requested_reply_format import RequestedReplyFormat
+
+    shape = RequestedReplyFormat.from_text("Ответь одним предложением, без пояснений.")
+    catalog = {
+        "budget": Evidence("budget", "Вводные сохранённой стратегии", "Лимит расходов — 12 000 ₽ при дозаписи."),
+        "leads": Evidence("leads", "Ваш отчёт", "В мае получено 18 заявок."),
+    }
+    proposal = "Оставьте канал с подтверждёнными заявками, следите за их стоимостью и не прогнозируйте продажи."
+    generated = StructuredMentorGeneration(focus="evidence", blocks=[
+        {"text": proposal, "evidence_id": None},
+        {"text": None, "evidence_id": "budget"},
+        {"text": None, "evidence_id": "leads"},
+    ])
+    answer, = render_answer(generated, catalog, shape, quantity_check=structured_quantity_check)
+    assert shape.accepts(answer)
+    assert proposal.removesuffix(".") in answer
+    assert "Вводные сохранённой стратегии: «Лимит расходов — 12 000 ₽ при дозаписи»" in answer
+    assert "Ваш отчёт: «В мае получено 18 заявок»" in answer
+
+
+def test_impossible_word_limit_does_not_remove_selected_evidence():
+    from app.marketing_copilot.mentor_grounding import MentorGroundingError
+    from app.marketing_copilot.mentor_structured import Evidence, StructuredMentorGeneration, render_answer
+    from app.services.requested_reply_format import RequestedReplyFormat
+
+    shape = RequestedReplyFormat.from_text("Ответь одним предложением, до 3 слов.")
+    catalog = {"budget": Evidence("budget", "Ваш отчёт", "Лимит — 12 000 ₽ при дозаписи.")}
+    generated = StructuredMentorGeneration(focus="evidence", blocks=[
+        {"text": "Пересмотрите расходы.", "evidence_id": None},
+        {"text": None, "evidence_id": "budget"},
+    ])
+    with pytest.raises(MentorGroundingError, match="structured_reply_format"):
+        render_answer(generated, catalog, shape, quantity_check=structured_quantity_check)

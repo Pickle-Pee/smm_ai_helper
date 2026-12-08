@@ -268,6 +268,13 @@ closed verdicts CLEAR, UNSUPPORTED and CONTRADICTED. Uncertainty about an actual
 premise, atomic completeness or usefulness can still veto via UNCERTAIN,
 atoms_complete false or output_fulfilled false. Never turn an unproven factual
 premise into a hypothesis. Source_fact and free_prose keep UNVERIFIABLE.
+Treat advice to present the exact cited owner wording as an attributed proposal.
+Presentation punctuation can change around the quotation if the terms, scope
+and strength remain intact. Evaluate any added property or promise separately.
+Mark an unsupported factual premise UNSUPPORTED. Use output_fulfilled=false
+when a strategy block is too generic to serve its requested purpose, even
+when its factual premises are supported. An explicitly proposed preference,
+positioning angle, or order of presentation does not assert a market finding.
 Inspect the entire output. For an exact authorized prospective proposal with
 no separate factual premises or contradictions, use one whole span with CLEAR.
 In message_hierarchy, an instruction to present the exact cited owner wording

@@ -149,6 +149,15 @@ def response_schema(catalog):
     return schema
 
 
+def render_single_sentence(parts: list[str], shape) -> str | None:
+    if shape.sentences != 1 or shape.table_only or shape.items or shape.list_only:
+        return None
+    # Keep every part and its attribution. Move only trailing periods into
+    # the enclosing sentence. The format validator still checks the result.
+    inline = " — ".join(re.sub(r"\.(»)?$", r"\1", part) for part in parts) + "."
+    return inline if shape.accepts(inline) else None
+
+
 def render_answer(generation, catalog, reply_format, *, quantity_check, coverage=None) -> list[str]:
     paragraphs = []
     used = set()
@@ -173,5 +182,9 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
     if coverage is not None:
         return coverage.render(catalog, reply_format, prose=[block.text for block in generation.blocks if block.text])
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
+        if used and (not reply_format.one_action or len(paragraphs) - len(used) == 1):
+            inline = render_single_sentence(paragraphs, reply_format)
+            if inline is not None:
+                return [inline]
         raise MentorGroundingError("structured_reply_format")
     return paragraphs
