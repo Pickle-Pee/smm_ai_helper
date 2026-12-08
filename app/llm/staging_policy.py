@@ -23,8 +23,8 @@ MAX_WIRE_BYTES = 48_000
 MAX_INPUT_TOKEN_ESTIMATE = 50_000
 # Compiled modules carry the complete Expert Core and a strict response schema.
 # Keep the ordinary request bounds and use a separate reviewed price for this envelope.
-MAX_COMPILED_WIRE_BYTES = 118_000
-MAX_COMPILED_INPUT_TOKEN_ESTIMATE = 120_000
+MAX_COMPILED_WIRE_BYTES = 160_000
+MAX_COMPILED_INPUT_TOKEN_ESTIMATE = 162_000
 MAX_OUTPUT_TOKENS = 16_000
 _TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text"}
 _IMAGE_FIELDS = {"model", "prompt", "size", "quality", "response_format"}

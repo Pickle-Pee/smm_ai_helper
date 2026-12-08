@@ -293,6 +293,13 @@ def test_live_compiled_module_can_dispatch_a_bounded_expert_core(reviewed, monke
 
     with provider_admission(allowed_scope, workspace=True, synthetic=True):
         assert policy.validate_staging_payload(endpoint, payload, len(body)) == "text"
+        # Downstream modules include sources and accepted upstream work in the user packet.
+        payload["input"][-1] = {
+            "role": "user", "content": reviewed["input"][-1]["content"] + "x" * (145_000 - len(body)),
+        }
+        downstream_body = httpx.Request("POST", endpoint, json=payload).content
+        assert len(downstream_body) == 145_000
+        assert policy.validate_staging_payload(endpoint, payload, len(downstream_body)) == "text"
         with pytest.raises(policy.StagingProviderDenied):
             policy.validate_staging_payload(endpoint, payload, policy.MAX_COMPILED_WIRE_BYTES + 1)
         payload["text"]["format"]["name"] = "ordinary_chat"
