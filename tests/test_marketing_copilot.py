@@ -267,7 +267,11 @@ def test_interpreter_uses_injected_model_and_returns_only_strict_semantics():
     assert parameters["text"].startswith("Analyze")
     assert parameters["response_schema"]["additionalProperties"] is False
     assert "executor" not in parameters["response_schema"]["properties"]
-    assert "chain-of-thought" in parameters["instruction"]
+    instruction = parameters["instruction"]
+    assert "chain-of-thought" in instruction
+    assert "A request for a research outline, a plan to check alternatives" in instruction
+    assert '"Составь структуру анализа конкурентов и перечисли источники для проверки" means false' in instruction
+    assert '"Проведи анализ конкурентов по их публичным страницам и обоснуй выводы" means true' in instruction
     assert type(result.provided_urls) is tuple
 
 

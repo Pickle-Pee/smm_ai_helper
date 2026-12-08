@@ -8,6 +8,7 @@ import time
 import uuid
 import hashlib
 import json
+import logging
 import re
 
 from pydantic import ValidationError
@@ -30,6 +31,8 @@ from .provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from app.services.requested_reply_format import RequestedReplyFormat
 from .presentation import sources
+
+log = logging.getLogger(__name__)
 
 COMPANION_TYPE = "case_mentor.v1"
 EXPLANATION_KEY = "explanation.v1"
@@ -56,11 +59,12 @@ clarifications and limitations. Keep new advice qualitative. Never invent sample
 participant counts, test durations, capacity, prices, allocations or thresholds, even as
 examples or proposed experiments. Do not turn an unspecified lesson into a one-off lesson
 or change pickup, firing, delivery or other product conditions. Preserve supplied conditions.
-Numbers and spelled quantities may appear only as standalone, verbatim lines or excerpts
-from supplied inputs, user questions/reports or feedback.analysis. Keep their unverified/
-source meaning; no new arithmetic, paraphrase or numeric allocation. Prior assistant
-replies and generated strategy prose are not numerical authority. Use bullets rather than
-numbered lists. Ask for missing population, capacity, budget or baseline instead of making it up.
+A line with digits or a spelled-out quantity needs exact source support. Copy the whole quantified line verbatim
+from one allowed source, including its punctuation and qualifiers. The allowed sources are the text of the
+accepted_case section keyed "inputs", current_question, dialogue[].user, and feedback[].notes,
+feedback[].metrics or feedback[].analysis. Keep attribution and uncertainty. Move newly written interpretation
+to a separate unquantified line. Use previous assistant replies and generated strategy only as non-quantitative
+context. Use bullet markers for lists. Ask for missing population, capacity, budget or baseline.
 Do not use one/single/один/одно before actions, steps or lessons merely as a conversational
 article. Say «следующий шаг» or «пилотная проверка» without specifying their count.
 Prior AI advice can contain unsupported product conditions: derive the business description
@@ -339,24 +343,36 @@ class CaseMentorService:
             if time.monotonic() >= deadline:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
+        stage = "provider_request"
         try:
             reply_format = RequestedReplyFormat.from_text(request.question)
             instruction = MENTOR_INSTRUCTIONS
+            schema = MentorGeneration.model_json_schema()
             if reply_format is not None:
+                schema["properties"]["unknowns"]["maxItems"] = 0
                 instruction += (
                     "\nHonor the format of the current question. Answer only what was asked. "
                     "Put any essential uncertainty inside the requested format in paragraphs. "
                     "Keep unknowns empty so they do not add a separate section. " + reply_format.instructions()
                 )
+                if reply_format.sentences == 1:
+                    instruction += (
+                        "\nUse a quantified sentence only if a single verbatim excerpt answers the question on its own. "
+                        "Otherwise answer qualitatively, preserving the distinctions and uncertainty."
+                    )
             instruction = ExpertInstructionComposer().compose(instruction).rendered_text
             async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
                 raw = await self.model_call(instruction=instruction,
-                    text=json.dumps(claimed, ensure_ascii=False), response_schema=MentorGeneration.model_json_schema())
+                    text=json.dumps(claimed, ensure_ascii=False), response_schema=schema)
+            stage = "generation_dto"
             generated = MentorGeneration.model_validate_json(raw)
+            stage = "quantity_grounding"
             validate_answer_quantities(generated, claimed, quantity_check=has_numeric_quantity)
+            stage = "requested_reply_format"
             paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
             if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
                 raise ProviderUnavailable()
+            stage = "answer_dto"
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=generated.focus,
                 paragraphs=paragraphs)
         except BaseException as exc:
@@ -366,6 +382,7 @@ class CaseMentorService:
             if isinstance(exc, (ValidationError, MentorGroundingError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
+                log.warning("Case Mentor answer rejected stage=%s", stage)
                 raise ProviderUnavailable() from exc
             raise
         await self._finish_question(actor, run_id, key, token, answer)

@@ -34,6 +34,39 @@ def test_observed_equipment_paraphrases_still_fail_before_verification(name, tex
     assert len(model.calls) == 1
 
 
+def test_closed_strategy_choices_do_not_turn_verbatim_product_terms_into_unsupported_assurances():
+    product = "Первичная консультация и профессиональная гигиена по записи."
+    facts = (
+        fact("product", product),
+        fact("target_or_target_hypothesis", "Взрослые 25–55 лет из ближайших районов, которые ищут плановый визит."),
+        fact("product_truth", product),
+    )
+    names = ("category", "value_proposition", "offer", "RTB")
+
+    def select(payload, data):
+        aliases = data["positioning_support_selection_catalog"]["evidence"]
+        for name in names[:-2]:
+            options = data["positioning_strategy_selection"][name]
+            # Prefer the exact product name when the schema offers it inside new prose.
+            key = next((key for key, choice in options.items()
+                        if "профессиональная гигиена" in choice["text"]), next(iter(options)))
+            row = payload["outputs"][name]
+            row["text"]["value"] = key
+            for alias, evidence_id in aliases.items():
+                if evidence_id in options[key]["required_source_ids"]:
+                    row["evidence_support"][alias] = True
+
+    model = SelectionModel(select)
+    result = asyncio.run(PositioningExecutor(model_call=model, support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(
+        request(ModuleId.POSITIONING, facts=facts, outputs=names)))
+
+    rows = {row["output_name"]: row for row in result.payload["outputs"]}
+    assert rows["offer"]["text"] == rows["RTB"]["text"] == product
+    assert all("профессиональная гигиена" not in rows[name]["text"] for name in names[:-2])
+    assert len(model.calls) == 1
+
+
 def test_neutral_strategy_and_exact_terms_reach_canonical_without_relaxing_guards():
     names = ("demand_context", "value_proposition", "differentiation", "positioning_statement", "offer", "RTB")
     angle = "Проверить, какие ситуации заставляют аудиторию искать альтернативу текущему выбору."

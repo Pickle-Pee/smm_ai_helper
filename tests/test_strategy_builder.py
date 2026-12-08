@@ -222,6 +222,45 @@ def test_raw_intent_urls_do_not_become_strategy_sources_with_complete_context():
     assert len(graph.start_compiled_run.call_args.kwargs["plan"].nodes) == 3
 
 
+@pytest.mark.parametrize("source_role,message,expected_clarification", [
+    (None, "Build a strategy using external evidence", True),
+    ("customer_findings", "Составь стратегию на основе данных конкурентов", True),
+    ("competitor_urls", "Build a strategy using external evidence", False),
+    ("market_source_urls", "Build a strategy using external evidence", False),
+    ("market_sources", "Build a strategy using external evidence", False),
+    (None, "Составь план проверки альтернатив и перечисли источники для будущего анализа", False),
+])
+def test_required_external_evidence_needs_an_authorized_external_source(source_role, message, expected_clarification):
+    executors = strategy_executors()
+    graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(IntentKind.MARKETING_STRATEGY, external_evidence_required=True),
+        registry_version="1.3.0", executor_registry=executors, graph_service=graph,
+    )
+    source_values = {
+        "customer_findings": "Existing customers report scheduling delays.",
+        "competitor_urls": ["https://competitor.example/"],
+        "market_source_urls": ["https://market.example/"],
+        "market_sources": [{"source_reference": "Supplied study", "source_class": "EXTERNAL_SECONDARY",
+                            "excerpt": "Independent analysis describes scheduling delays."}],
+    }
+    facts = strategy_context().known_facts
+    if source_role:
+        facts += (fact(source_role, source_values[source_role], scenario_relevance=frozenset({SCENARIO})),)
+    request = CopilotRequest(actor_id=1, request_id="research", message=message,
+        current_request=tuple(ContextEntry(f.input_key.value if f.input_key else f.label, f) for f in facts))
+
+    result = asyncio.run(svc.execute(request))
+
+    if expected_clarification:
+        assert result.kind is ResultKind.NEEDS_INPUT
+        assert result.clarification.alternatives == (("external_research_source",),)
+        graph.start_compiled_run.assert_not_awaited()
+    else:
+        assert result.kind is ResultKind.WORKFLOW_STARTED
+        graph.start_compiled_run.assert_awaited_once()
+
+
 def test_invalid_competitor_scope_returns_safe_needs_input_without_start():
     executors = strategy_executors()
     graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())

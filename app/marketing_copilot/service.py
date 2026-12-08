@@ -11,6 +11,9 @@ from app.marketing_orchestrator import AuthorizedContextFact, PlanningInputKey, 
 from app.marketing_orchestrator.errors import InvalidInterpretationError
 from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
 from app.marketing_orchestrator.quality_gates.errors import QualityGateContractError
+from app.marketing_orchestrator.strategy import (
+    SCENARIO as STRATEGY_SCENARIO, explicitly_requests_external_basis, has_external_research_source,
+)
 from app.marketing_tools import ToolInputNeeded
 from app.module_execution import ModuleExecutionRequest
 from app.module_execution.acceptance import fully_accepted
@@ -129,6 +132,10 @@ class MarketingCopilotService:
             questions = tuple(q.input_key.value for q in plan.blocking_questions)
             return needs("planning_" + plan.planning_status.value.lower(), (questions or ("supported_request",),))
         if decision.mode is ExecutionMode.WORKFLOW:
+            if (decision.scenario_key == STRATEGY_SCENARIO and intent.external_evidence_required
+                    and explicitly_requests_external_basis(request.message)
+                    and not has_external_research_source(plan.nodes)):
+                return needs(ReasonCode.EXTERNAL_EVIDENCE_REQUIRED.value, (("external_research_source",),))
             try:
                 compiled = self.compiler.compile(plan)
             except CompilationError:
