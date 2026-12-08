@@ -63,7 +63,7 @@ def case():
     ("Начните с текущего канала. Затем сравните качество заявок.", False),
 ])
 def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, caplog):
-    question = MentorQuestion(request_key="format-change", question="Теперь ответь одним предложением.")
+    question = MentorQuestion(request_key="format-change", question="Дай один совет одним предложением.")
     model = AsyncMock(return_value=json.dumps({"focus": "verification", "paragraphs": [reply],
                                              "source_sections": ["verification"], "unknowns": []}))
     service = CaseMentorService(None, None, model_call=model)
@@ -80,7 +80,10 @@ def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, caplog
             asyncio.run(service.question(1, "a" * 64, question))
         assert service._finish_question.await_args.args[-1] is None
         assert "Case Mentor answer rejected stage=requested_reply_format" in caplog.messages
-    assert "Use exactly one sentence" in model.await_args.kwargs["instruction"]
+    instruction = model.await_args.kwargs["instruction"]
+    assert "Use exactly one sentence" in instruction
+    assert "State exactly one action the user can take" in instruction
+    assert "recommend one next action to resolve the uncertainty" in instruction
     model.assert_awaited_once()
 
 
