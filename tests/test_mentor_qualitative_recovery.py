@@ -47,6 +47,16 @@ def test_qualitative_recovery_runs_only_after_completed_invalid_block(events, ca
     service._claim_question.assert_awaited_once()
     service._finish_question.assert_awaited_once()
     assert model.await_count == calls
+    if calls == 2:
+        original, recovery = (call.kwargs for call in model.await_args_list)
+        assert "35 мм" in original["text"]
+        assert "35 мм" not in recovery["text"]
+        recovered_packet = json.loads(recovery["text"])
+        assert "quantity_evidence" not in recovered_packet
+        assert "Стеклянные пластины и видео не принимаются." in recovered_packet["reported_inputs"]
+        assert recovered_packet["current_question"] == question.question
+        fields = recovery["response_schema"]["$defs"]["AnswerBlock"]["properties"]
+        assert fields["evidence_id"] == {"type": "null"}
 
 
 

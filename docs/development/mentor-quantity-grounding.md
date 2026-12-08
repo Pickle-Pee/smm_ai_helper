@@ -95,7 +95,9 @@ restriction cannot accommodate the full source, the answer explains the conflict
 
 A completed provider response with an invalid qualitative block can be regenerated
 once for a qualitative follow-up or a request with server-owned coverage. Both
-attempts share the original claim and timeout. Required evidence is rendered
+attempts share the original claim and timeout. Recovery omits numerical values
+from the model context and keeps the original authorized records for rendering.
+Required evidence is rendered
 after a successful recovery as well.
 Timeouts, uncertain POST outcomes, invalid schemas and unbound evidence do not
 enter this recovery path. Only an independently validated response is saved.

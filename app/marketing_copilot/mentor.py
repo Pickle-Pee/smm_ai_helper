@@ -461,18 +461,24 @@ class CaseMentorService:
                         raise
                     # The provider completed and returned a locally rejected answer.
                     # Any timeout or uncertain provider outcome escapes this recovery.
+                    recovery_packet = mentor_structured.qualitative_recovery_packet(
+                        packet, quantity_check=structured_quantity_check,
+                    )
                     raw = await self.model_call(
                         instruction=instruction + (
                             "\nThe previous answer violated the qualitative block contract. Return a complete "
                             "qualitative answer in the requested format. State the decision or recommendation "
                             "using words with no numerical meaning. Leave evidence_id null and text nonempty. "
+                            "Numeric values are omitted from this recovery context. Do not mention or infer "
+                            "any hidden value. Describe the category or condition using the remaining words. "
                             "The server will include any required evidence separately."
                         ),
-                        text=provider_input, response_schema=schema,
+                        text=json.dumps(recovery_packet, ensure_ascii=False),
+                        response_schema=mentor_structured.response_schema({}),
                     )
                     generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
                     paragraphs = mentor_structured.render_answer(
-                        generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                        generated, catalog if coverage is not None else {}, reply_format, quantity_check=structured_quantity_check,
                         coverage=coverage,
                     )
             else:

@@ -109,6 +109,31 @@ def evidence_catalog(packet, *, quantity_check, bounded=True) -> dict[str, Evide
     return catalog
 
 
+_RECOVERY_WORD = re.compile(r"[\w]+", re.UNICODE)
+
+
+def qualitative_recovery_packet(packet, *, quantity_check):
+    """Keep qualitative context for a completed response that quoted a quantity."""
+    def omit_values(value):
+        if isinstance(value, str):
+            return _RECOVERY_WORD.sub(
+                lambda token: "[скрыто]" if contains_quantity(token[0], quantity_check) else token[0], value,
+            )
+        if isinstance(value, list):
+            return [omit_values(item) for item in value]
+        if isinstance(value, dict):
+            return {key: omit_values(item) for key, item in value.items()}
+        return value if isinstance(value, bool) or value is None else "[скрыто]"
+
+    fields = ("accepted_case", "reported_inputs", "feedback", "dialogue")
+    return {
+        "current_question": packet["current_question"],
+        "trust": packet["trust"],
+        "qualitative_recovery": True,
+        **{key: omit_values(packet[key]) for key in fields},
+    }
+
+
 def response_schema(catalog):
     schema = StructuredMentorGeneration.model_json_schema()
     properties = schema["$defs"]["AnswerBlock"]["properties"]
