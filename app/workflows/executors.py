@@ -14,6 +14,7 @@ from app.services.image_orchestrator import ImageOrchestrator
 from app.services.url_analyzer import UrlAnalyzer
 from app.workflows import quality
 from app.workflows.schemas import AnalysisInput, CreativeInput, MentorInput, RESULT_TYPES, provider_result_schema
+from app.workflows.workspace_image import storage_scope
 
 
 class InsufficientSource(ValueError):
@@ -136,14 +137,19 @@ class MarketingExecutors:
 
     async def _standalone_image(self, item):
         snapshot = item.snapshot
+        scope = getattr(item, "workspace_scope", None)
+        owner = storage_scope(scope) if scope is not None else str(snapshot["telegram_id"])
         result = await self.images.generate(
             platform=snapshot["platform"], use_case=snapshot["use_case"], message=snapshot["message"],
             brand=snapshot["brand"], overlay=snapshot.get("overlay"), variants=snapshot["variants"],
-            user_id=str(snapshot["telegram_id"]), request_id=item.job_id,
+            user_id=owner, request_id=item.job_id,
         )
         image_ids = result.get("image_ids")
         if not image_ids:
             raise ImageGenerationOutcomeUnknown("Image provider returned no image")
+        if scope is not None:
+            return {"schema_version": "web_image_artifact.v1", "run_id": item.run_id, "step": "image",
+                    "image_ids": image_ids, "preset_id": result["preset_id"], "size": result["size"]}
         return {
             "schema_version": "telegram_image_artifact.v1", "run_id": item.run_id, "step": "image",
             "images": [{"image_id": image_id, "url": f"/images/{image_id}.png"} for image_id in image_ids],

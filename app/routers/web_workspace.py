@@ -3,11 +3,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import FileResponse
 
 from app import web_workspace_dto as dto
 from app.db import get_session
 from app.services import web_workspace as threads
 from app.services import workspace_requests as requests
+from app.services import workspace_images as images
 from app.services.web_workspace_mentor import project_mentor
 from app.web_security import WebFailure, WebPrincipal, require_web_session
 
@@ -65,7 +67,13 @@ async def submit(thread_id: UUID, body: dto.SubmitMessage, request: Request, res
         raise WebFailure(503, "temporarily_unavailable")
     uid = principal.user_id
     message_id, context, payload = await requests.prepared(db, uid, thread_id, body, api.reader)
+    job_id = None
+    if body.image is not None:
+        job_id = await images.admit(db, message_id, context, payload)
+        context = None
     await db.commit()
+    if job_id is not None:
+        await images.wake(job_id)
     if not await requests.execute_prepared(api, context, payload):
         await requests.abort_preclaim(db, message_id)
         await db.commit()
@@ -97,6 +105,13 @@ async def get_result(message_id: UUID, request: Request, db: DB, principal: Prin
     result = await requests.execution_result(db, principal.user_id, message_id, graph_reader(request), result_only=True)
     await db.commit()
     return result
+
+
+@router.get("/messages/{message_id}/artifacts/{artifact_id}", response_class=FileResponse)
+async def image_artifact(message_id: UUID, artifact_id: str, db: DB, principal: Principal):
+    path = await requests.authorized_image(db, principal.user_id, message_id, artifact_id)
+    await db.commit()
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 def mentor_runtime(request):

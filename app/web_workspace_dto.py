@@ -64,6 +64,12 @@ class ThreadList(Versioned):
     next_cursor: str | None
 
 
+class WorkspaceImageOptions(StrictDTO):
+    platform: str = Field(default="auto", min_length=1, max_length=128)
+    use_case: str = Field(default="auto", min_length=1, max_length=128)
+    variants: int = Field(default=1, ge=1, le=3)
+
+
 class SubmittedInput(StrictDTO):
     message: Annotated[str, Field(min_length=1, max_length=12000)]
     context: BusinessContext = Field(default_factory=BusinessContext)
@@ -72,6 +78,14 @@ class SubmittedInput(StrictDTO):
     market_source_urls: list[Url] = Field(default_factory=list, max_length=3)
     market_sources: list[MarketSource] = Field(default_factory=list, max_length=8)
     confirmation: Confirmation | None = None
+    image: WorkspaceImageOptions = Field(default=None)
+
+
+class WorkspaceImageResult(Versioned):
+    kind: Literal["IMAGE"] = "IMAGE"
+    artifact_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=3)
+    preset_id: str
+    size: str = Field(pattern=r"^[1-9][0-9]*x[1-9][0-9]*$")
 
 
 class UserMessage(StrictDTO):

@@ -11,9 +11,11 @@ from app.marketing_copilot.api_contracts import ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import web_workspace as threads
+from app.services import workspace_images as images
 from app.services import workspace_results as results
 from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceExecutionContext, WorkspaceScope, build_execution_context
 from app.web_security import WebFailure
+from app.workflows.schemas import StartImageRequest
 
 
 async def lock_thread(db, uid, thread_id, minimum="viewer"):
@@ -34,7 +36,14 @@ async def latest_message(db, thread_id):
 async def prepared(db, uid, thread_id, body, reader):
     submitted = body.model_dump(mode="json", exclude={"request_key", "revision"}, exclude_unset=True)
     try:
-        payload = ExecuteRequest.model_validate({**submitted, "request_key": body.request_key})
+        if body.image is not None:
+            if not settings.WEB_WORKSPACE_IMAGES_ENABLED:
+                raise WebFailure(403, "feature_disabled")
+            if body.revision != 1 or set(submitted) - {"message", "image"}:
+                raise WebFailure(422, "invalid_request")
+            payload = StartImageRequest(request_key=body.request_key, message=body.message, **body.image.model_dump())
+        else:
+            payload = ExecuteRequest.model_validate({**submitted, "request_key": body.request_key})
     except ValidationError:
         raise WebFailure(422, "invalid_request") from None
     thread, _, access = await lock_thread(db, uid, thread_id, "editor")
@@ -142,6 +151,18 @@ async def request_message(db, message_id):
     return message
 
 
+async def authorized_image(db, uid, message_id, artifact_id):
+    message = await request_message(db, message_id)
+    await lock_thread(db, uid, message.thread_id)
+    snap = await results.snapshot_for(db, message)
+    if snap is None or snap.kind != "IMAGE":
+        raise WebFailure(404, "not_found")
+    image = results.read_image_snapshot(snap)
+    if artifact_id not in image.artifact_ids:
+        raise WebFailure(404, "not_found")
+    return images.artifact_path(message, artifact_id)
+
+
 async def resolve_key(db, uid, thread_id, key):
     message_id = await db.scalar(select(WorkspaceMessage.id).where(
         WorkspaceMessage.thread_id == thread_id, WorkspaceMessage.author_id == uid,
@@ -164,10 +185,11 @@ async def execution_result(db, uid, message_id, reader, *, result_only=False):
         raise WebFailure(409, "result_not_ready")
     user = await user_message(db, uid, message, outcome)
     action = author_action(outcome, user.author.is_self, user.is_latest_revision)
+    timeout = settings.WORKFLOW_TIMEOUT_SECONDS if message.input_json.get("image") is not None else settings.GRAPH_TIMEOUT_SECONDS
     return dto.MessageResult(thread_id=thread.id, project_id=thread.project_id, state=outcome.state,
         next_action=action, poll_after_ms=2000 if action == "poll" else None,
         running_overdue=(outcome.state == "running" and datetime.now(timezone.utc) - message.created_at >
-                         timedelta(seconds=settings.GRAPH_TIMEOUT_SECONDS + 30)),
+                         timedelta(seconds=timeout + 30)),
         user_message=user, live_run=outcome.live,
         assistant_message=results.assistant_message(outcome.snapshot, message, user.author) if outcome.snapshot else None)
 

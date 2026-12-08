@@ -15,6 +15,7 @@ from app.marketing_copilot.service import identity
 from app.models import MarketingRun, WorkspaceMessage, WorkspaceResultSnapshot
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
 from app.services.workspace_execution import SCOPE_KEY
+from app.services import workspace_images as images
 from app.web_security import WebFailure
 
 RECOVERY_WINDOW = timedelta(days=7)
@@ -68,6 +69,17 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
     saved = await snapshot_for(db, message)
     if saved is not None:
         return Outcome(saved.state, snapshot=saved)
+    if message.core_claimed and message.input_json.get("image") is not None:
+        state, run = await images.inspect(db, message)
+        if state == "completed" and project:
+            artifact = await images.image_ids(db, run)
+            payload = dto.WorkspaceImageResult(
+                artifact_ids=artifact["image_ids"], preset_id=artifact["preset_id"], size=artifact["size"],
+            ).model_dump(mode="json")
+            saved = await store_snapshot(db, message, state, "IMAGE", payload, run, graph=True)
+            return Outcome(state, snapshot=saved)
+        return Outcome(state)
+
     receipt = await db.get(MarketingRun, ExecutionStore.workspace_identity(
         message.author_id, message.request_key, message.revision))
     scope = (message.generation_context or {}).get("scope")
@@ -131,6 +143,8 @@ def project_snapshot(snapshot, request, author):
         elif schema == "copilot_api.v1" and kind in {"DIRECT_RESULT", "MODULE_RESULT", "NEEDS_INPUT"}:
             if RESPONSE.validate_json(json.dumps(snapshot.payload)).kind != kind:
                 raise ValueError("Wrong result kind")
+        elif schema == "web_api.v2" and kind == "IMAGE":
+            dto.WorkspaceImageResult.model_validate(snapshot.payload)
         elif schema == "web_api.v2" and kind == "UNSUPPORTED":
             if snapshot.payload != UNSUPPORTED:
                 raise ValueError("Wrong unsupported payload")
@@ -138,15 +152,25 @@ def project_snapshot(snapshot, request, author):
             raise WebFailure(409, "result_format_unsupported")
     except (ValueError, ValidationError):
         raise WebFailure(503, "result_unreadable") from None
+    source_kind = "workflow_run" if kind == "IMAGE" else ("graph_run" if snapshot.run_id else "receipt")
     return {
         "id": snapshot.id, "message_id": snapshot.assistant_id, "envelope_version": 1, "result_kind": kind,
         "stored": {"schema_version": schema, "payload_sha256": snapshot.payload_hash, "writer_version": snapshot.writer_version},
-        "provenance": {"source_kind": "graph_run" if snapshot.run_id else "receipt", "run_id": snapshot.run_id,
+        "provenance": {"source_kind": source_kind, "run_id": snapshot.run_id,
                        "request_key": request.request_key, "revision": request.revision, "author_user_id": request.author_id,
                        "source_completed_at": snapshot.source_completed_at, "materialized_at": snapshot.created_at},
         "author": author.model_dump(), "presentation": {"schema_version": schema, "decoder": f"{schema}/{kind}",
                                                        "upcasters": [], "payload": snapshot.payload},
     }
+
+
+def read_image_snapshot(snapshot):
+    if canonical_hash(snapshot.payload) != snapshot.payload_hash:
+        raise WebFailure(503, "result_corrupted")
+    try:
+        return dto.WorkspaceImageResult.model_validate(snapshot.payload)
+    except ValidationError:
+        raise WebFailure(503, "result_unreadable") from None
 
 
 def assistant_message(snapshot, request, author):

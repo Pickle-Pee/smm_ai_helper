@@ -18,6 +18,8 @@ from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import next_step
 from app.services.telegram_brand_selection import SelectedBrandContext, require_generation_reference
 from app.services.job_persistence_service import JobPersistenceService
+from app.services.workspace_execution import SCOPE_KEY, require_scope
+from app.workflows.workspace_image import WORKSPACE_IMAGE, run_id as workspace_image_id
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.telegram_request_identity import CHAT_EXECUTION, COPILOT_EXECUTION, IMAGE_WORKFLOW, execution_record_id, image_workflow_id
 from app.workflows.schemas import BusinessInput, StartImageRequest, StartRequest
@@ -69,6 +71,7 @@ class WorkItem:
     snapshot: dict
     artifacts: dict
     web_brand_reference: dict | None = None
+    workspace_scope: dict | None = None
 
 
 class MarketingWorkflowService:
@@ -149,6 +152,25 @@ class MarketingWorkflowService:
                     job_id = await self._enqueue(session, run, "analysis")
         await self._wake(job_id)
         return await self.status(actor, run_id)
+
+    async def enqueue_workspace_image(self, db, message, context, payload: StartImageRequest):
+        """The Web caller holds the admission locks and commits the message and job together."""
+        scope = context.scope
+        await require_scope(db, scope.owner_id, scope)
+        provenance = scope.model_dump(mode="json")
+        identifier = workspace_image_id(scope.owner_id, scope.request_key)
+        raw = payload.model_dump(mode="json", exclude={"request_key"}, exclude_none=True)
+        run = MarketingRun(run_id=identifier, user_id=scope.owner_id, workflow_type=WORKSPACE_IMAGE,
+                           status="queued", input_json={**raw, "brand": context.brand, SCOPE_KEY: provenance},
+                           state_json={"request": raw})
+        db.add(run)
+        await db.flush()
+        job_id = await self._enqueue(db, run, "image")
+        message.core_claimed = True
+        return job_id
+
+    async def wake_workspace_image(self, job_id):
+        await self._wake(job_id)
 
     async def start_image(self, actor: int, request: StartImageRequest, brand: dict | SelectedBrandContext):
         job_id = None
@@ -331,7 +353,8 @@ class MarketingWorkflowService:
             artifacts = (await session.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == run.run_id))).all()
             return WorkItem(job.job_id, run.run_id, job.workflow_step, lease.claim_token,
                             copy.deepcopy(run.input_json), {a.artifact_key: copy.deepcopy(a.payload_json) for a in artifacts},
-                            copy.deepcopy(run.state_json.get("web_brand_reference")))
+                            copy.deepcopy(run.state_json.get("web_brand_reference")),
+                            copy.deepcopy(run.input_json[SCOPE_KEY]) if run.workflow_type == WORKSPACE_IMAGE else None)
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.token)
@@ -399,6 +422,8 @@ class MarketingWorkflowService:
             if active is None:
                 return False
             lease, job, run = active
+            if run.workflow_type == WORKSPACE_IMAGE:
+                await require_scope(session, run.user_id, run.input_json[SCOPE_KEY])
             session.add(MarketingArtifact(run_id=item.run_id, artifact_key=item.step,
                                            artifact_type=artifact["schema_version"], step=item.step, payload_json=artifact))
             await self.jobs.transition_job(session, job.job_id, job.version, JobStatus.SUCCEEDED,
@@ -407,7 +432,8 @@ class MarketingWorkflowService:
                           "mentor": "completed", "image": "completed"}[item.step]
             run.error, run.updated_at = None, self.clock().replace(tzinfo=None)
             lease.claim_token = lease.lease_until = None
-            self._deliveries(session, job.job_id, parts)
+            if run.workflow_type != WORKSPACE_IMAGE:
+                self._deliveries(session, job.job_id, parts)
         return True
 
     async def _fail_locked(self, session, lease, job, run, message):
@@ -415,7 +441,8 @@ class MarketingWorkflowService:
         run.status, run.error = "failed", message
         run.updated_at = self.clock().replace(tzinfo=None)
         lease.claim_token = lease.lease_until = None
-        self._deliveries(session, job.job_id, [{"kind": "text", "text": f"Проект {run.run_id}: {message}"}])
+        if run.workflow_type != WORKSPACE_IMAGE:
+            self._deliveries(session, job.job_id, [{"kind": "text", "text": f"Проект {run.run_id}: {message}"}])
 
     async def fail(self, item, *, retryable: bool, message: str):
         async with self.sessions() as session, session.begin():

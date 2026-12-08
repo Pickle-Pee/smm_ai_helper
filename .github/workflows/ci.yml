@@ -120,7 +120,7 @@ jobs:
               tests/test_telegram_copilot.py tests/test_telegram_copilot_postgresql.py \
               tests/test_telegram_responses_integration_postgresql.py tests/test_responses_governance_postgresql.py \
               tests/test_case_mentor.py tests/test_case_mentor_postgresql.py tests/test_telegram_case_mentor.py \
-              tests/test_web_workspace_postgresql.py tests/test_web_workspace_graph_postgresql.py tests/test_web_workspace_requests_postgresql.py \
+              tests/test_web_workspace_postgresql.py tests/test_web_workspace_graph_postgresql.py tests/test_web_workspace_requests_postgresql.py tests/test_web_workspace_images_postgresql.py \
               tests/test_case_mentor_dialogue_postgresql.py tests/test_copilot_sync_replay_postgresql.py \
               tests/test_project_history.py tests/test_project_history_postgresql.py tests/test_project_context_api.py \
               tests/test_project_context_postgresql.py tests/test_new_chat_isolation_postgresql.py \

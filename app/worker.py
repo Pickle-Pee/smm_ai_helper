@@ -16,6 +16,7 @@ from app.llm.provider_admission import check_provider_admission
 from app.logging import setup_logging
 from app.orchestration_runtime.composition import build_production_graph_runtime
 from app.services.telegram_brand_selection import SelectionUnavailable, selected_brand_provider
+from app.services.workspace_execution import WorkspaceAccessChanged, workspace_provider
 from app.workflows.executors import MarketingExecutors, InsufficientSource, InvalidModelOutput
 from app.workflows.presentation import delivery_parts
 from app.workflows.queue import RedisWakeups, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
@@ -49,14 +50,17 @@ class MarketingWorker:
             boundary = selected_brand_provider(
                 item.snapshot["telegram_id"], item.web_brand_reference, sessions=self.service.sessions,
             ) if getattr(item, "web_brand_reference", None) is not None else nullcontext()
+            scope = getattr(item, "workspace_scope", None)
+            if scope is not None:
+                boundary = workspace_provider(self.service.sessions, scope["owner_id"], scope)
             with boundary:
                 await check_provider_admission()
                 async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
                     before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
                     with responses_receipts(self.service.responses_hooks(item)):
                         artifact = await self.executors.execute(item, before_image=before_image)
-            await self.service.finish(item, artifact, delivery_parts(artifact))
-        except SelectionUnavailable:
+            await self.service.finish(item, artifact, [] if scope is not None else delivery_parts(artifact))
+        except (SelectionUnavailable, WorkspaceAccessChanged):
             await self.service.fail(item, retryable=False, message="web_brand_changed")
         except (InsufficientSource, InvalidModelOutput) as exc:
             await self.service.fail(item, retryable=False, message=str(exc))

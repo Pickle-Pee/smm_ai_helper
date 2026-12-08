@@ -116,6 +116,14 @@ class ImageOrchestrator:
 
         return None
 
+    @staticmethod
+    def resolve_workspace_image_path(image_id: str, *, owner: str) -> Optional[Path]:
+        if not re.fullmatch(r"[0-9a-f]{32}", image_id):
+            return None
+        folder = hashlib.sha256(owner.encode()).hexdigest()
+        candidate = Path(settings.IMAGE_STORAGE_PATH) / folder / f"{image_id}.png"
+        return candidate if candidate.is_file() else None
+
     async def _get_background(self, prompt: str, generation_size: str, *, user_id: str) -> bytes:
         await check_provider_admission()
         return await generate_image(
