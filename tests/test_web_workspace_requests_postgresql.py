@@ -86,7 +86,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     csrf = await browser.get("/v2/auth/csrf")
                     assert csrf.status_code == 200
                     browser.headers["X-CSRF-Token"] = csrf.json()["csrf_token"]
-                monkeypatch.setattr(app.state, "copilot_api", composition(), raising=False)
+                monkeypatch.setitem(app.state._state, "copilot_api", composition())
                 created = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
                 assert created.status_code == 201 and created.json()["permissions"]["can_submit"], created.text
                 thread = created.json()["id"]
@@ -114,7 +114,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
                 # Recover in a new composition without resubmitting to the interpreter.
                 restarted = composition()
-                monkeypatch.setattr(app.state, "copilot_api", restarted)
+                app.state.copilot_api = restarted
                 if kind == "graph":
                     assert first.json()["state"] == "running"
                     assert first.json()["next_action"] == "poll"
