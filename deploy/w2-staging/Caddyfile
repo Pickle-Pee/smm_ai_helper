@@ -3,6 +3,10 @@
 	auto_https disable_redirects
 }
 
+http://:8025 {
+	reverse_proxy staging-mail:8025
+}
+
 https://{$STAGING_HOST}:443 {
 	tls /run/staging-edge/tls.crt /run/staging-edge/tls.key
 	header X-Robots-Tag "noindex, nofollow"

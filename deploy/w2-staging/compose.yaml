@@ -127,8 +127,6 @@ services:
     volumes:
       - ./secrets/mail:/run/mail:ro
     networks: [data]
-    ports:
-      - "127.0.0.1:${STAGING_MAIL_PORT:-18025}:8025"
     mem_limit: 64m
     cpus: 0.10
     pids_limit: 32
@@ -144,6 +142,7 @@ services:
     networks: [web, data]
     ports:
       - "127.0.0.1:${STAGING_HTTPS_PORT:-18443}:443"
+      - "127.0.0.1:${STAGING_MAIL_PORT:-18025}:8025"
     mem_limit: 64m
     cpus: 0.10
     pids_limit: 32
