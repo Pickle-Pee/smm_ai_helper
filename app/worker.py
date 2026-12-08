@@ -44,9 +44,9 @@ class MarketingWorker:
         if item is None:
             return False
         try:
-            async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS):
+            async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS) as timeout:
                 before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
-                with responses_receipts(self.service.responses_hooks(item)):
+                with responses_receipts(self.service.responses_hooks(item), timeout):
                     artifact = await self.executors.execute(item, before_image=before_image)
             await self.service.finish(item, artifact, delivery_parts(artifact))
         except (InsufficientSource, InvalidModelOutput) as exc:
