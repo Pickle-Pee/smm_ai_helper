@@ -314,3 +314,22 @@ def test_workspace_previous_answer_table_uses_the_most_recent_pair(monkeypatch):
     assert rows["minItems"] == rows["maxItems"] == 3
     assert result["reply"] == "| Момент | Действие |\n| --- | --- |\n| Утро | Дегустация |\n| После | Отзывы |"
     provider.assert_awaited_once()
+
+
+def test_workspace_explicit_point_sends_the_selected_numbered_item(monkeypatch):
+    provider = AsyncMock(return_value=(json.dumps({"reply": "Доставляйте кофе в офисы утром."}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    monkeypatch.setattr("app.services.chat_response_service.qc_shorten", AsyncMock(side_effect=lambda reply: reply))
+    asyncio.run(ChatResponseService().generate(
+        user_message="Подробнее распиши второй пункт",
+        summary="", facts_json={},
+        last_messages=[
+            {"role": "user", "text": "Как продвигать кофейню?"},
+            {"role": "assistant", "text": "1. Абонемент\n2. Доставка кофе в офисы\n3. Дегустации"},
+        ],
+        workspace_dialogue=True,
+    ))
+    request = provider.await_args.kwargs
+    payload = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
+    assert payload["referenced_point"] == {"number": 2, "text": "Доставка кофе в офисы"}
+    assert payload["last_messages"][-1]["text"] == "2. Доставка кофе в офисы"

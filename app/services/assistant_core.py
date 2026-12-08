@@ -21,6 +21,22 @@ from app.services.url_insights import build_url_insights
 _PREVIOUS_ANSWER = re.compile(r"\b(?:предыдущ\w*\s+ответ\w*|previous\s+answer)\b", re.IGNORECASE)
 
 
+_POINT_ORDINALS = {"первый": 1, "второй": 2, "третий": 3, "четвёртый": 4, "четвертый": 4, "пятый": 5}
+_POINT_REFERENCE = re.compile(r"\b(" + "|".join(_POINT_ORDINALS) + r"|[1-9][0-9]?(?:-й)?)\s+пункт\b", re.IGNORECASE)
+_NUMBERED_ITEM = re.compile(r"^[ \t]*(\d{1,2})[.)][ \t]+([^\r\n]+)", re.MULTILINE)
+
+
+def _referenced_reply_point(message, history):
+    reference = _POINT_REFERENCE.search(message)
+    if reference is None or not history or history[-1].get("role") != "assistant":
+        return None
+    ordinal = reference.group(1).casefold().removesuffix("-й")
+    number = int(ordinal) if ordinal.isdecimal() else _POINT_ORDINALS[ordinal]
+    candidates = [text.strip() for item, text in _NUMBERED_ITEM.findall(history[-1]["text"])
+                  if int(item) == number and text.strip()]
+    return {"number": number, "text": candidates[0]} if len(candidates) == 1 else None
+
+
 def _fallback_assistant_payload(raw_text: str) -> Dict[str, Any]:
     t = normalize_plain_text(raw_text or "").strip()
     if not t:
@@ -120,6 +136,11 @@ async def generate_assistant_reply(
             and _PREVIOUS_ANSWER.search(user_message)):
         last_messages = last_messages[-2:]
 
+    referenced_point = _referenced_reply_point(user_message, last_messages) if workspace_dialogue else None
+    if referenced_point is not None:
+        selected = f"{referenced_point['number']}. {referenced_point['text']}"
+        last_messages = [*last_messages[-2:-1], {"role": "assistant", "text": selected}]
+
     # --- 6) основной payload ассистента
     payload = {
         "summary": summary,
@@ -130,6 +151,9 @@ async def generate_assistant_reply(
         "last_messages": last_messages[-8:],
         "strategy_scaffold": scaffold,
     }
+
+    if referenced_point is not None:
+        payload["referenced_point"] = referenced_point
 
     instruction = ASSISTANT_CORE_SYSTEM_PROMPT
     response_format: dict[str, Any] = {"type": "json_object"}
@@ -172,6 +196,8 @@ async def generate_assistant_reply(
             "Ground revisions in the supplied answer and current user-provided constraints. "
             "Use the latest request for intent, scope and output format."
         )
+        if referenced_point is not None:
+            instruction += " The server has selected referenced_point from the previous answer. Address that exact item."
     messages = [
         {"role": "system", "content": instruction},
         {"role": "user", "content": "INPUT_JSON:\n" + json.dumps(payload, ensure_ascii=False)},
