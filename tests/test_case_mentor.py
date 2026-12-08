@@ -63,8 +63,12 @@ def case():
     ("Начните с текущего канала. Затем сравните качество заявок.", False),
 ])
 @pytest.mark.parametrize("lane", ["native", "selected", "revoked"])
-def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, lane, monkeypatch):
-    question = MentorQuestion(request_key="format-change", question="Теперь ответь одним предложением.")
+@pytest.mark.parametrize("question_text,single_action", [
+    ("Теперь ответь одним предложением.", False),
+    ("Дай один совет одним предложением.", True),
+])
+def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, lane, question_text, single_action, monkeypatch):
+    question = MentorQuestion(request_key="format-change", question=question_text)
     model = AsyncMock(return_value=json.dumps({"focus": "verification", "paragraphs": [reply],
                                              "source_sections": ["verification"], "unknowns": []}))
     service = CaseMentorService(None, None, model_call=model)
@@ -92,7 +96,10 @@ def test_mentor_enforces_new_format_before_saving_answer(reply, accepted, lane, 
         with pytest.raises(ProviderUnavailable):
             asyncio.run(service.question(1, "a" * 64, question))
         assert service._finish_question.await_args.args[-1] is None
-    assert "Use exactly one sentence" in model.await_args.kwargs["instruction"]
+    instruction = model.await_args.kwargs["instruction"]
+    assert "Use exactly one sentence" in instruction
+    assert ("State exactly one action the user can take" in instruction) is single_action
+    assert ("recommend one next action to resolve the uncertainty" in instruction) is single_action
     model.assert_awaited_once()
     assert json.loads(model.await_args.kwargs["text"]) == packet
     assert admission.await_count == (0 if lane == "native" else 1)

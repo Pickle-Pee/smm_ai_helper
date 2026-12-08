@@ -139,6 +139,35 @@ def test_canonical_callbacks_fit_telegram_even_maximum_binding_version(public_id
     assert int(data.split(":")[3], 36) == 2**63 - 2
 
 
+def test_new_confirms_an_unsubmitted_source_draft_before_switching(monkeypatch):
+    fake = OfflineProjects()
+    request = fake.request
+
+    async def draft_request(method, path, actor, *, payload=None):
+        result = await request(method, path, actor, payload=payload)
+        if path.startswith("/projects/context?") and fake.version == 0:
+            result["draft"] = {"public_id": "g:" + RID, "request_key": None}
+        return result
+
+    monkeypatch.setattr(backend, "request", draft_request)
+
+    async def check():
+        state = context()
+        await state.update_data(remembered="pending input")
+        await nav.new_request(message(), state)
+        assert fake.version == 0
+        assert (await state.get_data())["remembered"] == "pending input"
+        await nav.navigation_callback(click("pn:new:0:source"), state)
+        assert fake.version == 1
+        assert await state.get_data() == {}
+        await nav.navigation_callback(click("pn:new:0:source"), state)
+        assert fake.version == 1
+        assert len([call for call in fake.calls if call[0] == "POST"]) == 1
+        assert not fake.generations
+
+    asyncio.run(check())
+
+
 def test_card_is_read_only_and_stale_activation_cannot_switch_back(monkeypatch):
     fake = OfflineProjects()
     monkeypatch.setattr(backend, "request", fake.request)

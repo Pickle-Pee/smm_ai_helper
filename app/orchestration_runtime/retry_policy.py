@@ -29,7 +29,7 @@ def reserve(policy, fields):
     # it after a crash is also unsafe; accepted artifacts bypass model execution.
     if any(not (
         not c.get("retry_decision", "").startswith("stop_") and (
-            c["outcome"] == "http_error" and c.get("http_status") in {429, 500, 502, 503, 504}
+            c["outcome"] == "http_error" and c.get("http_status") == 429
             or c["outcome"] == "rejected" and c.get("failure_reason") == "incomplete_empty_max_output_tokens")
     ) for c in node_calls):
         raise RetryGovernanceError("previous_outcome_requires_owner_decision")
@@ -48,13 +48,15 @@ def complete(policy, receipt):
             or call.get("operation") != receipt.get("operation")
             or call.get("node_id") != receipt.get("node_id")):
         raise RetryGovernanceError("invalid_provider_receipt")
-    call.update(receipt)
-    call["outcome"] = "unknown" if receipt["outcome_unknown"] else receipt["outcome"]
+    status = receipt.get("http_status")
+    # A gateway or server error can arrive after the upstream accepted the POST.
+    unknown = receipt["outcome_unknown"] or (status is not None and status >= 500)
+    call.update(receipt, outcome_unknown=unknown, outcome="unknown" if unknown else receipt["outcome"])
     return policy
 
 
 def decision(exc):
-    """One owner decides; transport loss and HTTP 408 always stop automatically."""
+    """Leave ambiguous transport, timeout and server outcomes to the owner."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -67,9 +69,9 @@ def decision(exc):
             return False, "stop_unknown_outcome"
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            retry = status in {429, 500, 502, 503, 504}
+            retry = status == 429
             return retry, "retry_explicit_http" if retry else (
-                "stop_unknown_outcome" if status == 408 else "stop_http")
+                "stop_unknown_outcome" if status == 408 or status >= 500 else "stop_http")
         # Contract failures are terminal even when their cause was transient.
         if isinstance(exc, (ValueError, RuntimeContractError, ModuleExecutionContractError, ExecutorOutputError)):
             return False, "stop_contract"

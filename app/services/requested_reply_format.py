@@ -136,7 +136,13 @@ class RequestedReplyFormat:
     def instructions(self, *, structured_action: bool = False) -> str:
         parts = []
         if self.one_action:
-            parts.append("Give exactly one concrete action or priority. Any requested bullets must explain or implement that same action.")
+            parts.append(
+                "State exactly one action the user can take. When asked to choose, name the option you "
+                "recommend and what to do with it. A comparison, a list of advantages, or an explanation "
+                "without a recommended action does not fulfill a request for advice. If the evidence is "
+                "insufficient to pick a winner, recommend one next action to resolve the uncertainty. "
+                "Any requested bullets must support the same action."
+            )
         if self.sentences is not None:
             parts.append("Use exactly one sentence." if self.sentences == 1
                          else f"Use exactly {self.sentences} sentences.")
