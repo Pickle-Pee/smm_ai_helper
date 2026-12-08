@@ -10,7 +10,9 @@ from app.models import Base
 
 config = context.config
 
-if config.config_file_name is not None:
+# Programmatic migrations run in a caller-owned process. Keep its handlers and
+# application loggers intact when Alembic is used as a library.
+if config.config_file_name is not None and config.cmd_opts is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
