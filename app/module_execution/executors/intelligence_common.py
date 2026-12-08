@@ -27,7 +27,7 @@ class IntelligenceExecutor(BaseExecutor):
     def build_result(self, request, output, evidence, parents):
         # Code-added support/limitations must retain the same bounded wire shape.
         try:
-            self.output_type.model_validate(output.model_dump())
+            self.output_type_for(request, evidence).model_validate(output.model_dump())
         except ValidationError:
             raise ResultContractError(ResultFailureRule.POST_MUTATION_PYDANTIC_INVALID) from None
         names = [s.output_name for s in output.outputs]

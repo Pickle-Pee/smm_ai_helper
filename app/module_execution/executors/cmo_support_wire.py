@@ -137,7 +137,7 @@ def _outputs(expected_outputs, definitions):
 
 
 def support_selection_wire_schema(canonical_schema, expected_outputs, evidence_ids, parent_ids, catalog,
-                                  source_choices=None, owner_terms=None):
+                                  source_choices=None, owner_terms=None, *, calendar_weeks=None):
     """Generate full closed boolean selections, not model-owned citation arrays."""
     try:
         aliases = support_selection_catalog(evidence_ids, parent_ids)
@@ -199,11 +199,19 @@ def support_selection_wire_schema(canonical_schema, expected_outputs, evidence_i
         diagnoses = demo_diagnosis_choices(source_choices) if "strategic_diagnosis" in names else {}
         if diagnoses:
             definitions[DIAGNOSIS_DEFINITION] = source_diagnosis_statement_schema(definitions[STATEMENTS[1]], diagnoses)
+        if calendar_weeks is not None:
+            if ("roadmap" not in names or type(calendar_weeks) is not int or not 1 <= calendar_weeks <= 12
+                    or "CalendarRoadmapStatement" not in definitions):
+                _fail()
+            calendar = deepcopy(definitions[STATEMENTS[1]])
+            calendar["properties"]["items"].update(minItems=calendar_weeks, maxItems=calendar_weeks)
+            definitions["CalendarRoadmapStatement"] = calendar
         schema["properties"]["outputs"] = {
             "type": "object", "properties": {name: {"$ref": "#/$defs/" + (
                 STATEMENTS[0] if name == "main_growth_constraint" else
                 TRADEOFFS_DEFINITION if name == "trade_offs" else
                 RISKS_DEFINITION if name == "risks" else
+                "CalendarRoadmapStatement" if name == "roadmap" and calendar_weeks is not None else
                 DIAGNOSIS_DEFINITION if name == "strategic_diagnosis" and diagnoses else
                 BET_DEFINITION if name == "strategic_bets" and bets else STATEMENTS[1])} for name in names},
             "required": list(names), "additionalProperties": False}
@@ -217,7 +225,7 @@ def support_selection_wire_schema(canonical_schema, expected_outputs, evidence_i
 
 
 def decode_support_selection_wire(payload, canonical_schema, expected_outputs, evidence_ids, parent_ids, catalog,
-                                  source_choices=None, owner_terms=None):
+                                  source_choices=None, owner_terms=None, *, calendar_weeks=None):
     """Decode explicit typed source sets, including explicitly selected quote pairs.
 
     Canonical arrays are absent and forbidden in wire input. Overlapping explicit
@@ -231,7 +239,7 @@ def decode_support_selection_wire(payload, canonical_schema, expected_outputs, e
         source_choices = {} if source_choices is None else source_choices
         owner_terms = {} if owner_terms is None else owner_terms
         wire_schema = support_selection_wire_schema(canonical_schema, names, evidence_ids, parent_ids, catalog,
-                                                    source_choices, owner_terms)
+                                                    source_choices, owner_terms, calendar_weeks=calendar_weeks)
         bets = owner_bet_choices(source_choices, owner_terms) if "strategic_bets" in names else {}
         diagnoses = demo_diagnosis_choices(source_choices) if "strategic_diagnosis" in names else {}
         if type(payload) is not dict or not Draft202012Validator(wire_schema).is_valid(payload):

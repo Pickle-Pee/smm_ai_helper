@@ -4,6 +4,7 @@ from copy import deepcopy
 import logging
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
+from app.marketing_orchestrator.strategy import CALENDAR_WEEKS, FUNNEL_REPORT, requested_calendar_weeks
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -13,7 +14,7 @@ from .common import (
 )
 from .support_schema import SupportRequirement, support_response_schema
 from .intelligence_common import IntelligenceExecutor
-from .intelligence_schemas import StrategyOutput
+from .intelligence_schemas import CalendarStrategyOutput, StrategyOutput
 from .numeric_grounding import (
     validate_numeric_context, context_attribution, numeric_quote_catalog,
     bind_numeric_context_citations,
@@ -44,7 +45,10 @@ Every material finding needs first-party support or parent claims. When upstream
 findings are available, cite material parents in each strategic output.
 Give one main_growth_constraint hypothesis with exactly one item, and at most three
 items per other output: priorities, trade-offs, resource priorities, bets, roadmap,
-risks and decision triggers. Roadmap items are hypotheses/recommendations supported
+risks and decision triggers. When the server supplies requested_calendar_weeks, return
+exactly that many distinct chronological roadmap items. The three-item limit still applies
+to other outputs. Budget, time and business goal constrain proposed actions. The server
+adds week numbers. Roadmap items are hypotheses/recommendations supported
 by the same cited parents and assumptions. No generic catalogue of marketing advice.
 Missing economics means unknown profitability and resource affordability, not a
 license to invent budgets or unit economics. No new market/economic facts.
@@ -136,7 +140,18 @@ TERMS bet); never restate, shorten or negate it. To plan clarifying equipment
 terms in an item, choose one exact listed equipment-plan sentence.
 Keep all original strategy, numerical grounding and uncertainty requirements."""
 
+    def output_type_for(self, request, evidence):
+        return CalendarStrategyOutput if requested_calendar_weeks(request.context_packet) is not None else StrategyOutput
+
     def model_input_for(self, request, data, evidence, parents):
+        data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
+                                         if fact["label"] != FUNNEL_REPORT]
+        horizon = requested_calendar_weeks(request.context_packet)
+        if horizon is not None:
+            data = {**data, "requested_calendar_weeks": horizon,
+                    "calendar_requirement": "Give one distinct chronological roadmap action per requested week, "
+                    "overriding the three-item limit for that section only. Respect the user's budget, time and goal. "
+                    "Include practical checkpoints where possible. The server numbers the weeks."}
         if self._support_selection_wire:
             evidence = tuple(evidence)
             aliases = support_selection_catalog((e.record.evidence_id for e in evidence), parents)
@@ -173,7 +188,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         return support_selection_wire_schema(validation_schema, request.expected_outputs,
             (e.record.evidence_id for e in evidence), parents, catalog,
             source_selection_catalog(evidence, aliases["evidence"]),
-            owner_terms_catalog(evidence, aliases["evidence"], catalog))
+            owner_terms_catalog(evidence, aliases["evidence"], catalog),
+            calendar_weeks=requested_calendar_weeks(request.context_packet))
 
     def decode_wire_payload(self, request, payload, evidence):
         evidence = tuple(evidence)
@@ -185,7 +201,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         aliases = support_selection_catalog(evidence_ids, parents)
         return decode_support_selection_wire(payload, canonical, request.expected_outputs,
             evidence_ids, parents, catalog, source_selection_catalog(evidence, aliases["evidence"]),
-            owner_terms_catalog(evidence, aliases["evidence"], catalog))
+            owner_terms_catalog(evidence, aliases["evidence"], catalog),
+            calendar_weeks=requested_calendar_weeks(request.context_packet))
 
     def provider_schema_for(self, request, validation_schema):
         if self._support_selection_wire:
@@ -193,7 +210,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             return language_projection(deepcopy(validation_schema), request)
         # Reuse the exact quotation selector without enabling catalog advice or
         # citation binding. The original local schema/gates remain authoritative.
-        evidence = first_party_evidence(request, scoped_facts(request))
+        evidence = first_party_evidence(request, self.business_facts(request))
         catalog = numeric_quote_catalog({e.record.evidence_id: e for e in evidence}, parent_claims(request))
         return cmo_provider_schema(validation_schema, catalog)
 
@@ -218,12 +235,16 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         early = self.prepare(request)
         if early is not None:
             return early
-        facts = scoped_facts(request)
+        facts = self.business_facts(request)
         if not facts_for(facts, "business_goal"):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, "Explicit business_goal required")
         if not any(facts_for(facts, k) for k in ("known_business_context", "known_business_context.", "product", "product_or_category")):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, "Known business/product decision object required")
         return await self.generate(request, first_party_evidence(request, facts))
+
+    @staticmethod
+    def business_facts(request):
+        return tuple(f for f in scoped_facts(request) if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT})
 
     def build_result(self, request, output, evidence, parents):
         from .downstream_fidelity import (
@@ -231,7 +252,13 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         )
 
         local = {item.record.evidence_id: item for item in evidence}
+        horizon = requested_calendar_weeks(request.context_packet)
         for statement in output.outputs:
+            if statement.output_name == "roadmap" and horizon is not None:
+                if len(statement.items) != horizon or len({item.strip().casefold() for item in statement.items}) != horizon:
+                    raise ValueError("Roadmap must contain one distinct action per requested week")
+            elif len(statement.items) > 3:
+                raise ValueError("Unexpected extended strategic action list")
             owner, demo = selected_sources(statement, local)
             comparisons = comparison_quotes(request, statement)
             for text in (statement.text, *statement.items):

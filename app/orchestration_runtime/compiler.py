@@ -109,7 +109,7 @@ def validate_compiled_plan(plan, executors=None):
         strategy_topology(plan.nodes, plan.dependencies, plan.limitations)
         research_nodes = external_research_nodes(plan.nodes)
         for node in plan.nodes:
-            required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO}
+            required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO, ModuleId.CREATOR}
             if optional(node) == required and node.node_id not in research_nodes:
                 raise CompilationError("invalid strategy failure policy")
             expected = _STRATEGY_KEYS_BY_REGISTRY[plan.registry_version][1:] if node.module_id is ModuleId.POSITIONING else (
@@ -171,7 +171,7 @@ class PlanCompiler:
             if any(not i.present and i.classification.value in {"REQUIRED", "BLOCKING"} for i in node.scoped_inputs):
                 raise CompilationError("missing blocking input")
             node_type = CompiledExecutionNodeV2 if plan.scenario_key == "strategy_builder_v1" else CompiledExecutionNode
-            required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO} or node.node_id in required_research
+            required = node.module_id in {ModuleId.POSITIONING, ModuleId.VIRTUAL_CMO, ModuleId.CREATOR} or node.node_id in required_research
             policy = {}
             if node_type is CompiledExecutionNodeV2:
                 policy["failure_mode"] = NodeFailureMode.REQUIRED if required else NodeFailureMode.OPTIONAL

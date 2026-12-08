@@ -46,8 +46,9 @@ def qualitative_cmo_schema(schema):
             _qualitative_text(properties.get("text"), 4000)
             items = properties["items"]
             context = properties["numeric_context"]
+            calendar = properties["output_name"].get("const") == "roadmap"
             if (items.get("type") != "array" or items.get("minItems") != 1
-                    or items.get("maxItems") not in (1, 3)
+                    or items.get("maxItems") not in ((1, 12) if calendar else (1, 3))
                     or context.get("type") != "array"
                     or context.get("items") != {"$ref": "#/$defs/NumericContext"}
                     or context.get("maxItems") != 3 or context.get("minItems", 0) != 0):

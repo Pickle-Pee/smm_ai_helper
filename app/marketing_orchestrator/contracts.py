@@ -164,8 +164,16 @@ class RequestInterpretation:
     constraints: tuple[str, ...] = ()
     requested_module: str | ModuleId | None = None
     scenario_key: str | None = None
+    ready_post_requested: bool = False
+    calendar_weeks: int | None = None
+    funnel_report: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
+            raise _error("ready_post_requested", "requires strategy planning")
+        if self.calendar_weeks is not None and (type(self.calendar_weeks) is not int or not 1 <= self.calendar_weeks <= 12
+                                                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("calendar_weeks", "requires a strategy horizon of one to twelve weeks")
         for name in ("requested_output", "decision_goal", "business_goal", "intent", "object", "depth", "mode"):
             value = getattr(self, name)
             if type(value) is not str or not value.strip():
@@ -176,6 +184,9 @@ class RequestInterpretation:
             "constraints",
             _strings(self.constraints, "constraints"),
         )
+        object.__setattr__(self, "funnel_report", _strings(self.funnel_report, "funnel_report"))
+        if self.funnel_report and (self.scenario_key != "strategy_builder_v1" or len(self.funnel_report) > 10):
+            raise _error("funnel_report", "requires a bounded strategy report")
         if (self.requested_module is None) == (self.scenario_key is None):
             raise _error("selector", "exactly one requested_module or scenario_key is required")
         if self.requested_module is not None and type(self.requested_module) not in (str, ModuleId):

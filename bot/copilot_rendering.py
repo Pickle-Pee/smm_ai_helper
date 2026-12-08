@@ -143,6 +143,8 @@ def run(value: dto.RunResponse) -> list[str]:
             section = getattr(value.strategy, key)
             context = "\n" + bullets(section.numeric_context) if section.numeric_context else ""
             messages.append(f"{label}\n{section.text}\n{bullets(section.items)}{context}")
+    if value.strategy and value.strategy.funnel_report:
+        messages.append("Расчёт по воронке\n" + bullets(value.strategy.funnel_report))
     if value.experiments:
         messages.append("Эксперименты — отдельный план проверки гипотез")
         for experiment in value.experiments.designs:

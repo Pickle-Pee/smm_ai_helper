@@ -4,7 +4,8 @@ from urllib.parse import urlsplit, urlunsplit
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
-from app.module_execution.executors.intelligence_schemas import MarketOutput, StrategyOutput, ExperimentsOutput
+from app.module_execution.executors.intelligence_schemas import CalendarStrategyOutput, MarketOutput, StrategyOutput, ExperimentsOutput
+from app.module_execution.executors.market_analysis import market_observation_sources
 from app.module_registry import ModuleId
 from app.product_context.contracts import KnowledgeKind
 from app.product_context.projection import PRODUCT_TRUTH_FIELDS
@@ -31,31 +32,49 @@ def limitations(result, wire):
                               *(item.description for item in result.normalized_result.limitations if item.description)]))[:64]
 
 
+def source_url(evidence):
+    for prefix in ("Observable public page: ", "Observed source page (its assertions are not independently verified): "):
+        if evidence.provenance.startswith(prefix):
+            candidate = evidence.provenance[len(prefix):].split(";", 1)[0]
+            try:
+                validate_url(candidate)
+                parsed = urlsplit(candidate)
+                return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+            except (UnsafeURL, ValueError):
+                return None
+    return None
+
+
 def sources(result):
     values = []
+    observed = (market_observation_sources(result.normalized_result)
+                if result.module_id is ModuleId.MARKET_ANALYSIS else {})
+    for claim in result.normalized_result.claims:
+        for record in observed.get(claim.declared_output_name, ()):
+            url = source_url(record)
+            excerpt = str(claim.value)[:72]
+            if url:
+                label = f'Источник наблюдения «{excerpt}»'
+            else:
+                reference = record.provenance.removeprefix("Supplied source excerpt: ")[:120]
+                label = f'Источник наблюдения «{excerpt}» — {reference} (предоставленный отрывок)'
+            values.append(dto.SourceSummary(label=label, url=url))
     for evidence in result.normalized_result.evidence:
-        provenance = evidence.provenance
-        url = None
-        for prefix in ("Observable public page: ", "Observed source page (its assertions are not independently verified): "):
-            if provenance.startswith(prefix):
-                candidate = provenance[len(prefix):].split(";", 1)[0]
-                try:
-                    validate_url(candidate)
-                    parsed = urlsplit(candidate)
-                    url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-                except (UnsafeURL, ValueError):
-                    pass
+        url = source_url(evidence)
         label = "Public page; published assertions are not independently verified" if url else (
             "Supplied business context; not independently verified" if evidence.source_class.value == "FIRST_PARTY"
             else "Caller-supplied source excerpt; not independently verified")
-        summary = dto.SourceSummary(label=label, url=url)
-        if summary not in values:
-            values.append(summary)
-    return values[:64]
+        values.append(dto.SourceSummary(label=label, url=url))
+    unique = []
+    for value in values:
+        if value not in unique:
+            unique.append(value)
+    return unique[:64]
 
 
-def module_presentation(result):
-    wire = SCHEMAS[result.module_id].model_validate(plain(result.payload))
+def module_presentation(result, *, calendar_weeks=None, funnel_report=()):
+    schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
+    wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
         return dto.Post(**wire.post.model_dump(), limitations=limits)
@@ -73,9 +92,16 @@ def module_presentation(result):
                        if c.support_id == context.support_id and c.quote == context.quote] if claim else []
             attribution = matches[0] if matches and len(set(matches)) == 1 else "unknown"
             return labels[attribution] + " (дословная цитата, не подтверждение вывода): «" + context.quote + "»"
-        sections = {s.output_name.rstrip("."): dto.StrategySection(text=s.text, items=s.items,
-            numeric_context=[quote_label(s, c) for c in s.numeric_context]) for s in wire.outputs}
-        return dto.Strategy(**sections, limitations=limits)
+        sections = {}
+        for statement in wire.outputs:
+            name = statement.output_name.rstrip(".")
+            items = statement.items
+            if name == "roadmap" and calendar_weeks is not None:
+                items = [f"Неделя {week}. {action}" for week, action in enumerate(items, 1)]
+            section = dto.RoadmapSection if name == "roadmap" else dto.StrategySection
+            sections[name] = section(text=statement.text, items=items,
+                numeric_context=[quote_label(statement, item) for item in statement.numeric_context])
+        return dto.Strategy(**sections, funnel_report=list(funnel_report), limitations=limits)
     if result.module_id is ModuleId.EXPERIMENTS:
         return dto.Experiments(designs=[dto.Experiment(**e.model_dump(exclude={"related_strategic_claim_ids"}))
             for e in wire.experiments], limitations=limits)

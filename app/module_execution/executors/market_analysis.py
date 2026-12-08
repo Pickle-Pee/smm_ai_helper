@@ -5,7 +5,7 @@ import re
 from pydantic import ValidationError
 
 from app.marketing_orchestrator.quality_gates.contracts import (
-    BlockingReason, Confidence, EvidenceRecord, EvidenceSourceClass,
+    BlockingReason, ClaimType, Confidence, EvidenceRecord, EvidenceSourceClass,
 )
 from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
@@ -25,6 +25,16 @@ _MAX_OBSERVATION_QUOTES = 64
 _MAX_OBSERVATION_SCHEMA_CHARS = 14000
 
 
+def market_observation_sources(normalized_result):
+    """Resolve directly cited external evidence for accepted market observations."""
+    external = {item.evidence_id: item for item in normalized_result.evidence if item.source_class in {
+        EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY,
+    }}
+    return {claim.declared_output_name: tuple(external[e] for e in claim.evidence_ids if e in external)
+            for claim in normalized_result.claims if claim.claim_type is ClaimType.OBSERVATION
+            and any(e in external for e in claim.evidence_ids)}
+
+
 def has_market_quantity(text: str) -> bool:
     return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
 
@@ -38,7 +48,9 @@ class MarketAnalysisExecutor(IntelligenceExecutor):
 No search, prior model knowledge, fabricated citations or external market facts.
 Define the market before sizing. Preserve primary versus secondary source classes.
 First-party facts describe the company's experience, not the entire market.
-Observations quote supplied support verbatim. Numbers may only occur in verbatim
+Observations quote supplied support verbatim. When a relevant external excerpt supports
+an observation, quote it verbatim and cite its external evidence ID on that observation.
+Keep any interpretation separate. Numbers may only occur in verbatim
 supported statements, never invented TAM/SAM/SOM, growth, share or customer statistics.
 For a statement with a quantity, its entire text must be an exact contiguous quote
 from the cited local evidence value or parent assertion. Preserve the wording,
@@ -161,6 +173,12 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
 
     def validate_statement(self, statement, local, parents):
         super().validate_statement(statement, local, parents, quantity_check=has_market_quantity)
+        if statement.kind == "OBSERVATION":
+            for eid in statement.evidence_ids:
+                item = local[eid]
+                if (item.record.source_class in {EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY}
+                        and (not isinstance(item.value, str) or statement.text not in item.value)):
+                    raise StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)
         external = any(local[e].record.source_class in (
             EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY
         ) for e in statement.evidence_ids)
