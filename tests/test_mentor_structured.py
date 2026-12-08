@@ -134,3 +134,53 @@ def test_impossible_word_limit_does_not_remove_selected_evidence():
     ])
     with pytest.raises(MentorGroundingError, match="structured_reply_format"):
         render_answer(generated, catalog, shape, quantity_check=structured_quantity_check)
+
+
+def test_completed_format_failure_allows_one_retry_with_the_same_scoped_catalog():
+    question = MentorQuestion(request_key="format-recovery", question=(
+        "Какие метрики отслеживать и какой прогноз нельзя обосновать? Ответь одним предложением."
+    ))
+    plan, saved = case()
+    run_id = "a" * 64
+    packet = context_packet(explanation(run_id, plan, saved), [], [], question.question, reported_inputs=[
+        "Цель — 25 заявок за 5 недель.",
+        "Расход 120 000 рублей. В прошлом месяце получили 40 заявок. Часть заявок не проверена.",
+    ])
+    advice = "Отслеживайте стоимость и качество заявок, а достижение цели считайте неподтверждённым."
+
+    async def provider(*, instruction, text, response_schema):
+        data = json.loads(text)
+        if "The complete previous response could not fit" in instruction:
+            blocks = [{"text": advice, "evidence_id": None}]
+        else:
+            blocks = [{"text": advice, "evidence_id": None}, *[
+                {"text": None, "evidence_id": row["evidence_id"]} for row in data["quantity_evidence"]
+            ]]
+        return json.dumps({"focus": "verification", "blocks": blocks})
+
+    model = AsyncMock(side_effect=provider)
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    service._claim_question = AsyncMock(return_value=packet)
+    service._finish_question = AsyncMock()
+    result = asyncio.run(service.question(7, run_id, question))
+    assert result.paragraphs == [advice]
+    assert model.await_count == 2
+    first, retry = model.await_args_list
+    assert first.kwargs["text"] == retry.kwargs["text"]
+    assert first.kwargs["response_schema"] == retry.kwargs["response_schema"]
+
+
+def test_one_sentence_preserves_distinct_customer_wording_and_assessment():
+    from app.marketing_copilot.mentor_structured import StructuredMentorGeneration, render_answer
+    from app.services.requested_reply_format import RequestedReplyFormat
+
+    shape = RequestedReplyFormat.from_text("Подготовь ответ и оцени запрос одним предложением.")
+    blocks = [
+        {"text": "«Спасибо, мы работаем с фотонегативами, стеклянные пластины не принимаем.»", "evidence_id": None},
+        {"text": "Считайте запрос нецелевым для текущего предложения.", "evidence_id": None},
+    ]
+    generated = StructuredMentorGeneration(focus="verification", blocks=blocks)
+    answer, = render_answer(generated, {}, shape, quantity_check=structured_quantity_check)
+    assert shape.accepts(answer)
+    assert answer == ("«Спасибо, мы работаем с фотонегативами, стеклянные пластины не принимаем» — "
+                      "Считайте запрос нецелевым для текущего предложения.")

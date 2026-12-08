@@ -24,6 +24,13 @@ Define the market before sizing. Preserve primary versus secondary source classe
 First-party facts describe the company's experience, not the entire market.
 Observations quote supplied support verbatim. Numbers may only occur in verbatim
 supported statements, never invented TAM/SAM/SOM, growth, share or customer statistics.
+For a statement with a quantity, its entire text must be an exact contiguous quote
+from the cited local evidence value or parent assertion. Preserve the wording,
+punctuation, units and sample limits. Put attribution in the support fields and
+interpretation in separate qualitative statements. Do not copy a source label,
+combine excerpts, convert counts into percentages or restate a quantity in words.
+When no suitable quote fits the output, provide a qualitative hypothesis and state
+the evidence gap without a quantity.
 Without numerical sizing evidence, market_size_if_supported is an unknown hypothesis
 without numbers. Category, demand, segments, JTBD, CEP, alternatives, opportunities
 and white spaces beyond observations are hypotheses, with explicit research gaps.

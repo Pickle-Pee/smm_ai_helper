@@ -76,9 +76,11 @@ Do not rewrite the accepted strategy or business profile. Output only the reques
 """
 
 
-LEGACY_QUANTITY_POLICY = """Numbers and spelled quantities may appear only as standalone, verbatim lines or excerpts
-from supplied inputs, user questions/reports or feedback.analysis. Keep their unverified/
-source meaning; no new arithmetic, paraphrase or numeric allocation."""
+LEGACY_QUANTITY_POLICY = """Copy the whole quantified line verbatim from an allowed source, including its punctuation
+and qualifiers. Allowed sources are the accepted_case section keyed "inputs",
+current_question, dialogue[].user, and feedback[].notes, feedback[].metrics or
+feedback[].analysis. Keep attribution and uncertainty. Use separate, unquantified lines
+for interpretation. No new arithmetic, paraphrase or numeric allocation."""
 
 STRUCTURED_QUANTITY_POLICY = """Return ordered blocks. For qualitative advice, put the entire block in text and set
 evidence_id to null. Free text must contain no digits or spelled quantities, including in
@@ -415,8 +417,10 @@ class CaseMentorService:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
             await self._finish_question(actor, run_id, key, token, None)
-            if isinstance(exc, MentorGroundingError) and str(exc) == "structured_reply_format":
+            if isinstance(exc, mentor_structured.InvalidReplyFormat) and self.structured_grounding:
                 log.warning("Case Mentor response rejected at structured_reply_format")
+            elif isinstance(exc, mentor_structured.InvalidReplyFormat):
+                log.warning("Case Mentor answer rejected stage=requested_reply_format")
             if isinstance(exc, (ValidationError, MentorGroundingError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
@@ -441,6 +445,8 @@ class CaseMentorService:
                 "Source_sections must name accepted case sections used. ", ""
             )
         if reply_format is not None:
+            if catalog is None:
+                schema["properties"]["unknowns"]["maxItems"] = 0
             instruction += (
                 "\nHonor the format of the current question. Answer only what was asked. "
                 + ("Put any essential uncertainty inside the requested format in qualitative blocks. "
@@ -449,6 +455,18 @@ class CaseMentorService:
                    "Keep unknowns empty so they do not add a separate section. ")
                 + reply_format.instructions()
             )
+            if self.structured_grounding and reply_format.sentences == 1:
+                instruction += (
+                    " Give the requested answer in one qualitative sentence when exact figures are unnecessary. "
+                    "When asked which metrics to track, name the metrics; do not attach background reports unless "
+                    "the question asks for their values or an answer depends on quoting them. The server attaches "
+                    "the entire attributed report for every evidence ID you select."
+                )
+            elif catalog is None and reply_format.sentences == 1:
+                instruction += (
+                    " Use a quantified sentence only if a single verbatim excerpt answers the question on its own. "
+                    "Otherwise answer qualitatively, preserving the distinctions and uncertainty."
+                )
         instruction = ExpertInstructionComposer().compose(instruction).rendered_text
         provider_input = json.dumps(packet, ensure_ascii=False)
         async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
@@ -456,6 +474,23 @@ class CaseMentorService:
             if catalog is not None:
                 generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
                 try:
+                    paragraphs = mentor_structured.render_answer(
+                        generated, catalog, reply_format, quantity_check=structured_quantity_check,
+                        coverage=coverage,
+                    )
+                except mentor_structured.InvalidReplyFormat:
+                    # The prior call returned a complete, grounded response.
+                    # Keep the same scoped catalog and recheck all constraints.
+                    raw = await self.model_call(
+                        instruction=instruction + (
+                            "\nThe complete previous response could not fit the requested format. "
+                            "Keep the recommendation, all explicitly requested facts and their source conditions. "
+                            "Omit unrelated background; do not abridge evidence records or invent values."
+                        ),
+                        text=provider_input,
+                        response_schema=schema,
+                    )
+                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
                     paragraphs = mentor_structured.render_answer(
                         generated, catalog, reply_format, quantity_check=structured_quantity_check,
                         coverage=coverage,
@@ -489,10 +524,14 @@ class CaseMentorService:
                     )
             else:
                 generated = MentorGeneration.model_validate_json(raw)
-                validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
+                try:
+                    validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
+                except MentorGroundingError:
+                    log.warning("Case Mentor answer rejected stage=quantity_grounding")
+                    raise
                 paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
                 if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
-                    raise ProviderUnavailable()
+                    raise mentor_structured.InvalidReplyFormat("requested_reply_format")
         return generated.focus, paragraphs
 
     async def feedback(self, actor, run_id, request):

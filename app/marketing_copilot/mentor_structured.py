@@ -48,6 +48,10 @@ class InvalidQualitativeBlock(MentorGroundingError):
     """The provider returned an empty or quantitative qualitative block."""
 
 
+class InvalidReplyFormat(MentorGroundingError):
+    """A complete grounded response does not fit the requested format."""
+
+
 class AnswerBlock(StrictDTO):
     text: Text | None
     evidence_id: str | None
@@ -182,9 +186,9 @@ def render_answer(generation, catalog, reply_format, *, quantity_check, coverage
     if coverage is not None:
         return coverage.render(catalog, reply_format, prose=[block.text for block in generation.blocks if block.text])
     if reply_format is not None and not reply_format.accepts("\n".join(paragraphs)):
-        if used and (not reply_format.one_action or len(paragraphs) - len(used) == 1):
+        if len(paragraphs) > 1 and (not reply_format.one_action or len(paragraphs) - len(used) == 1):
             inline = render_single_sentence(paragraphs, reply_format)
             if inline is not None:
                 return [inline]
-        raise MentorGroundingError("structured_reply_format")
+        raise InvalidReplyFormat("structured_reply_format")
     return paragraphs

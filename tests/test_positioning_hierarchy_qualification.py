@@ -75,3 +75,21 @@ def test_positioning_preserves_complete_numbered_audience_label(offer, audience)
     evidence = verification_inputs(job)
     _, capture = run_review([dict(row)], evidence)
     assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "authorized_prospective_proposal"
+
+
+@pytest.mark.parametrize("offer", [
+    "Первичная консультация и профессиональная гигиена по записи.",
+    "Профессиональная уборка офисов после ремонта.",
+    "Professional photography for independent retailers.",
+])
+def test_sourced_service_label_can_form_a_concrete_message_hierarchy(offer):
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", offer), fact("target_or_target_hypothesis", "Посетители"), fact("product_truth", offer),
+    ), outputs=("message_hierarchy",))
+    result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    row, = result.payload["outputs"]
+    assert f"«{offer.removesuffix('.')}»" in row["text"]
+    evidence = verification_inputs(job)
+    _, capture = run_review([dict(row)], evidence)
+    assert capture["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"

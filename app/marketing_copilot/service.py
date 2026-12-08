@@ -143,7 +143,8 @@ class MarketingCopilotService:
                         field = "market_research_source" if market_required else "external_research_source"
                         return needs(ReasonCode.EXTERNAL_EVIDENCE_REQUIRED.value, ((field,),))
             try:
-                compiled = self.compiler.compile(plan, required_research=required_research)
+                compiled = (self.compiler.compile(plan, required_research=required_research)
+                            if required_research else self.compiler.compile(plan))
             except CompilationError:
                 return needs("unsupported_execution_plan")
             if self.graph_service is None:

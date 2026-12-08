@@ -132,6 +132,29 @@ def test_first_party_only_limited_and_size_not_fabricated():
             run(req, mutate)
 
 
+@pytest.mark.parametrize("text,accepted", [
+    ("Reported category revenue is 100 million dollars.", True),
+    ("The cited category generates $100 million in revenue.", False),
+])
+def test_sourced_market_quantity_requires_the_exact_statement(text, accepted, caplog):
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_size_if_supported",))
+    model = IntelligenceModel()
+
+    def select(raw, data):
+        source, = (row for row in data["local_evidence"] if row["input_key"] == "market_sources")
+        raw["outputs"][0].update(kind="OBSERVATION", text=text, evidence_ids=[source["evidence_id"]])
+
+    if accepted:
+        result = run(req, select, model=model)
+        assert result.payload["outputs"][0]["text"] == text
+    else:
+        with pytest.raises(ExecutorOutputError) as rejected:
+            run(req, select, model=model)
+        assert rejected.value.stage.value == "statement_semantics_invalid"
+        assert "rule=numerical_support_required" in caplog.text
+    assert "exact contiguous quote" in model.calls[0]["instruction"]
+
+
 def test_source_url_requires_capability_and_fake_safe_fetch():
     req = request(ModuleId.MARKET_ANALYSIS, facts=(fact("product_or_category"),
         fact("market_source_urls", ["https://competitor.example/page"])))

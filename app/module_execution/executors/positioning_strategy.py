@@ -204,7 +204,7 @@ def bound_numbered_product_choices(evidence):
     from .positioning_assurance import has_product_assurance
 
     if (product != truth[1] or any(mark in product for mark in "«»\r\n")
-            or has_product_assurance(product)):
+            or has_product_assurance(f"«{product}»", product_sources=(product,))):
         return {}
     sources = (identity[0], truth[0])
     numbered_product = any(char.isdigit() for char in product)
@@ -324,9 +324,10 @@ def build_strategy_choices(
     # These are prospective uses of literal owner inputs. None of the three
     # context roles authorizes an independently observed or product fact.
     from .positioning_assurance import has_product_assurance
+    product_sources = (product[1],) if product and truth and product[1] == truth[1] else ()
 
     def specific(name, text, *sources):
-        if not has_product_assurance(text):
+        if not has_product_assurance(text, product_sources=product_sources):
             add(name, text, (*terms, *(source[0] for source in sources)))
 
     if product:
