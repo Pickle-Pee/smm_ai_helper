@@ -4,6 +4,7 @@ Only presentation and transport live here. PostgreSQL owns selection, capability
 checks, concurrency and dialogue identity; FSM is used for unsubmitted forms.
 """
 import base64
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -171,17 +172,56 @@ async def show_menu(message, text="SMM AI Helper\nВыберите сохран�
                          parse_mode=None)
 
 
-async def new_request(message, state):
-    current = await binding(message.from_user.id, message.chat.id)
-    confirmed = await backend.request("POST", "/projects/context", message.from_user.id, payload={
-        "chat_id": message.chat.id, "expected_version": current["version"], "public_id": None})
+async def start_independent_request(message, state, actor, version):
+    confirmed = await backend.request("POST", "/projects/context", actor, payload={
+        "chat_id": message.chat.id, "expected_version": version, "public_id": None})
     if (not isinstance(confirmed, dict) or "active" not in confirmed or confirmed["active"] is not None
-            or type(confirmed.get("version")) is not int or confirmed["version"] != current["version"] + 1):
+            or type(confirmed.get("version")) is not int or confirmed["version"] != version + 1):
         raise ValueError("Invalid binding")
     await state.clear()
-    clear_old_actions(message.from_user.id)
+    clear_old_actions(actor)
     await message.answer("Напишите новый запрос одним сообщением. Предыдущие проекты сохранены в истории.",
                          reply_markup=inline([("🖼 Сгенерировать картинку", "generate_image")]), parse_mode=None)
+
+
+def has_source_draft(current):
+    draft = current.get("draft")
+    return isinstance(draft, dict) and draft.get("request_key") is None
+
+
+async def unfinished_form_signature(state):
+    from bot.copilot_flow import CopilotStates
+    from bot.handlers.agent_flow import AgentStates, ImageStates
+
+    step = await state.get_state()
+    data = await state.get_data()
+    if step == CopilotStates.pending.state:
+        draft = data.get("copilot_pending")
+    elif step in {AgentStates.waiting_task_description.state, AgentStates.asking_details.state}:
+        draft = [data.get("task_description"), data.get("answers")]
+    elif step in {ImageStates.waiting_use_case.state, ImageStates.waiting_message.state,
+                  ImageStates.waiting_variants.state, ImageStates.waiting_overlay.state}:
+        draft = data.get("image_payload")
+    else:
+        return None
+    if not draft:
+        return None
+    snapshot = json.dumps([step, draft], ensure_ascii=True, sort_keys=True)
+    return hashlib.sha256(snapshot.encode()).hexdigest()[:16]
+
+
+async def new_request(message, state):
+    actor = message.from_user.id
+    current = await binding(actor, message.chat.id)
+    version = current["version"]
+    form_signature = await unfinished_form_signature(state)
+    if has_source_draft(current) or form_signature:
+        callback_data = f"pn:new:{version}:{form_signature or 'source'}"
+        await send_text(message, "У вас есть незавершённый черновик. Чтобы продолжить, "
+                        "ответьте на предыдущий вопрос или опишите задачу следующим сообщением.",
+                        reply_markup=inline([("Отменить черновик и начать новый", callback_data)]))
+        return
+    await start_independent_request(message, state, actor, version)
 
 
 async def show_history(message, actor, *, offset=0, source="all", status="all", query=None):
@@ -498,6 +538,14 @@ async def navigation_callback(event: types.CallbackQuery, state: FSMContext):
                 return
             if await state.get_state() in {s.state for s in NavigationStates.__all_states__}: await state.clear()
             await show_menu(event.message)
+        elif len(parts) == 4 and parts[:2] == ["pn", "new"] and re.fullmatch(r"[0-9]{1,19}", parts[2]):
+            actor = event.from_user.id
+            current = await binding(actor, event.message.chat.id)
+            form_signature = await unfinished_form_signature(state)
+            confirmation = form_signature or ("source" if has_source_draft(current) else None)
+            if current["version"] != int(parts[2]) or parts[3] != confirmation:
+                raise ValueError("Stale draft confirmation")
+            await start_independent_request(event.message, state, actor, current["version"])
         elif data == "pn:types":
             await send_text(event.message, "Тип сохранённого запроса", reply_markup=inline([
                 (title, f"pn:p:0:{source}:all") for source, title in SOURCES.items()]))

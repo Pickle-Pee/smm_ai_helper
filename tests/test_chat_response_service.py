@@ -30,6 +30,8 @@ class FakeLogger:
     ("Только список.", "- Проверить переходы.\n- Сверить заказы."),
     ("Дай краткое резюме сохранённой стратегии.", "Сначала закрепить ссылку, затем измерить предзаказы."),
     ("Назови один приоритет.", "Сократите путь до предзаказа для своих подписчиков."),
+    ("Теперь смени формат по той же задаче: один совет одним предложением до 12 слов.",
+     "Начните с предзаказов в Telegram среди текущих подписчиков."),
     ("Дай одно действие и ровно три коротких пункта.",
      "Закрепите ссылку на предзаказ.\n- Добавьте время.\n- Укажите вход.\n- Считайте заказы."),
     ("Now answer in one short sentence.", "Start with the existing Telegram audience."),
@@ -50,6 +52,9 @@ def test_explicit_format_uses_current_request_and_one_generation_without_extras(
     model.assert_awaited_once()
     qc.assert_not_called()
     call = model.call_args.kwargs
+    if any(prompt in message for prompt in ("совет", "приоритет", "одно действие")):
+        assert "State exactly one action the user can take" in call["messages"][0]["content"]
+        assert "without a recommended action does not fulfill a request for advice" in call["messages"][0]["content"]
     assert call["response_format"]["schema"]["required"] == list(model_reply)
     if "points" in model_reply:
         points_schema = call["response_format"]["schema"]["properties"]["points"]
