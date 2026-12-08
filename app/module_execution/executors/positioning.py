@@ -17,7 +17,7 @@ from .positioning_assurance import (
     supports_no_equipment_purchase,
 )
 from .intelligence_common import require_supported_numbers, supported_text
-from .positioning_strategy import bound_numbered_product_choices, strategy_evidence
+from .positioning_strategy import BOUND_OFFER_OUTPUTS, bound_offer_choices, strategy_evidence
 from .claim_support import assertion_support
 from .schemas import (
     PositioningOutput, PositioningWithoutAlternativeOutput, PositioningWithoutJobOutput,
@@ -427,8 +427,8 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             if not any(local[e].input_key in PRODUCT_CATEGORIES for e in statement.evidence_ids):
                 raise StatementSemanticsError(SemanticRule.PRODUCT_CLAIM_REQUIRES_TRUTH)
         choice = None
-        if self._strategy_selection and statement.output_name in {"message_hierarchy", "positioning_statement"}:
-            choice = bound_numbered_product_choices(strategy_evidence(local.values())).get(statement.output_name)
+        if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
+            choice = bound_offer_choices(strategy_evidence(local.values())).get(statement.output_name)
         if (choice is None or statement.text != choice["text"]
                 or not set(choice["required_source_ids"]).issubset(statement.evidence_ids)):
             require_supported_numbers(statement.text, supported_text(statement, local, parents))

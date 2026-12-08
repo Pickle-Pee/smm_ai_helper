@@ -175,6 +175,20 @@ def test_market_labels_do_not_disguise_quantities_or_observations(text, kind, ac
             run(req, select)
 
 
+def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay(caplog):
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
+    model = IntelligenceModel()
+
+    def select(raw, _data):
+        raw["outputs"][0].update(kind="INFERENCE", text="Рабочее определение: B2B-рынок изготовления креплений.")
+
+    with pytest.raises(ExecutorOutputError):
+        run(req, select, model=model)
+    assert "rule=strategy_kind_invalid" in caplog.text
+    fields = model.calls[0]["response_schema"]["$defs"]["MarketStatement"]["properties"]
+    assert fields["kind"]["enum"] == ["OBSERVATION", "HYPOTHESIS", "RECOMMENDATION"]
+
+
 def test_source_url_requires_capability_and_fake_safe_fetch():
     req = request(ModuleId.MARKET_ANALYSIS, facts=(fact("product_or_category"),
         fact("market_source_urls", ["https://competitor.example/page"])))

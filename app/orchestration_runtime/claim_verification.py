@@ -147,7 +147,7 @@ def verify_claim_review(
                              for source in evidence.values())
     findings = []
     choices = (build_strategy_choices({identity: {"text": source.text, "role": source.role}
-                                       for identity, source in evidence.items()}, bound_numbered_product=True)
+                                       for identity, source in evidence.items()}, bound_offer=True)
                if any(source.role == "product_identity" for source in evidence.values()) else {})
     for review in reviews:
         row = draft[review.output_name]
@@ -361,7 +361,7 @@ def review_contract(rows, evidence):
     digest = fingerprint({"version": "scoped_verdicts.v5", "outputs": rows, "evidence": evidence})
     outputs, properties = {}, {}
     categories = list(_ALLOWED_ROLES)
-    choices = (build_strategy_choices(evidence, bound_numbered_product=True)
+    choices = (build_strategy_choices(evidence, bound_offer=True)
                if any(row.get("role") == "product_identity" for row in evidence.values()) else {})
     whole_choices = build_strategy_choices(evidence, whole_review_only=True) if choices else {}
     for row in rows:

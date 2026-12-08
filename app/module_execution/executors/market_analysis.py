@@ -9,14 +9,15 @@ from app.marketing_orchestrator.quality_gates.contracts import (
 from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
 
-from .common import (LocalEvidence, blocked, facts_for, first_party_evidence,
-                     parent_claims, plain, scoped_facts, stable_id)
+from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, blocked, facts_for,
+                     first_party_evidence, parent_claims, plain, scoped_facts, stable_id)
 from .intelligence_common import IntelligenceExecutor
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
 from .numeric_quantity import has_numeric_quantity
 
 
 _TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
+_MARKET_KINDS = ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION")
 
 
 def has_market_quantity(text: str) -> bool:
@@ -50,6 +51,11 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
     def __init__(self, *, model_call, analyzer=None, composer=None):
         super().__init__(model_call=model_call, composer=composer)
         self._analyzer = analyzer
+
+    def provider_schema_for(self, request, validation_schema):
+        schema = super().provider_schema_for(request, validation_schema)
+        schema["$defs"]["MarketStatement"]["properties"]["kind"]["enum"] = list(_MARKET_KINDS)
+        return schema
 
     async def execute(self, request):
         early = self.prepare(request)
@@ -117,8 +123,8 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         external = any(local[e].record.source_class in (
             EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY
         ) for e in statement.evidence_ids)
-        if statement.kind not in ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION"):
-            raise ValueError("Market inference must remain an explicit hypothesis")
+        if statement.kind not in _MARKET_KINDS:
+            raise StatementSemanticsError(SemanticRule.STRATEGY_KIND_INVALID)
         if statement.output_name == "market_size_if_supported" and not external:
             if statement.kind != "HYPOTHESIS" or any(c.isdigit() for c in statement.text):
                 raise ValueError("Market size without external numerical support must remain unknown")
