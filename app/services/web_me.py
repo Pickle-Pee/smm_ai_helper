@@ -38,5 +38,7 @@ async def project(db: AsyncSession, row: WebSession, reader: Memberships, *, log
         memberships=active,
         session=dto.SessionInfo(issued_at=row.created_at, idle_expires_at=row.idle_expires_at,
                                 absolute_expires_at=row.absolute_expires_at),
-        features=dto.Features(email_login=settings.WEB_EMAIL_AUTH_ENABLED),
+        features=dto.Features(email_login=settings.WEB_EMAIL_AUTH_ENABLED,
+                              copilot_requests=settings.WEB_WORKSPACE_ENABLED,
+                              mentor=settings.WEB_WORKSPACE_ENABLED),
     )

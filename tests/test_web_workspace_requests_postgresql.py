@@ -86,6 +86,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     csrf = await browser.get("/v2/auth/csrf")
                     assert csrf.status_code == 200
                     browser.headers["X-CSRF-Token"] = csrf.json()["csrf_token"]
+                features = (await owner.get("/v2/me")).json()["features"]
+                assert features["copilot_requests"] and features["mentor"]
                 monkeypatch.setitem(app.state._state, "copilot_api", composition())
                 created = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
                 assert created.status_code == 201 and created.json()["permissions"]["can_submit"], created.text
