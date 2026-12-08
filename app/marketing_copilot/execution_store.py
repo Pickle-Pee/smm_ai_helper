@@ -13,16 +13,18 @@ import json
 import uuid
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
 from app.services.telegram_brand_selection import SelectionUnavailable
+from app.services.workspace_execution import SCOPE_KEY, require_scope
 from app.telegram_request_identity import COPILOT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
 REJECTED_TYPE = "copilot_admission_rejected.v1"
+WORKSPACE_RECEIPT = "web_copilot_execution.v1"
 RETENTION = timedelta(days=30)
 RESPONSE = TypeAdapter(ExecuteResponse)
 
@@ -144,12 +146,51 @@ class ExecutionStore:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
 
-    async def finish(self, owner, payload, token, response=None):
+    @staticmethod
+    def workspace_identity(owner, key, revision):
+        return execution_record_id(WORKSPACE_RECEIPT, owner, f"{key}:{revision}")
+
+    async def claim_workspace(self, scope, payload):
+        owner = scope.owner_id
+        rid = self.workspace_identity(owner, payload.request_key, scope.revision)
+        mark, token = fingerprint(payload), uuid.uuid4().hex
+        provenance = scope.model_dump(mode="json")
+        expected = {"fingerprint": mark, SCOPE_KEY: provenance}
+        async with self.sessions() as session, session.begin():
+            await require_scope(session, owner, scope)
+            created = await session.scalar(insert(MarketingRun).values(
+                run_id=rid, user_id=owner, workflow_type=WORKSPACE_RECEIPT, status="running",
+                input_json=expected, state_json={"token": token},
+            ).on_conflict_do_nothing(index_elements=[MarketingRun.run_id]).returning(MarketingRun.run_id))
+            if created:
+                updated = await session.execute(update(WorkspaceMessage).where(
+                    WorkspaceMessage.id == scope.message_id, WorkspaceMessage.core_claimed.is_(False),
+                    WorkspaceMessage.generation_context["aborted"].astext.is_(None),
+                ).values(core_claimed=True))
+                if updated.rowcount != 1:
+                    # A lost or deleted receipt is never permission to re-execute.
+                    raise ProviderUnavailable()
+                return token, None
+            row = await session.get(MarketingRun, rid)
+            if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
+                raise CopilotAPIError(409, "request_conflict")
+            if row.status in {"completed", "needs_input"}:
+                return None, RESPONSE.validate_python(row.state_json["response"])
+            # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
+            raise ProviderUnavailable()
+
+    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None):
+        rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
+               self.workspace_identity(owner, payload.request_key, workspace_scope.revision))
+        workflow_type = WORKFLOW_TYPE if workspace_scope is None else WORKSPACE_RECEIPT
+        expected = {"fingerprint": fingerprint(payload)}
+        if workspace_scope is not None:
+            expected[SCOPE_KEY] = workspace_scope.model_dump(mode="json")
         async with self.sessions() as session, session.begin():
             row = await session.scalar(select(MarketingRun).where(
-                MarketingRun.run_id == self.identity(owner, payload.request_key)).with_for_update())
-            if (row is None or row.user_id != owner or row.workflow_type != WORKFLOW_TYPE
-                    or row.input_json != {"fingerprint": fingerprint(payload)}
+                MarketingRun.run_id == rid).with_for_update())
+            if (row is None or row.user_id != owner or row.workflow_type != workflow_type
+                    or row.input_json != expected
                     or row.status != "running" or row.state_json.get("token") != token):
                 raise CopilotAPIError(409, "request_conflict")
             if response is None:

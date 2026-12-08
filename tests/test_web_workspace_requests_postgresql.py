@@ -1,0 +1,164 @@
+"""Browser-authenticated request execution against real PostgreSQL and Redis."""
+import asyncio
+import os
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from redis.asyncio import Redis
+from sqlalchemy import delete, select
+
+from app.config import settings
+from app.db import get_session
+from app.main import app
+from app.marketing_copilot.contracts import IntentKind
+from app.marketing_copilot.execution_store import WORKSPACE_RECEIPT
+from app.marketing_copilot.production import build_production_copilot_api
+from app.models import MarketingRun, Membership, Organization, Project, ProjectBrand, User
+from app.services import web_auth
+from app.web_security import SESSION
+from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
+from tests.postgresql_support import mvp_database
+from tests.test_copilot_api_postgresql import CONTEXT
+from tests.test_copilot_application import intent_model
+from tests.test_module_executors import analyzer
+from tests.test_strategy_builder import StrategyModel
+from tests.test_strategy_builder_postgresql import drain
+from tests.test_web_session_http import ORIGIN, client, configured
+
+
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous"])
+def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
+    url = os.getenv("REDIS_TEST_URL")
+    if not url:
+        pytest.skip("REDIS_TEST_URL is required for the Redis/worker test")
+
+    async def database():
+        async with mvp_database() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, database)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
+    monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
+
+    async def login(db, browser, uid):
+        grant = await web_auth.rotate_session(db, uid, None, "email")
+        browser.headers["Origin"] = ORIGIN
+        browser.cookies.set(SESSION, grant.secret, domain="browser.test", path="/")
+
+    async def run():
+        redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
+        intent = IntentKind.MARKETING_STRATEGY if kind == "graph" else IntentKind.LEAD_FUNNEL_CALCULATION
+        interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
+        modules = StrategyModel(use_parents=True)
+
+        def composition():
+            return build_production_copilot_api(sessions=mvp_database, queue=redis, intent_model=interpreter,
+                                                module_model=modules, analyzer=analyzer())
+
+        org, project = uuid4(), uuid4()
+        try:
+            await redis.client.delete(redis.key)
+            async with client() as owner, client() as second_device, client() as viewer, client() as stranger:
+                async with mvp_database.begin() as db:
+                    users = [User(first_name=name) for name in ("Author", "Viewer", "Foreign")]
+                    db.add_all(users)
+                    await db.flush()
+                    uid, viewer_uid, foreign_uid = [user.id for user in users]
+                    assert users[0].telegram_id is None
+                    db.add(Organization(id=org, kind="team", name="Execution"))
+                    await db.flush()
+                    db.add_all([Membership(org_id=org, user_id=uid, role="editor"),
+                                Membership(org_id=org, user_id=viewer_uid, role="viewer")])
+                    db.add(Project(id=project, org_id=org, name="Workspace", created_by=uid))
+                    await db.flush()
+                    db.add(ProjectBrand(project_id=project, org_id=org, brand_name="Clinic",
+                                        product_description="Scheduling software", goals=["Grow qualified demand"]))
+                    for browser, browser_uid in ((owner, uid), (second_device, uid), (viewer, viewer_uid), (stranger, foreign_uid)):
+                        await login(db, browser, browser_uid)
+                for browser in (owner, second_device, viewer, stranger):
+                    csrf = await browser.get("/v2/auth/csrf")
+                    assert csrf.status_code == 200
+                    browser.headers["X-CSRF-Token"] = csrf.json()["csrf_token"]
+                monkeypatch.setattr(app.state, "copilot_api", composition(), raising=False)
+                created = await owner.post(f"/v2/projects/{project}/threads", json={"kind": "copilot"})
+                assert created.status_code == 201 and created.json()["permissions"]["can_submit"], created.text
+                thread = created.json()["id"]
+                path = f"/v2/threads/{thread}/messages"
+                key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                payload = {"request_key": key, "revision": 1,
+                           "message": "Build a strategy" if kind == "graph" else "Рассчитай лиды при бюджете 10000 и CPL 500"}
+                if kind == "graph":
+                    payload["context"] = CONTEXT
+                assert (await viewer.post(path, json=payload)).status_code == 403
+                assert (await owner.post(path, json={**payload, "channel": "telegram"})).status_code == 422
+                first, duplicate = await asyncio.gather(owner.post(path, json=payload), second_device.post(path, json=payload))
+                assert first.status_code in {200, 202}, first.text
+                assert duplicate.status_code in {200, 202}, duplicate.text
+                assert interpreter.await_count == 1
+                assert "UNSAFE_PROVIDER_DETAILS" not in first.text
+                assert (await owner.post(path, json={**payload, "message": "Changed"})).json()["code"] == "request_conflict"
+                message_id = first.json()["user_message"]["id"]
+                assert duplicate.json()["user_message"]["id"] == message_id
+                key_path = f"/v2/threads/{thread}/requests/{key}"
+                result_path = f"/v2/messages/{message_id}/result"
+                assert (await viewer.get(key_path)).status_code == 404
+                assert (await stranger.get(key_path)).status_code == 404
+                assert (await stranger.get(result_path)).status_code == 404
+
+                # Recover in a new composition without resubmitting to the interpreter.
+                restarted = composition()
+                monkeypatch.setattr(app.state, "copilot_api", restarted)
+                if kind == "graph":
+                    assert first.json()["state"] == "running"
+                    assert first.json()["next_action"] == "poll"
+                    assert (await owner.get(f"/v2/threads/{thread}")).json()["in_flight"]["message_id"] == message_id
+                    assert (await owner.get(result_path)).json()["code"] == "result_not_ready"
+                    assert (await owner.post(path, json={**payload, "request_key": key[:-1] + "3"})).json()["code"] == "thread_busy"
+                    assert await redis.wait() is not None
+                    await redis.client.delete(redis.key)
+                    async with mvp_database() as db:
+                        run_id = await db.scalar(select(MarketingRun.run_id).where(
+                            MarketingRun.user_id == uid, MarketingRun.input_json.has_key("workspace_scope"),
+                            MarketingRun.workflow_type != WORKSPACE_RECEIPT))
+                    await drain(restarted.copilot.graph_service, mvp_database, run_id)
+                    assert modules.calls
+
+                recovered = await owner.get(key_path)
+                assert recovered.status_code == 200, recovered.text
+                if kind == "ambiguous":
+                    assert recovered.json()["state"] == "ambiguous"
+                    assert (await owner.get(result_path)).status_code == 410
+                    assert (await owner.post(path, json=payload)).json()["state"] == "ambiguous"
+                    async with mvp_database.begin() as db:
+                        await db.execute(delete(MarketingRun).where(
+                            MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
+                    assert (await owner.post(path, json=payload)).json()["state"] == "expired"
+                else:
+                    assert recovered.json()["state"] == "completed", recovered.text
+                    snap = recovered.json()["assistant_message"]["result"]
+                    assert snap is not None, recovered.json()["assistant_message"]["result_status"]
+                    assert snap["result_kind"] == ("RUN" if kind == "graph" else "DIRECT_RESULT")
+                    if kind == "direct":
+                        assert snap["presentation"]["payload"]["calculation"]["outputs"]["leads"] == "20"
+                    assert (await owner.get(result_path)).json() == snap
+                    assert (await owner.get("/v2/messages/" + snap["message_id"])).json() == recovered.json()
+                    assert (await viewer.get(result_path)).json()["author"]["is_self"] is False
+                    assert (await owner.get(path)).json()["items"][1]["result"] == snap
+                    async with mvp_database.begin() as db:
+                        await db.execute(delete(MarketingRun).where(
+                            MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
+                    assert (await owner.get(result_path)).json() == snap
+                    assert (await owner.post(path, json=payload)).json() == recovered.json()
+                assert interpreter.await_count == 1
+        finally:
+            await redis.client.delete(redis.key)
+            await redis.close()
+            async with mvp_database.begin() as db:
+                await db.execute(delete(Organization).where(Organization.id == org))
+                if "uid" in locals():
+                    await db.execute(delete(MarketingRun).where(MarketingRun.user_id == uid))
+                    await db.execute(delete(User).where(User.id.in_([uid, viewer_uid, foreign_uid])))
+
+    asyncio.run(run())

@@ -1,13 +1,14 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_workspace_dto as dto
 from app.db import get_session
-from app.services import web_workspace as service
-from app.web_security import WebPrincipal, require_web_session
+from app.services import web_workspace as threads
+from app.services import workspace_requests as requests
+from app.web_security import WebFailure, WebPrincipal, require_web_session
 
 router = APIRouter(prefix="/v2", tags=["workspace"])
 DB = Annotated[AsyncSession, Depends(get_session)]
@@ -15,11 +16,15 @@ Principal = Annotated[WebPrincipal, Depends(require_web_session)]
 MAX_SEQUENCE = (1 << 63) - 1
 
 
+def graph_reader(request):
+    return getattr(getattr(request.app.state, "copilot_api", None), "reader", None)
+
+
 @router.get("/projects/{project_id}/threads")
 async def list_threads(project_id: UUID, db: DB, principal: Principal,
                        limit: int = Query(20, ge=1, le=50),
                        cursor: str | None = Query(None, max_length=512, pattern=r"^[A-Za-z0-9_-]+$")) -> dto.ThreadList:
-    result = await service.list_threads(db, principal.user_id, project_id, limit, cursor)
+    result = await requests.read_threads(db, principal.user_id, project_id, limit, cursor)
     await db.commit()
     return result
 
@@ -27,7 +32,8 @@ async def list_threads(project_id: UUID, db: DB, principal: Principal,
 @router.post("/projects/{project_id}/threads", status_code=201, responses={200: {"model": dto.Thread}})
 async def create_thread(project_id: UUID, body: dto.ThreadCreate, response: Response, db: DB,
                         principal: Principal, idempotency_key: UUID | None = Header(None)) -> dto.Thread:
-    result, created = await service.create_thread(db, principal.user_id, project_id, body, idempotency_key)
+    result, created = await threads.create_thread(db, principal.user_id, project_id, body, idempotency_key)
+    result = await requests.read_thread(db, principal.user_id, result.id)
     await db.commit()
     response.status_code = 201 if created else 200
     return result
@@ -35,15 +41,58 @@ async def create_thread(project_id: UUID, body: dto.ThreadCreate, response: Resp
 
 @router.get("/threads/{thread_id}")
 async def get_thread(thread_id: UUID, db: DB, principal: Principal) -> dto.Thread:
-    result = await service.get_thread(db, principal.user_id, thread_id)
+    result = await requests.read_thread(db, principal.user_id, thread_id)
     await db.commit()
     return result
 
 
 @router.get("/threads/{thread_id}/messages")
-async def list_messages(thread_id: UUID, db: DB, principal: Principal, limit: int = Query(50, ge=1, le=100),
+async def list_messages(thread_id: UUID, request: Request, db: DB, principal: Principal,
+                        limit: int = Query(50, ge=1, le=100),
                         before_seq: int | None = Query(None, ge=1, le=MAX_SEQUENCE),
                         after_seq: int | None = Query(None, ge=0, le=MAX_SEQUENCE)) -> dto.ThreadMessagesPage:
-    result = await service.list_messages(db, principal.user_id, thread_id, limit, before_seq, after_seq)
+    result = await requests.list_messages(db, principal.user_id, thread_id, limit, before_seq, after_seq, graph_reader(request))
+    await db.commit()
+    return result
+
+
+@router.post("/threads/{thread_id}/messages", responses={202: {"model": dto.MessageResult}})
+async def submit(thread_id: UUID, body: dto.SubmitMessage, request: Request, response: Response, db: DB,
+                 principal: Principal) -> dto.MessageResult:
+    api = getattr(request.app.state, "copilot_api", None)
+    if api is None:
+        raise WebFailure(503, "temporarily_unavailable")
+    uid = principal.user_id
+    message_id, context, payload = await requests.prepared(db, uid, thread_id, body, api.reader)
+    await db.commit()
+    if not await requests.execute_prepared(api, context, payload):
+        await requests.abort_preclaim(db, message_id)
+        await db.commit()
+    result = await requests.execution_result(db, uid, message_id, api.reader)
+    await db.commit()
+    if result.state == "running":
+        response.status_code = 202
+    return result
+
+
+@router.get("/threads/{thread_id}/requests/{request_key}")
+async def get_request(thread_id: UUID, request_key: dto.RequestKey, request: Request, db: DB,
+                      principal: Principal) -> dto.MessageResult:
+    message_id = await requests.resolve_key(db, principal.user_id, thread_id, request_key)
+    result = await requests.execution_result(db, principal.user_id, message_id, graph_reader(request))
+    await db.commit()
+    return result
+
+
+@router.get("/messages/{message_id}")
+async def get_message(message_id: UUID, request: Request, db: DB, principal: Principal) -> dto.MessageResult:
+    result = await requests.execution_result(db, principal.user_id, message_id, graph_reader(request))
+    await db.commit()
+    return result
+
+
+@router.get("/messages/{message_id}/result")
+async def get_result(message_id: UUID, request: Request, db: DB, principal: Principal) -> dict:
+    result = await requests.execution_result(db, principal.user_id, message_id, graph_reader(request), result_only=True)
     await db.commit()
     return result

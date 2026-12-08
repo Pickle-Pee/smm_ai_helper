@@ -21,6 +21,7 @@ from app.services.brand_profile_service import BrandProfileService
 from app.services.chat_memory_service import ChatMemoryService
 from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.telegram_brand_selection import selected_brand_provider
+from app.services.workspace_execution import workspace_provider
 from app.module_registry import ToolCapability
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
@@ -93,11 +94,31 @@ class CopilotAPIService:
         await self.executions.finish(owner, payload, token, response)
         return response
 
+    async def execute_for_workspace(self, context, payload):
+        scope = context.scope
+        if scope.request_key != payload.request_key or payload.context_version is not None:
+            raise CopilotAPIError(409, "request_conflict")
+        token, replay = await self.executions.claim_workspace(scope, payload)
+        if replay is not None:
+            return replay
+        try:
+            with workspace_provider(self.sessions, scope.owner_id, scope):
+                await check_provider_admission()
+                response = await self._execute_claimed(
+                    None, scope.owner_id, brand_entries(context.brand), payload, time.monotonic(),
+                    workspace_scope=scope.model_dump(mode="json"),
+                )
+        except BaseException:
+            await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope))
+            raise
+        await self.executions.finish(scope.owner_id, payload, token, response, workspace_scope=scope)
+        return response
+
     async def saved_execution(self, actor, request_key):
         owner, _ = await self._identity_context(actor)
         return await self.executions.get(owner, request_key)
 
-    async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None):
+    async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None, workspace_scope=None):
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand,
             owned_site_url=payload.owned_site_url, available_tools=frozenset({ToolCapability.SITE_FETCH}))
@@ -141,7 +162,7 @@ class CopilotAPIService:
                     with stage_timing("intent_interpretation_save", request_key=payload.request_key, user_id=owner):
                         interpreted = await self.interpretations.save(owner, payload.request_key, payload.message, interpreted)
                     source = "provider"
-                if (interpreted.intent.kind is IntentKind.CONVERSATION and interpreted.intent.ambiguous
+                if (actor is not None and interpreted.intent.kind is IntentKind.CONVERSATION and interpreted.intent.ambiguous
                         and not (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls
                                  or payload.market_sources)
                         and RequestedReplyFormat.asks_to_reformat_prior_answer(payload.message)):
@@ -157,6 +178,8 @@ class CopilotAPIService:
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):
                     await check_provider_admission()
                     options = {"telegram_brand": telegram_brand} if telegram_brand else {}
+                    if workspace_scope is not None:
+                        options["workspace_scope"] = workspace_scope
                     result = await self.copilot.execute(request, interpreted=interpreted, **options)
         except StartIdentityConflict as exc:
             raise CopilotAPIError(409, "request_conflict") from exc

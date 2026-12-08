@@ -49,7 +49,7 @@ async def _scope_row(db, owner_id, message_id, *, lock):
              .with_only_columns(WorkspaceMessage, WorkspaceThread, ProjectBrand, Membership.role, Membership.version))
     if lock:
         query = query.with_for_update(read=True, of=(Membership, Organization, Project, ProjectBrand,
-                                                     WorkspaceThread, WorkspaceMessage))
+                                                     WorkspaceThread))
     row = (await db.execute(query)).one_or_none()
     if row is None or ROLE_LEVEL[row.role] < ROLE_LEVEL["editor"]:
         raise WorkspaceAccessChanged()

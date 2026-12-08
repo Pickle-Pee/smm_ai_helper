@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app import web_workspace_dto as dto
@@ -108,36 +108,3 @@ async def list_threads(db, uid, project_id, limit, cursor):
         last = items[-1]
         following = base64.urlsafe_b64encode(f"{last.updated_at.isoformat()}|{last.id}".encode()).decode().rstrip("=")
     return dto.ThreadList(items=items, next_cursor=following)
-
-
-async def list_messages(db, uid, thread_id, limit, before, after):
-    row = await thread_row(db, uid, thread_id)
-    # Hold the same active membership until the message query completes.
-    await project_access(db, uid, row[0].project_id, "viewer", lock=True)
-    if before is not None and after is not None:
-        raise WebFailure(422, "invalid_request")
-    newer = WorkspaceMessage.__table__.alias("newer_revision")
-    latest = ~exists(select(1).where(
-        newer.c.thread_id == WorkspaceMessage.thread_id, newer.c.author_id == WorkspaceMessage.author_id,
-        newer.c.request_key == WorkspaceMessage.request_key, newer.c.revision > WorkspaceMessage.revision))
-    query = (select(WorkspaceMessage, User, latest).join(User, User.id == WorkspaceMessage.author_id)
-             .where(WorkspaceMessage.thread_id == thread_id))
-    if after is not None:
-        query = query.where(WorkspaceMessage.seq > after).order_by(WorkspaceMessage.seq)
-    else:
-        if before is not None:
-            query = query.where(WorkspaceMessage.seq < before)
-        query = query.order_by(WorkspaceMessage.seq.desc())
-    rows = (await db.execute(query.limit(limit))).all()
-    if after is None:
-        rows.reverse()
-    items = [dto.UserMessage(id=message.id, thread_id=thread_id, seq=message.seq,
-                            created_at=message.created_at, author=author_view(author, uid),
-                            request_key=message.request_key, revision=message.revision, is_latest_revision=is_latest,
-                            text=message.input_json["message"], input=message.input_json)
-             for message, author, is_latest in rows]
-    previous = None
-    if items and await db.scalar(select(exists().where(
-        WorkspaceMessage.thread_id == thread_id, WorkspaceMessage.seq < items[0].seq))):
-        previous = items[0].seq
-    return dto.ThreadMessagesPage(thread=summary(row, uid), items=items, prev_before_seq=previous)

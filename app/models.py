@@ -915,6 +915,7 @@ class WorkspaceMessage(Base):
     __table_args__ = (
         UniqueConstraint("thread_id", "seq"),
         UniqueConstraint("author_id", "request_key", "revision"),
+        UniqueConstraint("id", "thread_id", name="uq_workspace_message_thread"),
         CheckConstraint("seq >= 1 AND revision BETWEEN 1 AND 20", name="ck_workspace_message_sequence"),
         CheckConstraint("jsonb_typeof(input_json) = 'object'", name="ck_workspace_message_input"),
     )
@@ -926,8 +927,35 @@ class WorkspaceMessage(Base):
     request_key: Mapped[str] = mapped_column(String(38))
     revision: Mapped[int]
     input_json: Mapped[dict] = mapped_column(JSONB)
+    generation_context: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    core_claimed: Mapped[bool] = mapped_column(server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+
+
+class WorkspaceResultSnapshot(Base):
+    __tablename__ = "workspace_result_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(["request_id", "thread_id"], ["workspace_messages.id", "workspace_messages.thread_id"],
+                             ondelete="CASCADE"),
+        UniqueConstraint("thread_id", "seq"),
+        CheckConstraint("seq >= 1", name="ck_workspace_snapshot_sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    assistant_id: Mapped[uuid.UUID] = mapped_column(unique=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(unique=True)
+    thread_id: Mapped[uuid.UUID]
+    seq: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    schema_version: Mapped[str] = mapped_column(String(64))
+    writer_version: Mapped[str] = mapped_column(String(80))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    run_id: Mapped[str | None] = mapped_column(String(64))
+    source_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class LinkedTelegramBrandSelection(Base):
