@@ -132,13 +132,14 @@ async def generate_assistant_reply(
             "Do not invent claims about the user's business or promise results. Answer in the user's language. "
             "Give only the requested content in the specified JSON fields, with no unsolicited question, preface, or next steps. "
             "Keep a short request short. Do not generate a comprehensive strategy for a single recommendation. "
-            + reply_format.instructions(structured_action=True)
         )
         comparison = ComparisonTable.from_request(user_message) if reply_format.table_only else None
-        properties = reply_format.response_properties()
-        if comparison is not None:
+        if comparison is None:
+            instruction += reply_format.instructions(structured_action=True)
+            properties = reply_format.response_properties()
+        else:
             payload["comparison_subjects"] = dict(zip(comparison.slots, comparison.subjects, strict=True))
-            instruction += " " + comparison.instructions()
+            instruction += comparison.instructions()
             properties = comparison.properties(reply_format)
         response_format = {
             "type": "json_schema", "name": "formatted_marketing_reply", "strict": True,

@@ -65,7 +65,10 @@ class ComparisonTable:
             "For a comparison table, use comparison_subjects as the authoritative subject list. "
             "Return headers in the requested order; the first column identifies each subject. "
             "Provide one cell per remaining column for every subject, using the slot keys. "
-            "Use null for information missing for that subject. Do not invent numerical measurements. "
+            "For qualitative advantages or tradeoffs, give useful general characteristics of each "
+            "named option and apply them to the scenario conditionally. Fictional scenarios still "
+            "allow qualitative comparisons. Use null for specific missing facts, such as the "
+            "business's actual conversion rate. Do not invent numerical measurements. "
             "The server writes the subject names and combines subjects when the user requests fewer rows. "
             "If the schema includes winner, pick the requested best option when supported, otherwise use null. "
             + (f"The exact requested headers are {self.columns!r}." if self.columns else "")

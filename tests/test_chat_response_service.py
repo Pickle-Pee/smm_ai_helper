@@ -276,5 +276,7 @@ def test_comparison_table_preserves_all_subjects(monkeypatch, message, subjects,
     payload = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
     assert payload["comparison_subjects"] == expected
     assert request["response_format"]["schema"]["properties"]["options"]["required"] == list(expected)
+    assert "Fictional scenarios still allow qualitative comparisons" in request["messages"][0]["content"]
+    assert "plain-text pipe-delimited" not in request["messages"][0]["content"]
     assert result == {"reply": "\n".join(expected_rows), "actions": [], "follow_up_question": None}
     provider.assert_awaited_once()
