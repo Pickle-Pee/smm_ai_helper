@@ -104,8 +104,14 @@ def evidence_catalog(packet, *, quantity_check) -> dict[str, Evidence]:
 
 def response_schema(catalog):
     schema = StructuredMentorGeneration.model_json_schema()
-    schema["$defs"]["AnswerBlock"]["properties"]["evidence_id"] = (
-        {"anyOf": [{"type": "string", "enum": list(catalog)}, {"type": "null"}]}
+    properties = schema["$defs"]["AnswerBlock"]["properties"]
+    properties["text"]["description"] = "Qualitative advice only. Null when citing numeric evidence."
+    for option in properties["text"]["anyOf"]:
+        if option["type"] == "string":
+            option["pattern"] = "^[^0-9]+$"
+    properties["evidence_id"] = (
+        {"anyOf": [{"type": "string", "enum": list(catalog)}, {"type": "null"}],
+         "description": "Choose the current evidence ID for any relevant reported quantity."}
         if catalog else {"type": "null"}
     )
     return schema

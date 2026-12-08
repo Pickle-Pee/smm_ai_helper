@@ -78,8 +78,9 @@ source meaning; no new arithmetic, paraphrase or numeric allocation."""
 STRUCTURED_QUANTITY_POLICY = """Return ordered blocks. For qualitative advice, put the entire block in text and set
 evidence_id to null. Free text must contain no digits or spelled quantities, including in
 list markers. To cite a quantitative report, select its evidence_id and set text to null.
-The server renders the complete attributed report; never restate, endorse, or reinterpret its
-figures in prose. Distinguish historical inputs, hypotheticals, and actual user reports. If
+The server renders the complete attributed report. When a relevant report answers the question,
+return its evidence_id so its key values remain visible. For a concise numerical answer, choose the
+matching current report as the answer block. Never restate, endorse, or reinterpret figures in prose. Distinguish historical inputs, hypotheticals, and actual user reports. If
 reports disagree, explain the uncertainty and ask which applies. Omit irrelevant reports and
 reports that cannot fit the requested answer format. If the catalog lacks the necessary
 evidence, say what is unknown and provide a qualitative next step."""

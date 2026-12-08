@@ -64,7 +64,9 @@ def test_structured_mentor_preserves_current_report_and_excludes_ai_and_truncate
         assert "99" not in record["text"]
         assert "60" not in record["text"]
         assert "Ответь" not in record["text"]
-        assert response_schema["$defs"]["AnswerBlock"]["properties"]["evidence_id"]["anyOf"][0]["enum"] == [record["evidence_id"]]
+        properties = response_schema["$defs"]["AnswerBlock"]["properties"]
+        assert properties["evidence_id"]["anyOf"][0]["enum"] == [record["evidence_id"]]
+        assert properties["text"]["anyOf"][0]["pattern"] == "^[^0-9]+$"
         return json.dumps({"focus": "evidence", "blocks": [{"text": None, "evidence_id": record["evidence_id"]}]})
 
     model = AsyncMock(side_effect=provider)
