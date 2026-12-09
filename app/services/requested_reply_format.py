@@ -24,6 +24,10 @@ _TABLE_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:rows?|строк\w*)\b")
 _TABLE_DATA_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:data\s+rows?|строк\w*\s+данных)\b")
 _ONLY_LIST = re.compile(r"\b(?:только\s+(?:маркированн\w*\s+)?спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
 _DIRECT = re.compile(r"\b(?:кратко|коротко|краткое\s+резюме|короткое\s+резюме|без\s+(?:пояснений|уточнений)|briefly|brief\s+summary|short\s+summary|no\s+(?:explanations|follow-ups))\b")
+_ONE_QUESTION = re.compile(
+    r"\b(?:(?:одной\s+(?:короткой\s+)?фразой|одним\s+(?:коротким\s+)?предложением)\s+"
+    r"в\s+(?:форме|виде)\s+вопроса|as\s+(?:one|a\s+single)\s+question)\b"
+)
 _NAME_ONLY = re.compile(
     r"\b(?:только\s+названи\w*\s+(?:метрик\w*|показател\w*)|"
     r"(?:only|just)\s+the\s+(?:name\s+of\s+the\s+metric|metric\s+name))\b"
@@ -85,6 +89,7 @@ class RequestedReplyFormat:
     table_columns: int | None = None
     table_rows: int | None = None
     name_only: bool = False
+    one_question: bool = False
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
@@ -101,6 +106,7 @@ class RequestedReplyFormat:
             table_columns=_quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS),
             table_rows=data_rows + 1 if data_rows is not None else _quantity(_TABLE_ROWS, sizes, _TABLE_NUMBERS),
             name_only=bool(_NAME_ONLY.search(text)),
+            one_question=bool(_ONE_QUESTION.search(text)),
         )
         return shape if shape != cls() or _DIRECT.search(text) else None
 
@@ -141,7 +147,7 @@ class RequestedReplyFormat:
     def uses_word_array(self) -> bool:
         return (self.max_words is not None
                 and not (self.sentences or self.items or self.one_action or self.table_only or self.list_only
-                         or self.plain_prose or self.name_only))
+                         or self.plain_prose or self.name_only or self.one_question))
 
     def response_properties(self) -> dict:
         if self.uses_word_array:
@@ -224,6 +230,8 @@ class RequestedReplyFormat:
                              "The server joins the items with spaces.")
         if self.name_only:
             parts.append("Give only the requested name on one line. Omit the formula, definition and commentary.")
+        if self.one_question:
+            parts.append("Return exactly one question with a question mark. Preserve the subject of the item to rewrite.")
         if self.table_only:
             parts.append("Return only one plain-text pipe-delimited table, including its header and rows.")
             if self.table_columns is not None:
@@ -243,6 +251,9 @@ class RequestedReplyFormat:
         except UnicodeEncodeError:
             return False
         if not lines or units > 3500:
+            return False
+        if self.one_question and (len(lines) != 1 or _LIST_ITEM.match(lines[0])
+                                  or not lines[0].endswith("?") or _SENTENCE_END.findall(lines[0]) != ["?"]):
             return False
         if self.plain_prose:
             if self.sentences == 1 and len(lines) != 1:

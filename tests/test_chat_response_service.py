@@ -371,3 +371,28 @@ def test_workspace_explicit_point_sends_the_selected_numbered_item(monkeypatch):
     payload = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
     assert payload["referenced_point"] == {"number": 2, "text": "Доставка кофе в офисы"}
     assert payload["last_messages"][-1]["text"] == "2. Доставка кофе в офисы"
+
+
+@pytest.mark.parametrize(("reply", "accepted"), [
+    ("Как организовать доставку кофе в офисы?", True),
+    ("Доставляйте кофе в офисы утром.", False),
+])
+def test_workspace_rewrites_the_selected_topic_as_one_question(monkeypatch, reply, accepted):
+    provider = AsyncMock(return_value=(json.dumps({"reply": reply}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    monkeypatch.setattr("app.services.chat_response_service.qc_shorten", AsyncMock(side_effect=lambda value: value))
+    result = asyncio.run(ChatResponseService().generate(
+        user_message="Вторую тему из твоего предыдущего ответа перепиши одной фразой в форме вопроса.",
+        summary="", facts_json={},
+        last_messages=[
+            {"role": "user", "text": "Предложи три темы."},
+            {"role": "assistant", "text": "1. Абонемент\n2. Доставка кофе в офисы\n3. Дегустации"},
+        ],
+        workspace_dialogue=True,
+    ))
+    request = provider.await_args.kwargs
+    packet = json.loads(request["messages"][1]["content"].removeprefix("INPUT_JSON:\n"))
+    assert packet["referenced_point"] == {"number": 2, "text": "Доставка кофе в офисы"}
+    assert "Return exactly one question" in request["messages"][0]["content"]
+    assert result == {"reply": reply if accepted else "", "actions": [], "follow_up_question": None}
+    provider.assert_awaited_once()

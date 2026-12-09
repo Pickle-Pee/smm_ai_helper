@@ -22,7 +22,11 @@ _PREVIOUS_ANSWER = re.compile(r"\b(?:предыдущ\w*\s+ответ\w*|previou
 
 
 _POINT_ORDINALS = {"первый": 1, "второй": 2, "третий": 3, "четвёртый": 4, "четвертый": 4, "пятый": 5}
-_POINT_REFERENCE = re.compile(r"\b(" + "|".join(_POINT_ORDINALS) + r"|[1-9][0-9]?(?:-й)?)\s+пункт\b", re.IGNORECASE)
+_TOPIC_ORDINALS = {"первую": 1, "вторую": 2, "третью": 3, "четвёртую": 4, "четвертую": 4, "пятую": 5}
+_POINT_REFERENCE = re.compile(
+    r"\b(?:(" + "|".join(_POINT_ORDINALS) + r"|[1-9][0-9]?(?:-й)?)\s+пункт"
+    r"|(" + "|".join(_TOPIC_ORDINALS) + r")\s+тему)\b", re.IGNORECASE,
+)
 _NUMBERED_ITEM = re.compile(r"^[ \t]*(\d{1,2})[.)][ \t]+([^\r\n]+)", re.MULTILINE)
 
 
@@ -30,8 +34,11 @@ def _referenced_reply_point(message, history):
     reference = _POINT_REFERENCE.search(message)
     if reference is None or not history or history[-1].get("role") != "assistant":
         return None
-    ordinal = reference.group(1).casefold().removesuffix("-й")
-    number = int(ordinal) if ordinal.isdecimal() else _POINT_ORDINALS[ordinal]
+    if reference.group(2):
+        number = _TOPIC_ORDINALS[reference.group(2).casefold()]
+    else:
+        ordinal = reference.group(1).casefold().removesuffix("-й")
+        number = int(ordinal) if ordinal.isdecimal() else _POINT_ORDINALS[ordinal]
     candidates = [text.strip() for item, text in _NUMBERED_ITEM.findall(history[-1]["text"])
                   if int(item) == number and text.strip()]
     return {"number": number, "text": candidates[0]} if len(candidates) == 1 else None
