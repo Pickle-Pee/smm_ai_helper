@@ -50,3 +50,46 @@ def test_inconsistent_cohort_does_not_compute():
         (FunnelMetric.COST_PER_BOOKING,),
     )
     assert "уточните состав одной воронки" in report[1]
+
+
+def test_comma_separated_stages_preserve_decimal_comma():
+    report = analyze_actual_funnel(
+        "Прошлый месяц: 24 000,50 ₽ расходов, 40 записей, 30 состоявшихся визитов.",
+        (FunnelMetric.COST_PER_BOOKING, FunnelMetric.COST_PER_VISIT),
+    )
+    assert report[1:3] == [
+        "Стоимость записи — 600.01 ₽ (24000.5 ₽ ÷ 40).",
+        "Стоимость состоявшегося визита — 800.02 ₽ (24000.5 ₽ ÷ 30).",
+    ]
+
+
+def test_metric_specific_period_labels_do_not_combine_cohorts():
+    for text in (
+        "Факт, период: январь для расхода, февраль для записей; расход: 100 USD; записи: 4",
+        "Период факта январь для расхода и февраль для записей: расход: 100 USD; записи: 4",
+    ):
+        report, = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
+        assert "нужны фактические данные за один период" in report
+
+
+def test_single_historical_periods_are_accepted():
+    for text in (
+        "Период факта март 2026: расход: 100 USD; записи: 4",
+        "Факт, период: прошлые 8 недель; расход: 100 USD; записи: 4",
+        "Факт, период: с 2026-03-01 по 2026-04-04; расход: 100 USD; записи: 4",
+        "Факт, период: 2024-02-29; расход: 100 USD; записи: 4",
+        "Прошлый квартал: расход: 100 USD; записи: 4",
+    ):
+        report = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
+        assert report[1] == "Стоимость записи — 25 USD (100 USD ÷ 4)."
+
+
+def test_labelled_periods_reject_invalid_iso_dates_or_reverse_order():
+    for text in (
+        "Факт, период: 2026-02-29; расход: 100 USD; записи: 4",
+        "Факт, период: прошлые 0 недель; расход: 100 USD; записи: 4",
+        "Факт, период: с 2026-03-01 по 2026-02-28; расход: 100 USD; записи: 4",
+        "Период факта с 2026-04-31 по 2026-05-01: расход: 100 USD; записи: 4",
+    ):
+        report, = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
+        assert "нужны фактические данные за один период" in report

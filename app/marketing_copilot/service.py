@@ -13,7 +13,7 @@ from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
 from app.marketing_orchestrator.quality_gates.errors import QualityGateContractError
 from app.marketing_orchestrator.strategy import (
     SCENARIO as STRATEGY_SCENARIO, explicitly_requests_external_basis,
-    explicitly_requests_market_research, external_research_nodes,
+    explicitly_requests_market_research, explicitly_requests_researched_strategy, external_research_nodes,
 )
 from app.marketing_tools import ToolInputNeeded
 from app.module_execution import ModuleExecutionRequest
@@ -61,6 +61,12 @@ class MarketingCopilotService:
                 interpreted = await self.interpreter.interpret_request(request.message)
         interpreted = validate_interpreted_request(interpreted, request.message)
         intent = interpreted.intent
+        if (
+            not intent.ambiguous
+            and intent.kind in {IntentKind.COMPETITOR_ANALYSIS, IntentKind.COMPARATIVE_POSITIONING}
+            and explicitly_requests_researched_strategy(request.message)
+        ):
+            intent = intent.model_copy(update={"kind": IntentKind.MARKETING_STRATEGY, "external_evidence_required": True})
         entries = list(merge_projected_context(
             source_entries(request.current_request), interpreted.projection, request.message,
             request_scoped=frozenset(entry.semantic_key for entry in request.owned_site_context)))

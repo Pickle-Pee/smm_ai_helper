@@ -39,27 +39,39 @@ def has_market_quantity(text: str) -> bool:
     return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
 
 
-def observation_quotes(request, evidence):
-    quotes = {}
-    limit = _MAX_OBSERVATION_SCHEMA_CHARS
+def _observation_candidates(request, evidence):
     ordered = sorted(evidence, key=lambda item: item.input_key != "market_sources")
+    for item in ordered:
+        if item.input_key != "market_sources" or not isinstance(item.value, str) or len(item.value) <= 4000:
+            continue
+        # The fetcher joins complete text lines and can truncate the last one.
+        # Keep each early paragraph intact so qualifications on the same line
+        # survive and long suffixes do not crowd out the start of every source.
+        paragraphs = [line.strip() for line in item.value.splitlines()[:-1]]
+        complete = [line for line in paragraphs if 30 <= len(line) <= 500 and line.endswith((".", "!", "?"))]
+        yield from complete[:8]
+
     assertions = [item.value for item in ordered if isinstance(item.value, str)]
     assertions.extend(quote for parent in parent_claims(request).values()
                       for quote in assertion_support(parent.value))
     for value in assertions:
         source = value.strip()
+        yield source
         # Keep trailing conditions with a quoted assertion. Allow a later
         # complete statement without requiring preceding unrelated sentences.
-        excerpts = (source, *(source[boundary.end():]
-                              for boundary in re.finditer(r"(?<=[.!?])\s+", source)))
-        for quote in excerpts:
-            if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
-                quotes[quote] = None
-                limit -= len(quote)
-                if len(quotes) == _MAX_OBSERVATION_QUOTES:
-                    break
-        if len(quotes) == _MAX_OBSERVATION_QUOTES:
-            break
+        for boundary in re.finditer(r"(?<=[.!?])\s+", source):
+            yield source[boundary.end():]
+
+
+def observation_quotes(request, evidence):
+    quotes = {}
+    limit = _MAX_OBSERVATION_SCHEMA_CHARS
+    for quote in _observation_candidates(request, evidence):
+        if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
+            quotes[quote] = None
+            limit -= len(quote)
+            if len(quotes) == _MAX_OBSERVATION_QUOTES:
+                break
     return quotes
 
 

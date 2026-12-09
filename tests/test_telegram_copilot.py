@@ -376,6 +376,17 @@ def test_workflow_recovery_state_matrix_is_safe_and_status_specific(status, code
     ))
 
 
+def test_blocked_market_research_explains_the_missing_observation():
+    response = recovery_response("BLOCKED", "context_required")
+    response.failure.message = "No cited external observation was accepted for the requested market research."
+
+    text = "\n".join(render.run(response))
+
+    assert "По предоставленным источникам не удалось подтвердить наблюдение о рынке." in text
+    assert "/new" in text
+    assert response.failure.message not in text
+
+
 @pytest.mark.parametrize("status,code", [("FAILED", "result_unavailable"), ("BLOCKED", "context_required")])
 def test_workflow_recovery_depends_on_code_not_public_wording(status, code):
     canonical = render.run(recovery_response(status, code))
