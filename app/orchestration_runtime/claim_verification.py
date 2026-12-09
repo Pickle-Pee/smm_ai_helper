@@ -275,6 +275,16 @@ Mark an unsupported factual premise UNSUPPORTED. Use output_fulfilled=false
 when a strategy block is too generic to serve its requested purpose, even
 when its factual premises are supported. An explicitly proposed preference,
 positioning angle, or order of presentation does not assert a market finding.
+
+For RTB with source_fact, evaluate what the exact cited statement substantiates.
+A relevant owner description of a concrete deliverable, method or included item
+can fulfill RTB as support for the offer's stated scope even without case studies
+or measured results. An eligible demonstration supports only what it shows.
+An exact quote does not fulfill RTB when it is generic, irrelevant to the offer,
+or relies on an unsupported performance claim or guarantee. Evaluate outcomes
+against outcome evidence. Keep untested customer value in the prospective value
+or positioning output, where it can be assessed as a hypothesis.
+
 When the server supplies only the whole span, return its single verdict.
 For example, proposing to test whether complete terms help buyers compare offers
 does not assert that the angle works or that alternatives hide terms. Reject a

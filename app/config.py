@@ -79,9 +79,9 @@ class Settings(BaseSettings):
     COPILOT_EXPERIMENTS_ENABLED: bool = True
     COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED: bool = False
 
-    DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-4o-mini"
+    DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-6-luna"
     DEFAULT_TEXT_MODEL_HARD: str = "gpt-6-luna"
-    GPT6_LUNA_MARKET_REASONING_EFFORT: Literal["low", "medium"] = "low"
+    GPT6_LUNA_MARKET_REASONING_EFFORT: Literal["low", "medium"] = "medium"
     GPT6_LUNA_POSITIONING_VERIFIER_REASONING_EFFORT: Literal["low", "medium"] = "low"
     DEFAULT_IMAGE_MODEL: str = "gpt-image-2.5-flare"
     FALLBACK_IMAGE_MODEL: str = ""

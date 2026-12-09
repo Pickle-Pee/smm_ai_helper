@@ -104,7 +104,10 @@ def test_text_model_defaults_match_telegram_release_roles(monkeypatch):
     defaults = Settings(_env_file=None)
     template = dict(line.split("=", 1) for line in Path(".env.example").read_text(encoding="utf-8").splitlines()
                     if line and not line.startswith("#") and "=" in line)
-    expected = ("gpt-6-luna", "gpt-4o-mini")
+    expected = ("gpt-6-luna", "gpt-6-luna")
+    assert template["GPT6_LUNA_MARKET_REASONING_EFFORT"] == defaults.GPT6_LUNA_MARKET_REASONING_EFFORT == "medium"
+    assert (template["GPT6_LUNA_POSITIONING_VERIFIER_REASONING_EFFORT"]
+            == defaults.GPT6_LUNA_POSITIONING_VERIFIER_REASONING_EFFORT == "low")
     assert tuple(getattr(defaults, name) for name in model_names) == expected
     assert tuple(template[name] for name in model_names) == expected
 

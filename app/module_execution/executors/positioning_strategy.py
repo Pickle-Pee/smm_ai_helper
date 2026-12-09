@@ -54,7 +54,12 @@ POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
     "differentiation": "Propose a tentative distinction to test. Observed comparative superiority or competitor research is not required for an explicit hypothesis; never assert unsupported superiority.",
     "points_of_parity": "Propose expected category criteria as hypotheses to validate. Explicit hypothetical expectations are valid without observed category research.",
     "points_of_difference": "Propose specific distinctions in the offer or its communication as hypotheses. Do not invent competitor properties or imply the distinctions are already proven.",
-    "RTB": "Present the complete actual cited owner substantiation or eligible demonstration, preserving all conditions. Owner assertions are not independent proof; demonstrations do not establish recurring product properties.",
+    "RTB": (
+        "Supply a concrete, relevant basis for the offer using the complete cited owner statement or an "
+        "eligible demonstration. A specific deliverable, method, or included item can support what the offer "
+        "contains at working depth. Preserve all conditions and the source’s authority. Do not treat owner "
+        "descriptions as independent evidence of effectiveness or demonstrations as recurring properties."
+    ),
     "positioning_statement": "Propose a coherent positioning combining the intended audience, product identity, category and grounded value angle; keep unvalidated value and comparative reasoning explicitly tentative.",
     "USP_directions": "Provide concrete, distinct messaging directions to test. Tentative directions need not establish observed uniqueness or competitor superiority.",
     "offer": "Preserve the complete authorized offer conditions, including fulfillment requirements and limits; do not invent commercial or operational terms.",

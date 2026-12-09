@@ -17,7 +17,9 @@ image digest before rollout. Keep `.env` outside source control and logs.
 | `TELEGRAM_BOT_TOKEN` | Valid Telegram bot token, required by bot startup |
 | `API_BASE_URL` | Bot-accessible HTTP(S) backend URL, normally `http://backend:8000`; no credentials/query/fragment |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Text provider credentials/base URL; no provider request during startup or readiness |
-| `DEFAULT_TEXT_MODEL_HARD` | Non-empty model name supporting existing strict structured output |
+| `DEFAULT_TEXT_MODEL_LIGHT`, `DEFAULT_TEXT_MODEL_HARD` | Explicitly set both to `gpt-6-luna` for the shared release on backend, worker and bot. Verify runtime values because existing environment variables override the image defaults. |
+| `GPT6_LUNA_MARKET_REASONING_EFFORT`, `GPT6_LUNA_POSITIONING_VERIFIER_REASONING_EFFORT` | Use `medium` for Market and `low` for the independent Positioning verifier. |
+| `DEFAULT_IMAGE_MODEL` | Keep the qualified image-generation model. |
 | `IMAGE_STORAGE_PATH` | Shared persistent backend/worker media volume for retained legacy images |
 | `HTTP_TIMEOUT` | Positive provider timeout, code default 60 seconds; production release value **180** |
 | `GRAPH_TIMEOUT_SECONDS`, `GRAPH_LEASE_SECONDS` | Code defaults 300/330; production release values **420/450**. Provider timeout < execution timeout < lease, and execution timeout > 2 × `HTTP_TIMEOUT` (POSITIONING makes two provider calls in one node). Change the three values only as a set and identically for backend, worker and bot: the bot waits `GRAPH_TIMEOUT_SECONDS` + 10 s. See [latency diagnosis](../development/experiments-latency-diagnosis.md) |

@@ -287,6 +287,33 @@ def test_source_fact_keeps_unverifiable_verdict_over_complete_free_atoms():
     assert decision["findings"][0]["status"] == "UNVERIFIABLE"
 
 
+
+@pytest.mark.parametrize("kind", ["scope", "invented_outcome", "unfulfilled", "unverifiable"])
+def test_rtb_checks_owner_scope_and_keeps_independent_veto(kind):
+    source = "The repair service includes a written diagnostic report and a parts estimate."
+    evidence = {"owner": {"role": "product_truth", "text": source}}
+    text = source
+    if kind == "invented_outcome":
+        text += " The service guarantees the appliance will never break again."
+
+    def verifier_verdict(report, data):
+        reviewed = report["reviews"]["RTB"]
+        if kind == "unfulfilled":
+            reviewed["output_fulfilled"] = False
+        if kind == "unverifiable":
+            reviewed["claims"][0]["verdict"] = "UNVERIFIABLE"
+
+    decision, captured = run_review([output(text, ["owner"], name="RTB")], evidence, verifier_verdict)
+    expected = {
+        "scope": ("verified", "source_fact"),
+        "invented_outcome": ("rejected", "free_prose"),
+        "unfulfilled": ("blocked", "source_fact"),
+        "unverifiable": ("rejected", "source_fact"),
+    }
+    assert (decision["status"], captured["data"]["outputs"]["RTB"]["audit_scope"]) == expected[kind]
+    assert captured["data"]["outputs"]["RTB"]["empirical_validation"] == "NOT_ASSESSED"
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_missing_dynamic_dependency_cannot_be_approved(case):
     evidence = verification_inputs(invocation(case))
