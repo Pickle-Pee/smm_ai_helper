@@ -38,9 +38,13 @@ def test_graph_migration_roundtrip_preserves_existing_run(mvp_database, monkeypa
         with engine.connect() as session:
             assert inspect(session).has_table("orchestration_plans")
             assert session.scalar(text("SELECT status FROM marketing_runs WHERE run_id=:rid"), {"rid": rid}) == "completed"
-        command.downgrade(config, "-1")
+        # Use the shared parent so the roundtrip exercises both post-W2 branches.
+        command.downgrade(config, "20261208_0030")
         command.upgrade(config, "head")
         command.check(config)
+        with engine.connect() as session:
+            assert session.scalar(text("SELECT status FROM marketing_runs WHERE run_id=:rid"),
+                                  {"rid": rid}) == "completed"
     finally:
         command.upgrade(config, "head")
         with engine.begin() as session:
