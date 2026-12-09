@@ -996,3 +996,51 @@ class ProjectBrand(Base):
     imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectDocument(Base):
+    __tablename__ = "project_documents"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        UniqueConstraint("created_by", "request_key"),
+        CheckConstraint("length(btrim(title)) > 0 AND version >= 1", name="ck_project_documents_current"),
+        CheckConstraint("(source_result_id IS NULL) = (source_payload_sha256 IS NULL)",
+                        name="ck_project_documents_source"),
+        Index("ix_project_documents_project_updated", "project_id", text("updated_at DESC"), "id",
+              postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[uuid.UUID]
+    org_id: Mapped[uuid.UUID]
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    title: Mapped[str] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
+    request_key: Mapped[uuid.UUID]
+    request_hash: Mapped[str] = mapped_column(String(64))
+    source_result_id: Mapped[uuid.UUID | None]
+    source_payload_sha256: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectDocumentRevision(Base):
+    __tablename__ = "project_document_revisions"
+    __table_args__ = (
+        ForeignKeyConstraint(["document_id", "restored_from"], ["project_document_revisions.document_id",
+                             "project_document_revisions.version"]),
+        CheckConstraint("version >= 1 AND (restored_from IS NULL OR restored_from < version)",
+                        name="ck_project_document_revisions_version"),
+        CheckConstraint("length(btrim(title)) > 0 AND length(markdown) <= 100000",
+                        name="ck_project_document_revisions_content"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project_documents.id", ondelete="CASCADE"),
+                                                  primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    markdown: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    restored_from: Mapped[int | None] = mapped_column(BigInteger)

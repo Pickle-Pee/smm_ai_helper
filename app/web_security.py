@@ -138,6 +138,10 @@ class WebBoundary(BaseHTTPMiddleware):
                 and settings.WEB_EMAIL_ATTACHMENT_ENABLED
             ):
                 return error(403, "feature_disabled")
+            documents_route = (path.startswith("/v2/documents/") or
+                               re.fullmatch(r"/v2/projects/[^/]+/documents", path))
+            if documents_route and not settings.WEB_DOCUMENTS_ENABLED:
+                return error(404, "not_found") if request.method in SAFE else error(403, "feature_disabled")
             workspace_route = (path.startswith(("/v2/threads/", "/v2/messages/")) or
                                re.fullmatch(r"/v2/projects/[^/]+/threads", path))
             if workspace_route and not settings.WEB_WORKSPACE_ENABLED:
