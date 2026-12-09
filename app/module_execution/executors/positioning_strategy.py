@@ -205,6 +205,28 @@ BOUND_OFFER_OUTPUTS = frozenset({
 })
 
 
+def _numbered_positioning_choice(identity, truth, audience):
+    if not audience or not any(char.isdigit() for char in identity[1] + audience[1]):
+        return {}
+    from .positioning_assurance import has_product_assurance
+
+    sources = (identity, truth, audience)
+    if any(any(mark in value for mark in "“”\r\n") for _, value in sources):
+        return {}
+    product, terms, target = (
+        f"“{value}”" if any(mark in value for mark in "«»") else f"«{value}»" for _, value in sources
+    )
+    if (has_product_assurance(target) or has_product_assurance(product, product_sources=(truth[1],))
+            or has_product_assurance(terms, product_sources=(truth[1],))):
+        return {}
+    text = (f"Рабочее позиционирование для аудитории {target} — {product}\n"
+            f"Причина рассмотреть предложение — {terms}\n"
+            "Проверить в беседах, важны ли эти условия аудитории при выборе предложения.")
+    if len(text) > 4000:
+        return {}
+    return {"positioning_statement": {"text": text, "required_source_ids": sorted(key for key, _ in sources)}}
+
+
 def bound_offer_choices(evidence, *, statement_version=3):
     """Render proposals whose product and audience claims are complete owner quotations."""
     identity = _single_source(evidence, "product_identity")
@@ -214,7 +236,11 @@ def bound_offer_choices(evidence, *, statement_version=3):
     product = identity[1]
     from .positioning_assurance import has_product_assurance
 
-    if (product != truth[1] or any(mark in product for mark in "«»\r\n")
+    if product != truth[1]:
+        if statement_version == 3:
+            return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
+        return {}
+    if (any(mark in product for mark in "«»\r\n")
             or has_product_assurance(f"«{product}»", product_sources=(product,))):
         return {}
     sources = (identity[0], truth[0])
@@ -453,6 +479,9 @@ def build_strategy_choices(
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
+    # Retain the old fallback in the verifier catalog for durable drafts that
+    # predate the numbered proposal with independently supplied owner terms.
+    legacy_numbered_fallback = not choices["positioning_statement"] and product and truth and product[1] != truth[1]
     if bound_offer and not whole_review_only:
         for name, choice in bound_offer_choices(evidence).items():
             if prefer_specific and name != "message_hierarchy" and len(choices[name]) > legacy_lengths[name]:
@@ -460,15 +489,16 @@ def build_strategy_choices(
             choices[name].append(choice)
             if name == "positioning_statement" and not prefer_specific:
                 # Durable drafts can still carry the previous exact selection.
-                choices[name].extend(bound_offer_choices(evidence, statement_version=version)[name]
-                                     for version in (1, 2))
+                for version in (1, 2):
+                    if previous := bound_offer_choices(evidence, statement_version=version).get(name):
+                        choices[name].append(previous)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
                 choices[name] = specific_options
     # Exact numbered source text remains available as evidence and in SOURCE terms.
     # A rejected mixed strategy proposal must not leave the required enum empty.
-    if not choices["positioning_statement"] and audience:
+    if audience and (not choices["positioning_statement"] or not prefer_specific and legacy_numbered_fallback):
         add("positioning_statement", f"Для аудитории, указанной владельцем, предлагаем проверить позиционирование "
             f"с акцентом на теме «{angle}»; ценность акцента требует проверки.", (*terms, audience[0]))
     return {name: tuple(options) for name, options in choices.items()}

@@ -437,13 +437,14 @@ def test_closed_strategy_generation_renders_exact_authorized_proposals_and_binds
     assert decision["status"] == "verified", decision
 
 
-@pytest.mark.parametrize("product,audience", [
-    ("Первичная консультация и профессиональная гигиена", "Взрослые 25–55 лет из ближайших районов"),
-    ("Аудит посадочной страницы", "Руководители маркетинга малых B2B-компаний"),
-    ("Выездная оцифровка фотонегативов 35 мм", "Семьи с домашними архивами"),
-    ("Группа для детей 3–5 лет", "Родители детей 3–5 лет"),
+@pytest.mark.parametrize("product,audience,uses_exact_quote", [
+    ("Первичная консультация и профессиональная гигиена", "Взрослые 25–55 лет из ближайших районов", False),
+    ("Аудит посадочной страницы", "Руководители маркетинга малых B2B-компаний", True),
+    ("Выездная оцифровка фотонегативов 35 мм", "Семьи с домашними архивами", True),
+    ("Группа для детей 3–5 лет", "Родители детей 3–5 лет", True),
+    ("Подписка «Вектор» для рабочих команд", "Администраторы офисов с 20–50 сотрудниками", True),
 ])
-def test_closed_strategy_generation_preserves_complete_wire_for_numeric_source_labels(product, audience):
+def test_closed_strategy_generation_preserves_complete_wire_for_numeric_source_labels(product, audience, uses_exact_quote):
     request = invocation("course")
     truth = f"{product}. Приём по предварительной записи."
     packet = replace(request.context_packet, known_facts=(
@@ -464,10 +465,46 @@ def test_closed_strategy_generation_preserves_complete_wire_for_numeric_source_l
     assert evidence[source_ids["product_identity"]]["text"] == product
     for name in ("target", "positioning_statement"):
         assert {source_ids["audience"], source_ids["product_identity"]} <= set(rows[name]["evidence_ids"])
-        assert not any(character.isdigit() for character in rows[name]["text"])
+    assert not any(character.isdigit() for character in rows["target"]["text"])
+    statement = rows["positioning_statement"]
+    if uses_exact_quote:
+        assert all(value in statement["text"] for value in (product, audience, truth))
+    else:
+        assert product not in statement["text"]
+    assert source_ids["product_truth"] in statement["evidence_ids"]
     assert rows["offer"]["text"] == rows["RTB"]["text"] == truth
     decision, _ = run_review(list(rows.values()), evidence)
     assert decision["status"] == "verified", decision
+
+
+def test_bound_numbered_positioning_requires_exact_scope_and_preserves_verifier_veto():
+    product = "Подписка «Вектор» для рабочих команд"
+    audience = "Администраторы офисов с 20–50 сотрудниками"
+    truth = "В подписку входят 3 вводные встречи. Дополнительные встречи оплачиваются отдельно."
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", product), fact("target_or_target_hypothesis", audience), fact("product_truth", truth),
+    ), outputs=("positioning_statement",))
+    result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    statement, = result.payload["outputs"]
+    evidence = verification_inputs(job)
+    assert all(value in statement["text"] for value in (product, audience, truth))
+    report, capture = run_review([statement], evidence)
+    assert report["status"] == "verified"
+    assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "authorized_prospective_proposal"
+
+    without_truth = [key for key in statement["evidence_ids"] if evidence[key]["role"] != "product_truth"]
+    for changed in (dict(statement, evidence_ids=without_truth),
+                    dict(statement, text=statement["text"].replace("3 вводные встречи", "8 вводных встреч"))):
+        _, capture = run_review([changed], evidence)
+        assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "free_prose"
+
+    def veto(report, _):
+        report["assessment"] = "REJECT"
+        report["reviews"]["positioning_statement"]["output_fulfilled"] = False
+
+    rejected, _ = run_review([statement], evidence, veto)
+    assert rejected["status"] == "rejected"
 
 
 @pytest.mark.parametrize("audience", ["Клиенты из ближайших районов", "Клиенты 22–40 лет из ближайших районов"])
