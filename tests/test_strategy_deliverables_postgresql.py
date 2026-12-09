@@ -12,6 +12,7 @@ from app.marketing_copilot.factory import build_marketing_copilot_service
 from app.marketing_copilot.run_reader import GraphRunReader
 from app.marketing_copilot.mentor import CaseMentorService
 from app.marketing_copilot.orchestrator_adapter import explicit_calendar_weeks
+from app.marketing_orchestrator.strategy import explicit_audience_message_count, requested_audience_message_count
 from app.marketing_tools.actual_funnel import FunnelMetric
 from app.models import MarketingRun, OrchestrationPlanRecord, User
 from app.orchestration_runtime.serialization import plan_from_json
@@ -27,6 +28,7 @@ from tests.test_strategy_builder import StrategyModel, strategy_context, strateg
 from tests.test_strategy_builder_postgresql import drain
 
 
+OFFER_PILOT = "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа среди этих 8 оценок."
 DENTISTRY_ACTUALS = ("Прошлый месяц по одному платному каналу: "
                      "24 000 ₽ расходов и 40 записей, из них 30 состоявшихся визитов.")
 DENTISTRY_MESSAGE = ("Построй план продвижения на месяц с бюджетом и метриками записи и состоявшегося визита. "
@@ -45,19 +47,27 @@ WEEKS = [
 ]
 
 
-@pytest.mark.parametrize(("horizon", "ready_post", "roadmap_size", "actuals", "status"), [
-    ("8 недель", True, 8, False, RunStatus.COMPLETED),
-    ("8 недель", True, 3, False, RunStatus.FAILED),
-    ("three weeks", False, 3, False, RunStatus.COMPLETED),
-    (None, True, 1, False, RunStatus.COMPLETED),
-    (None, False, 1, False, RunStatus.COMPLETED),
-    ("на месяц", False, 1, True, RunStatus.COMPLETED),
+@pytest.mark.parametrize(("horizon", "ready_post", "roadmap_size", "actuals", "audience_copy", "status"), [
+    ("8 недель", True, 8, False, False, RunStatus.COMPLETED),
+    ("8 недель", True, 3, False, False, RunStatus.FAILED),
+    ("three weeks", False, 3, False, False, RunStatus.COMPLETED),
+    (None, True, 1, False, False, RunStatus.COMPLETED),
+    (None, False, 1, False, False, RunStatus.COMPLETED),
+    ("на месяц", False, 1, True, False, RunStatus.COMPLETED),
+    (None, False, 1, False, True, RunStatus.COMPLETED),
 ])
-def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, actuals, status):
+def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, actuals, audience_copy, status):
     async def exercise():
         model = StrategyModel(use_parents=True)
 
+        messages = [
+            {"audience": "Семьи с архивами", "text": "Сохраните семейную историю в цифровом архиве."},
+            {"audience": "Краеведческие кружки", "text": "Подготовьте копии негативов для работы кружка."},
+        ]
+
         def output(raw, data):
+            if audience_copy and "post" in raw:
+                raw["post"]["body"] = messages
             for statement in raw["outputs"]:
                 if statement["output_name"] == "roadmap":
                     assert data.get("requested_calendar_weeks") == (
@@ -78,14 +88,25 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
             message += " Напиши короткий образовательный пост."
         if actuals:
             message = f"{DENTISTRY_MESSAGE}\nБюджет: 60 000 ₽ на месяц.\nИсходные метрики: {DENTISTRY_ACTUALS}"
+        reported_funnel = DENTISTRY_ACTUALS if actuals else None
+        metrics = (FunnelMetric.COST_PER_BOOKING, FunnelMetric.COST_PER_VISIT) if actuals else ()
+        if audience_copy:
+            message = f"Предложи отдельные сообщения для двух аудиторий и план пилота с воронкой.\n{OFFER_PILOT}"
+            reported_funnel = OFFER_PILOT
+            metrics = (FunnelMetric.INQUIRY_TO_ESTIMATE, FunnelMetric.ESTIMATE_TO_PAID_ORDER)
         copilot = build_marketing_copilot_service(
             intent_model=intent_model(IntentKind.MARKETING_STRATEGY, requested_output=message,
                 ready_post_requested=ready_post, calendar_horizon=horizon,
-                funnel_metrics=(FunnelMetric.COST_PER_BOOKING, FunnelMetric.COST_PER_VISIT) if actuals else (),
-                actual_funnel=DENTISTRY_ACTUALS if actuals else None),
+                funnel_metrics=metrics, actual_funnel=reported_funnel),
             executor_registry=executors, graph_service=graph, registry_version="1.3.0", experiments_enabled=False,
         )
         context = strategy_context()
+        if audience_copy:
+            from dataclasses import replace
+            context = replace(context, known_facts=tuple(
+                replace(f, value="Семьи с архивами; Краеведческие кружки") if f.label == "target_or_target_hypothesis" else f
+                for f in context.known_facts
+            ))
         response = await copilot.execute(CopilotRequest(actor_id=owner, request_id=uuid.uuid4().hex,
             message=message, current_request=tuple(ContextEntry(f.label, f) for f in context.known_facts)))
         assert response.kind is ResultKind.WORKFLOW_STARTED
@@ -95,9 +116,11 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
                 saved = await session.scalar(select(OrchestrationPlanRecord).where(OrchestrationPlanRecord.run_id == run_id))
                 plan = plan_from_json(saved.compiled_plan_json)
             creator = [node for node in plan.nodes if node.node_id == "creator"]
-            assert bool(creator) == ready_post
-            if ready_post:
+            assert bool(creator) == (ready_post or audience_copy)
+            assert message in next(node.objective for node in plan.nodes if node.node_id == "virtual_cmo")
+            if creator:
                 assert not optional(creator[0])
+                assert requested_audience_message_count(creator[0].context_packet) == (2 if audience_copy else None)
             await drain(graph, mvp_database, run_id)
             _, _, artifacts = await state(mvp_database, run_id)
             public = await GraphRunReader(mvp_database, graph).get(actor, run_id)
@@ -110,10 +133,12 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
                         if horizon in {"8 недель", "three weeks"} else WEEKS[:roadmap_size])
             assert public.strategy.roadmap.items == expected
             posts = [detail for detail in public.details if isinstance(detail, Post)]
-            assert bool(posts) == ready_post
-            if ready_post:
-                assert posts[0].body == "Use the supplied product to prepare your content."
-                assert any(a.step == "creator" for a in artifacts)
+            assert bool(posts) == (ready_post or audience_copy)
+            if posts:
+                expected_post = ("\n\n".join(f"{item['audience']}\n{item['text']}" for item in messages)
+                                 if audience_copy else "Use the supplied product to prepare your content.")
+                assert posts[0].body == expected_post
+                assert len(posts) == 1 and any(a.step == "creator" for a in artifacts)
             rendered = " ".join(render_run(RunResponse.model_validate_json(public.model_dump_json())))
             assert all(item in rendered for item in expected)
             if horizon == "8 недель":
@@ -127,6 +152,10 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
                 assert "Стоимость записи — 600 ₽" in rendered
                 assert "Стоимость состоявшегося визита — 800 ₽" in rendered
                 assert "60000 ₽" not in rendered
+            elif audience_copy:
+                assert "Конверсия запроса в оценку стоимости — 50%" in rendered
+                assert "Конверсия оценки стоимости в оплаченный заказ — 50%" in rendered
+                assert public == await GraphRunReader(mvp_database, graph).get(actor, run_id)
             else:
                 assert not public.strategy.funnel_report
         finally:
@@ -149,3 +178,16 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
 def test_calendar_is_tied_to_requested_output(horizon, deliverable, expected):
     interpreted = intent(IntentKind.MARKETING_STRATEGY, calendar_horizon=horizon, requested_output=deliverable)
     assert explicit_calendar_weeks(interpreted) == expected
+
+
+@pytest.mark.parametrize("message,count", [
+    ("Предложи отдельные сообщения для двух аудиторий и пилот.", 2),
+    ("Draft distinct messages for three segments.", 3),
+    ("Составь план продвижения. Напиши разные посты для 2 сегментов.", 2),
+    ("Опиши подход к двум аудиториям и предложи идеи для постов.", None),
+    ("В прошлый раз попросили написать сообщения для двух аудиторий.", None),
+    ("Напиши отдельные сообщения для четырёх аудиторий.", None),
+    ("Напиши сообщения для двух аудиторий. Напиши посты для трёх сегментов.", None),
+])
+def test_audience_message_count_requires_an_explicit_unambiguous_deliverable(message, count):
+    assert explicit_audience_message_count(message) == count

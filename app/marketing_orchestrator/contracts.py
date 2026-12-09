@@ -168,6 +168,7 @@ class RequestInterpretation:
     calendar_weeks: int | None = None
     funnel_report: tuple[str, ...] = ()
     qualified_lead_definition_requested: bool = False
+    audience_message_count: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
@@ -175,6 +176,10 @@ class RequestInterpretation:
         if (type(self.qualified_lead_definition_requested) is not bool
                 or (self.qualified_lead_definition_requested and self.scenario_key != "strategy_builder_v1")):
             raise _error("qualified_lead_definition_requested", "requires strategy planning")
+        if self.audience_message_count is not None and (
+                type(self.audience_message_count) is not int or self.audience_message_count not in {2, 3}
+                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("audience_message_count", "requires two or three audience messages in a strategy")
         if self.calendar_weeks is not None and (type(self.calendar_weeks) is not int or not 1 <= self.calendar_weeks <= 12
                                                 or self.scenario_key != "strategy_builder_v1"):
             raise _error("calendar_weeks", "requires a strategy horizon of one to twelve weeks")

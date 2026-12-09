@@ -281,7 +281,7 @@ class MarketingOrchestratorPlanner:
         if self._experiments_enabled:
             definitions.append(("experiments", ModuleId.EXPERIMENTS, None))
             tail.append(("virtual_cmo", "experiments"))
-        if interpretation.ready_post_requested:
+        if interpretation.ready_post_requested or interpretation.audience_message_count is not None:
             definitions.append(("creator", ModuleId.CREATOR, None))
             tail.append(("virtual_cmo", "creator"))
         edges = tuple(GraphDependency(a, b) for a, b in sorted(
@@ -295,11 +295,13 @@ class MarketingOrchestratorPlanner:
                 ("business_goal", "product") if module is ModuleId.VIRTUAL_CMO else ())
             inputs = tuple(ScopedInput(PlanningInputRequirement(PlanningInputKey(k), InputClassification.REQUIRED,
                 i, module, SCENARIO, "Supply " + k), k in known) for i, k in enumerate(required))
-            objective = (f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
-                         if module is ModuleId.CREATOR else self._objective_for(module, interpretation))
-            if module is ModuleId.VIRTUAL_CMO and (
-                    interpretation.calendar_weeks is not None or interpretation.ready_post_requested
-                    or interpretation.funnel_report or interpretation.qualified_lead_definition_requested):
+            objective = self._objective_for(module, interpretation)
+            if module is ModuleId.CREATOR:
+                if interpretation.audience_message_count is None:
+                    objective = f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
+                else:
+                    objective = f"Write the requested separate audience messages: {interpretation.requested_output}"
+            if module is ModuleId.VIRTUAL_CMO:
                 objective += "\nRequested strategy deliverables: " + interpretation.requested_output
             nodes.append(PlanNode(node_id, module, objective, inputs,
                 descriptor.outputs, descriptor.quality_gate,
@@ -461,7 +463,8 @@ class MarketingOrchestratorPlanner:
     ) -> str:
         meaning = _stable_value(interpretation)
         # New deliverables affect graph identity through the resulting nodes and context.
-        for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested"):
+        for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
+                      "audience_message_count"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,

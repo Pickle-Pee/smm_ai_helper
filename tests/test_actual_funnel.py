@@ -1,3 +1,5 @@
+import pytest
+
 from app.marketing_tools.actual_funnel import FunnelMetric, analyze_actual_funnel
 
 
@@ -127,3 +129,23 @@ def test_labelled_periods_reject_invalid_iso_dates_or_reverse_order():
     ):
         report, = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
         assert "нужны фактические данные за один период" in report
+
+
+def test_pilot_calculates_only_the_requested_transitions_of_one_estimate_cohort():
+    report = analyze_actual_funnel(
+        "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа среди этих 8 оценок.",
+        (FunnelMetric.INQUIRY_TO_ESTIMATE, FunnelMetric.ESTIMATE_TO_PAID_ORDER),
+    )
+    assert len(report) == 4
+    assert "50% (8 ÷ 16 × 100%)" in report[1]
+    assert "50% (4 ÷ 8 × 100%)" in report[2]
+
+
+@pytest.mark.parametrize("pilot", [
+    "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа среди этих 9 оценок.",
+    "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа, 5 регистраций.",
+    "Пилот за 8 недель: 16 запросов, 2 оценки стоимости, 4 оплаченных заказа.",
+])
+def test_pilot_rejects_mixed_inconsistent_or_unbound_following_stages(pilot):
+    report = analyze_actual_funnel(pilot, (FunnelMetric.INQUIRY_TO_ESTIMATE, FunnelMetric.ESTIMATE_TO_PAID_ORDER))
+    assert all(" × 100%" not in line for line in report)

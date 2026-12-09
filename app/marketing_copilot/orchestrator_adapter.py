@@ -1,7 +1,9 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
 from app.module_registry import ModuleId
-from app.marketing_orchestrator.strategy import explicitly_requests_lead_definition, parse_calendar_weeks
+from app.marketing_orchestrator.strategy import (
+    explicit_audience_message_count, explicitly_requests_lead_definition, parse_calendar_weeks,
+)
 from app.marketing_tools.actual_funnel import analyze_actual_funnel
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
@@ -61,6 +63,8 @@ class OrchestratorAdapter:
             ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
             calendar_weeks=explicit_calendar_weeks(intent) if decision.scenario_key == "strategy_builder_v1" else None,
             funnel_report=funnel_report,
+            audience_message_count=(explicit_audience_message_count(message)
+                                    if decision.scenario_key == "strategy_builder_v1" else None),
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),
         )

@@ -300,6 +300,45 @@ def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     assert "image_id" not in json.dumps(dict(result.payload["post"]))
 
 
+@pytest.mark.parametrize("invalid", [None, "missing", "unknown_audience", "duplicate_audience", "duplicate_text"])
+def test_creator_requires_distinct_grounded_messages_without_changing_persisted_post(invalid):
+    from app.marketing_orchestrator.strategy import AUDIENCE_MESSAGE_COUNT
+    from app.marketing_copilot.presentation import module_presentation
+
+    audiences = ("Families with photo archives", "Local history clubs")
+    messages = ["Digitize the negatives in your family archive.", "Preserve your club's photo negatives."]
+    facts = tuple(f if f.label != "target_or_target_hypothesis"
+                  else replace(f, value="; ".join(audiences)) for f in facts_for_module(ModuleId.CREATOR))
+    facts += (fact(AUDIENCE_MESSAGE_COUNT, 2),)
+
+    def variants(result, data):
+        assert AUDIENCE_MESSAGE_COUNT not in {row["input_key"] for row in data["local_evidence"]}
+        result["post"]["body"] = [{"audience": audience, "text": text}
+                                  for audience, text in zip(audiences, messages, strict=True)]
+        if invalid == "missing":
+            result["post"]["body"].pop()
+        elif invalid == "unknown_audience":
+            result["post"]["body"][1]["audience"] = "Corporate collectors"
+        elif invalid == "duplicate_audience":
+            result["post"]["body"][1]["audience"] = audiences[0]
+        elif invalid == "duplicate_text":
+            result["post"]["body"][1]["text"] = messages[0]
+
+    model = FakeModel(mutate=variants)
+    req = request(ModuleId.CREATOR, facts=facts)
+    if invalid:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+        return
+    created = dispatch(req, model)
+    wire_body = model.calls[0]["response_schema"]["$defs"]["TextPost"]["properties"]["body"]
+    assert wire_body["minItems"] == wire_body["maxItems"] == 2
+    assert len(model.calls) == 1
+    post = module_presentation(created)
+    assert post.body == "\n\n".join(f"{audience}\n{text}"
+                                    for audience, text in zip(audiences, messages, strict=True))
+
+
 def test_creator_cannot_omit_lineage_when_upstream_supplies_required_context():
     positioning = dispatch(request(ModuleId.POSITIONING))
     upstream = (UpstreamExecutionResult(producer_node_id="positioning", result=positioning),)

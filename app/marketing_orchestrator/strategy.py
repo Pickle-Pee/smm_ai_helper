@@ -114,7 +114,8 @@ CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
 FUNNEL_REPORT = "strategy_actual_funnel_report"
 LEAD_DEFINITION = "strategy_qualified_lead_definition"
 LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
-_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION}
+AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
+_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
     "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
@@ -129,6 +130,33 @@ _LEAD_DEFINITION_REQUEST = re.compile(
     r"|define\s+(?:what\s+counts\s+as\s+)?(?:a\s+)?qualified\s+(?:lead|inquiry))\b",
     re.IGNORECASE,
 )
+
+
+_AUDIENCE_MESSAGE_REQUEST = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:(?:напиши|подготовь|предложи|сформулируй)(?:те)?\s+"
+    r"(?:(?:отдельн\w*|разн\w*|готов\w*)\s+)?(?:сообщения|посты|тексты)\s+"
+    r"для\s+(?P<ru>двух|тр[её]х|[23])\s+(?:аудиторий|сегментов)\b"
+    r"|(?:write|draft|prepare|propose)\s+(?:separate\s+|distinct\s+)?"
+    r"(?:messages|posts|copy)\s+for\s+(?P<en>two|three|[23])\s+(?:audiences|segments)\b)",
+    re.IGNORECASE,
+)
+_AUDIENCE_COUNTS = {"двух": 2, "трех": 3, "трёх": 3, "two": 2, "three": 3, "2": 2, "3": 3}
+
+
+def explicit_audience_message_count(message: str) -> int | None:
+    counts = {_AUDIENCE_COUNTS[(match["ru"] or match["en"]).casefold()]
+              for match in _AUDIENCE_MESSAGE_REQUEST.finditer(message)}
+    return next(iter(counts)) if len(counts) == 1 else None
+
+
+def requested_audience_message_count(packet) -> int | None:
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context)
+              if key(f) == AUDIENCE_MESSAGE_COUNT]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] not in {2, 3}:
+        raise ValueError("invalid audience message count")
+    return values[0]
 
 
 def explicitly_requests_lead_definition(message: str) -> bool:
@@ -213,6 +241,8 @@ def strategy_topology(nodes, edges, limitations=()):
             raise ValueError("qualified lead definition requires Virtual CMO decision triggers")
         if strategy_funnel_report(node.context_packet) and node.module_id is not ModuleId.VIRTUAL_CMO:
             raise ValueError("funnel report requires a Virtual CMO result")
+        if requested_audience_message_count(node.context_packet) and node.module_id is not ModuleId.CREATOR:
+            raise ValueError("audience messages require a Creator result")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
         if node.module_id is ModuleId.COMPETITOR_ANALYSIS:
             sources = [f.value for f in facts if key(f) == "competitor_url"]
@@ -253,9 +283,14 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     if module is ModuleId.VIRTUAL_CMO and interpretation.funnel_report:
         additions.append(AuthorizedContextFact("strategy.funnel.actual", FUNNEL_REPORT, interpretation.funnel_report,
             source="server calculation over explicit historical request inputs", module_relevance=frozenset({module})))
-    if module is ModuleId.CREATOR and not any(key(f) == "asset_format" for f in facts):
-        additions.append(AuthorizedContextFact("strategy.creator.format", "asset_format", "text_post",
-            source="explicit strategy post requirement", module_relevance=frozenset({module})))
+    if module is ModuleId.CREATOR:
+        if not any(key(f) == "asset_format" for f in facts):
+            additions.append(AuthorizedContextFact("strategy.creator.format", "asset_format", "text_post",
+                source="explicit strategy post requirement", module_relevance=frozenset({module})))
+        if interpretation.audience_message_count is not None:
+            additions.append(AuthorizedContextFact("strategy.creator.audiences", AUDIENCE_MESSAGE_COUNT,
+                interpretation.audience_message_count, source="explicit audience count in the text request",
+                module_relevance=frozenset({module})))
     if module is ModuleId.MARKET_ANALYSIS and not any(key(f) == "product_or_category" for f in facts):
         product = next((f for f in facts if key(f) == "product"), None)
         if product:
