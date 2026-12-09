@@ -407,10 +407,10 @@ def test_staging_full_strategy_packet_requires_standard_pricing_and_a_matching_r
     body = httpx.Request("POST", endpoint, json=payload).content
     cmo = ModuleOutputBudget.VIRTUAL_CMO
     with provider_admission(allowed_scope, workspace=True, synthetic=True):
-        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 30_000})
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 32_000})
         with pytest.raises(policy.StagingProviderDenied):
             policy.validate_staging_payload(endpoint, payload, len(body), output_budget=cmo)
-        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 32_000})
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 38_000})
         for tier in ("priority", "auto"):
             with pytest.raises(policy.StagingProviderDenied):
                 policy.validate_staging_payload(endpoint, {**payload, "service_tier": tier}, len(body),

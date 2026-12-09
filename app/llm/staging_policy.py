@@ -28,8 +28,8 @@ MAX_COMPILED_WIRE_BYTES = 160_000
 MAX_COMPILED_INPUT_TOKEN_ESTIMATE = 162_000
 MAX_VIRTUAL_CMO_WIRE_BYTES = 200_000
 MAX_VIRTUAL_CMO_INPUT_TOKEN_ESTIMATE = 202_000
-# GPT-6 Luna Standard, 202k uncached input and 16k output plus 10% regional premium.
-MIN_VIRTUAL_CMO_EXPANDED_MICROUSD = 32_000
+# GPT-6 Luna Standard, 202k default-cache writes and 16k output plus 10% regional premium.
+MIN_VIRTUAL_CMO_EXPANDED_MICROUSD = 38_000
 MAX_OUTPUT_TOKENS = 16_000
 _TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text", "service_tier"}
 _IMAGE_FIELDS = {"model", "prompt", "size", "quality", "response_format"}
