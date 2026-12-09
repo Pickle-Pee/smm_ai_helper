@@ -1,6 +1,12 @@
 """Authenticated document CRUD and concurrency on disposable PostgreSQL."""
 import asyncio
+import os
+from unittest.mock import patch
 from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
 
 from app.config import settings
 from app.db import get_session
@@ -46,6 +52,7 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
 
     monkeypatch.setitem(app.dependency_overrides, get_session, database)
     monkeypatch.setattr(settings, "WEB_DOCUMENTS_ENABLED", True)
+    monkeypatch.setattr(settings, "DATABASE_URL", os.environ["MVP_TEST_DATABASE_URL"])
 
     async def run():
         async with client() as owner, client() as stranger:
@@ -86,6 +93,9 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
             restored = await owner.post(url + "/versions/1/restore", json={"expected_version": 2})
             assert restored.json()["version"] == 3 and restored.json()["title"] == body["title"]
             assert (await owner.get(url + "/versions/3")).json()["restored_from"] == 1
+            with patch("logging.config.fileConfig"), pytest.raises(RuntimeError, match="cannot discard saved project documents"):
+                await asyncio.to_thread(command.downgrade, Config("alembic.ini"), "20261208_0030")
+            assert (await owner.get(url)).json()["version"] == 3
             export = await owner.get(url + "/export")
             assert export.text == body["markdown"] and export.headers["content-disposition"].startswith("attachment;")
             assert export.headers["cache-control"] == "private, no-store"

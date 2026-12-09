@@ -11,7 +11,7 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm, Pt
+from docx.shared import Mm, Pt, RGBColor
 from markdown_it import MarkdownIt
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -111,15 +111,26 @@ def write_docx(title, elements):
     section = doc.sections[0]
     section.page_width, section.page_height = Mm(210), Mm(297)
     section.left_margin = section.right_margin = Mm(22)
-    doc.styles["Normal"].font.name = "Arial"
-    doc.styles["Normal"].font.size = Pt(11)
+    for name in ("Normal", "Title", "List Bullet", *(f"Heading {n}" for n in range(1, 7))):
+        style = doc.styles[name]
+        style.font.name = "Times New Roman"
+        style.font.color.rgb = RGBColor(0, 0, 0)
+        fonts = style.element.get_or_add_rPr().get_or_add_rFonts()
+        for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
+            fonts.attrib.pop(qn(f"w:{attr}"), None)
+    normal = doc.styles["Normal"]
+    normal.font.size = Pt(12)
+    normal.paragraph_format.line_spacing = 1.1
+    normal.paragraph_format.space_after = Pt(6)
+    for border in doc.styles["Title"].element.xpath("./w:pPr/w:pBdr/w:bottom"):
+        border.set(qn("w:val"), "nil")
     doc.core_properties.title = title
     doc.core_properties.author = "Brenvio"
     doc.add_heading(title, 0)
     for kind, node, depth, marker in elements:
         if kind == "table":
             rows = cells(node)
-            table = doc.add_table(rows=0, cols=max(map(len, rows)), style="Table Grid")
+            table = doc.add_table(rows=0, cols=max(map(len, rows)), style="Light Shading Accent 1")
             for index, row in enumerate(rows):
                 word_row = table.add_row()
                 if index == 0:
