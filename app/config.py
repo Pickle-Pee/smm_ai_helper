@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     HTTP_RETRIES: int = 2
     HTTP_BACKOFF: float = 0.5
 
+    def workspace_telegram_sharing_enabled(self) -> bool:
+        return (self.WEB_API_ENABLED and self.WEB_EMAIL_AUTH_ENABLED and self.WEB_ACCOUNT_LINKING_ENABLED
+                and self.WEB_WORKSPACE_ENABLED and self.WEB_SHARED_HISTORY_ENABLED)
+
     def telegram_onboarding_enabled_for(self, actor: int) -> bool:
         return self.TELEGRAM_ONBOARDING_ENABLED and (
             self.TELEGRAM_ONBOARDING_MODE == "all-users" or actor in self.TELEGRAM_ONBOARDING_COHORT

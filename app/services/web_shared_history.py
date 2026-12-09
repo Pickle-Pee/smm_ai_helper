@@ -15,8 +15,7 @@ from app.web_workspace_dto import WebChatReply
 
 
 def enabled():
-    return (settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED
-            and settings.WEB_WORKSPACE_ENABLED and settings.WEB_SHARED_HISTORY_ENABLED)
+    return settings.workspace_telegram_sharing_enabled()
 
 
 def personal_projects(owner_id):

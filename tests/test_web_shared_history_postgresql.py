@@ -87,9 +87,11 @@ def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_databa
                 bot_headers = {"Authorization": f"Bearer {BOT_TOKEN}", "X-Telegram-User-ID": str(actor)}
                 foreign_headers = {**bot_headers, "X-Telegram-User-ID": str(stranger_actor)}
 
+                assert (await browser.get("/v2/me")).json()["features"]["telegram_thread_sharing"] is False
                 assert (await browser.get(target)).json()["code"] == "feature_disabled"
                 assert (await bot.get(bot_messages, headers=bot_headers)).status_code == 403
                 monkeypatch.setattr(settings, "WEB_SHARED_HISTORY_ENABLED", True)
+                assert (await browser.get("/v2/me")).json()["features"]["telegram_thread_sharing"] is True
                 assert (await browser.put(target)).json()["code"] == "csrf_failed"
                 browser.headers["X-CSRF-Token"] = csrf
                 assert (await browser.get(target)).json()["active"] is False
