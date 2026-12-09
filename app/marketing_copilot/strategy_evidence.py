@@ -105,6 +105,7 @@ class StrategyEvidence(_StrictContract):
         values = {}
         missing = set(self.ambiguities)
         budget_periods = set()
+        requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
         history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
         for field in _FIELDS:
             candidates = getattr(self, field)
@@ -130,7 +131,7 @@ class StrategyEvidence(_StrictContract):
                     missing.add(field)
                 else:
                     resolved.add(parsed)
-                    if field == "budget" and any(item.kind == "channel_pilot" for item in self.deliverables):
+                    if field == "budget":
                         for quantity in current_quantities:
                             period = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
                             if period and (weeks := parse_resource_quantity("pilot_weeks", period[1])) is not None:
@@ -151,7 +152,7 @@ class StrategyEvidence(_StrictContract):
         if any(not list(_literal_matches(message, clause)) for clause in self.fixed_allocations):
             raise CopilotContractError("Fixed allocations must be literal request excerpts")
         deliverables = {(item.kind, item.source): item for item in self.deliverables}
-        if "budget" in values and budget_periods and "pilot_weeks" not in missing:
+        if requests_pilot and "budget" in values and budget_periods and "pilot_weeks" not in missing:
             if "pilot_weeks" in values:
                 budget_periods.add(values["pilot_weeks"])
             if len(budget_periods) == 1:
@@ -159,6 +160,11 @@ class StrategyEvidence(_StrictContract):
             else:
                 values.pop("pilot_weeks", None)
                 missing.add("pilot_weeks")
+        elif (not requests_pilot and "budget" in values and len(budget_periods) == 1
+                and "calendar_weeks" not in values and "calendar_weeks" not in missing):
+            budget_weeks = next(iter(budget_periods))
+            if budget_weeks <= 12:
+                values["calendar_weeks"] = budget_weeks
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
                                         bool(self.fixed_allocations) or self.withhold_proposed_split)

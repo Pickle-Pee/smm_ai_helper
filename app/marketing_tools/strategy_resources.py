@@ -91,6 +91,11 @@ def labelled_plan_items(items):
     return tuple(names)
 
 
+def named_spending_uses(items):
+    reserve_labels = {"резерв", "нераспределенный резерв", "нераспределённый резерв", "reserve", "contingency reserve"}
+    return tuple(name for name in labelled_plan_items(items) if name.casefold() not in reserve_labels)
+
+
 def proposed_allocations(terms, names):
     if terms.spending_limit is None or not names or terms.pilot_channels not in (None, len(names)):
         return ()

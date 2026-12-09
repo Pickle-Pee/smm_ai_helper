@@ -145,9 +145,13 @@ In deliverables, cite literal clauses explicitly requesting budget allocation,
 scheduled work by week, role-specific acquisition, a concrete channel pilot, or
 success or stop criteria using the corresponding schema kind. Select a requirement
 only when the user asks for it. Never add proposal amounts or channel choices here.
+Requirements can overlap. When a channel pilot explicitly asks how to divide funds
+between channels, include both channel_pilot and budget_allocation.
 When the user asks how to reach separate audiences or professional roles with distinct
 channels, messages or next actions, use role_acquisition even when the word "lead"
-is absent. Extract available appointment or service slots from current statements
+is absent. Positioning for different buying roles combined with a lead-generation
+plan also requests role-specific acquisition. Quote the clause requesting that
+combined deliverable. Extract available appointment or service slots from current statements
 such as "В расписании осталось двадцать свободных окон" even next to other limits.
 For channel_pilot, copy the contiguous channel count with its noun into count if
 explicitly given (for example, "два канала"). For other requirements return null.

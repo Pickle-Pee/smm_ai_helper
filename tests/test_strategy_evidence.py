@@ -9,7 +9,7 @@ from app.marketing_copilot.context_projection import InterpretedRequest
 from app.marketing_copilot.contracts import CopilotContractError, IntentKind, MarketingIntent
 from app.marketing_copilot.interpreter import MarketingIntentInterpreter
 from app.marketing_copilot.strategy_evidence import ResourceQuote, StrategyDeliverable, StrategyEvidence
-from app.marketing_tools.strategy_resources import StrategyResources, proposed_allocations, proposed_weekly_time
+from app.marketing_tools.strategy_resources import StrategyResources, named_spending_uses, proposed_allocations, proposed_weekly_time
 
 
 HISTORY = "Прошлый месяц по одному платному каналу: 24 000 ₽ расходов и 40 записей, из них 30 состоявшихся визитов."
@@ -129,6 +129,17 @@ def test_pilot_period_in_current_budget_wins_over_historical_pilot_excerpt():
     assert result.schedule(history, ("channel_pilot",)).pilot_weeks == 8
 
 
+def test_current_budget_window_can_anchor_a_calendar_when_no_other_calendar_was_supplied():
+    budget = "На продвижение утверждено 9000 ₽ на пять недель."
+    calendar = "Подготовь календарь на четыре недели."
+    report = StrategyEvidence(budget=quote(budget, "9000 ₽")).resolve(budget, None)
+    assert report.resources.calendar_weeks == 5
+    explicit = StrategyEvidence(budget=quote(budget, "9000 ₽"),
+        calendar_weeks=quote(calendar, "четыре недели")).resolve(" ".join((budget, calendar)), None)
+    assert explicit.resources.calendar_weeks == 4
+    assert StrategyEvidence(budget=quote(budget, "9000 ₽")).resolve(budget, budget).resources.calendar_weeks is None
+
+
 def test_interpreter_uses_one_call_and_preserves_legacy_persisted_contract():
     source = "Выбери каналы и предложи бюджет теста. Лимит составляет 1200 EUR."
     intent = MarketingIntent(kind=IntentKind.MARKETING_STRATEGY, requested_output="Channel pilot",
@@ -175,3 +186,8 @@ def test_proposed_spend_and_weekly_split_fit_confirmed_limits_with_exact_roundin
     evidence = evidence.model_copy(update={"fixed_allocations": (owner_split,)})
     schedule = evidence.resolve(" ".join((amount, time, channels, owner_split)), None).schedule(None, requirements)
     assert not proposed_allocations(schedule, ("Рассылка", "Партнёрский эфир"))
+
+
+def test_unspent_reserve_is_not_a_named_spend_use():
+    assert named_spending_uses(("Партнёрская рассылка: подготовить первый тест предложения",
+                                "Резерв: использовать после оценки первичных откликов")) == ("Партнёрская рассылка",)

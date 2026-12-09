@@ -73,15 +73,14 @@ def sources(result):
     return unique[:64]
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(),
-                        operating_requirements=(), operating_schedule=None):
+def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
         return dto.Post(**wire.post.model_dump(), limitations=limits)
     if result.module_id is ModuleId.VIRTUAL_CMO:
-        from app.marketing_tools.strategy_resources import labelled_plan_items, proposed_allocations, proposed_weekly_time
+        from app.marketing_tools.strategy_resources import named_spending_uses, proposed_allocations, proposed_weekly_time
 
         stored = {c.declared_output_name: strategy_claim(c.value) for c in result.normalized_result.claims}
         weekly_time = None
@@ -90,10 +89,9 @@ def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resour
             if operating_schedule.pilot_weeks is not None:
                 resource_report = (*resource_report, f"Длительность пилота — {operating_schedule.pilot_weeks} нед.")
             if operating_schedule.spending_limit is not None:
-                output_name = "strategic_bets" if "channel_pilot" in operating_requirements else "resource_priorities"
                 spend_items = next((statement.items for statement in wire.outputs
-                                    if statement.output_name == output_name), ())
-                resource_report = (*resource_report, *proposed_allocations(operating_schedule, labelled_plan_items(spend_items)))
+                                    if statement.output_name == "resource_priorities"), ())
+                resource_report = (*resource_report, *proposed_allocations(operating_schedule, named_spending_uses(spend_items)))
         labels = {
             "site_claim": "На сайте заявлено (не подтверждено владельцем)",
             "supplied_context": "Предоставленный контекст (не независимо проверенный факт)",

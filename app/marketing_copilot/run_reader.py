@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from app.models import MarketingRun, User
 from app.marketing_orchestrator.strategy import (
-    requested_calendar_weeks, strategy_funnel_report, strategy_operating_requirements, strategy_operating_schedule,
+    requested_calendar_weeks, strategy_funnel_report, strategy_operating_schedule,
     strategy_resource_report,
 )
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
@@ -77,7 +77,6 @@ class GraphRunReader:
                     calendar_weeks=requested_calendar_weeks(n.context_packet),
                     funnel_report=strategy_funnel_report(n.context_packet),
                     resource_report=strategy_resource_report(n.context_packet),
-                    operating_requirements=strategy_operating_requirements(n.context_packet),
                     operating_schedule=strategy_operating_schedule(n.context_packet))
                     for n in plan.nodes if n.node_id in accepted]
                 coverage = coverage_presentation(run.state_json, {n.node_id: n.module_id for n in plan.nodes})

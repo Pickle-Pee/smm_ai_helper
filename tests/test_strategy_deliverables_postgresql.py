@@ -66,7 +66,7 @@ def test_grounded_pilot_preserves_scope_allocations_and_reads_without_another_ca
         def operating_output(raw, data):
             provider_calls.append("module")
             for output in raw["outputs"]:
-                if output["output_name"] == "strategic_bets":
+                if output["output_name"] == "resource_priorities":
                     assert data["requested_pilot_channel_count"] == 2
                     assert data["specified_pilot_weeks"] == 2
                     assert any("300 EUR" in limit for limit in data["operating_limits"])

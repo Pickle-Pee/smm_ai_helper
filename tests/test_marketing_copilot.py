@@ -166,7 +166,7 @@ def test_combined_interpretation_validates_literal_excerpts_in_one_call():
     interpreter = MarketingIntentInterpreter(model)
     assert asyncio.run(interpreter.interpret_request("Курс фотографии для начинающих")) == response
     model.assert_awaited_once()
-    assert set(model.call_args.kwargs["response_schema"]["properties"]) == {"intent", "projection"}
+    assert set(model.call_args.kwargs["response_schema"]["properties"]) == {"intent", "projection", "strategy"}
     assert asyncio.run(interpreter.interpret_request("Придумай продукт")).projection.facts == ()
     # The trusted internal boundary remains strict even though provider conversion drops facts.
     with pytest.raises(CopilotContractError, match="literal"):
