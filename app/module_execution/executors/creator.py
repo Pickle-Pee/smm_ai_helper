@@ -8,6 +8,7 @@ from app.module_registry import ModuleId
 
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
 from .schemas import CreatorOutput
+from .support_schema import check_schema_bounds
 
 
 class CreatorExecutor(BaseExecutor):
@@ -18,6 +19,7 @@ class CreatorExecutor(BaseExecutor):
     instruction = """Create a ready-to-use text marketing post in post.headline/body/cta from the
 supplied product, audience and message. The outputs contain requested creative
 choices and short rationales, not factual evidence made from the ad itself.
+Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
 When the schema uses an array for post.body, write one complete message for each
 distinct audience. The audience field must quote the supplied audience name
@@ -29,10 +31,21 @@ guarantees. Do not promise platform-specific current compliance without evidence
     limitation = "Text post and creative hypotheses only; no image/video generation, platform-current compliance or performance validation."
 
     def wire_schema_for(self, request, validation_schema, evidence):
+        wire = deepcopy(validation_schema)
+        statement = wire["$defs"]["CreatorStatement"]
+        for variant in (statement, *statement["anyOf"]):
+            variant["properties"].pop("output_name")
+            variant["required"].remove("output_name")
+        wire["properties"]["outputs"] = {
+            "type": "object",
+            "properties": {name: {"$ref": "#/$defs/CreatorStatement"} for name in request.expected_outputs},
+            "required": list(request.expected_outputs),
+            "additionalProperties": False,
+        }
+        check_schema_bounds(wire)
         count = requested_audience_message_count(request.context_packet)
         if count is None:
-            return validation_schema
-        wire = deepcopy(validation_schema)
+            return wire
         wire["$defs"]["TextPost"]["properties"]["body"] = {
             "type": "array", "minItems": count, "maxItems": count,
             "items": {"type": "object", "additionalProperties": False,
@@ -49,6 +62,10 @@ guarantees. Do not promise platform-specific current compliance without evidence
                      if isinstance(f.value, str))
 
     def decode_wire_payload(self, request, payload, evidence):
+        outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
+        payload = {**payload, "outputs": outputs}
+        if requested_audience_message_count(request.context_packet) is None:
+            return payload
         sources = self._audience_sources(scoped_facts(request))
         entries = [(item["audience"].strip(), item["text"].strip()) for item in payload["post"]["body"]]
         names = [name.casefold() for name, _ in entries]

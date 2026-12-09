@@ -67,7 +67,7 @@ def analyzer():
 
 
 def encode_module_fixture(result, kwargs):
-    if "MarketFinding" in kwargs["response_schema"].get("$defs", {}):
+    if kwargs["response_schema"]["properties"]["outputs"]["type"] == "object":
         result["outputs"] = {statement["output_name"]: {
             key: value for key, value in statement.items() if key != "output_name"
         } for statement in result["outputs"]}
@@ -288,6 +288,37 @@ def test_positioning_uses_competitor_lineage_and_clamps_to_weakest_parent():
         assert claim.confidence is Confidence.LOW
     assert not set(e.evidence_id for e in competitor.normalized_result.evidence) & set(e.evidence_id for e in result.normalized_result.evidence)
     assert all(item["confidence"] == "LOW" for item in result.payload["outputs"])
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_creator_provider_contract_requires_exact_named_deliverables(missing):
+    from jsonschema import Draft202012Validator
+
+    expected = ("CTA", "creative_strategy")
+
+    class CreatorModel(FakeModel):
+        async def __call__(self, **kwargs):
+            payload = json.loads(await super().__call__(**kwargs))
+            validator = Draft202012Validator(kwargs["response_schema"])
+            assert validator.is_valid(payload)
+            if missing:
+                payload["outputs"].pop("CTA")
+                assert not validator.is_valid(payload)
+            else:
+                extra = {**payload["outputs"], "hooks": payload["outputs"]["CTA"]}
+                assert not validator.is_valid({**payload, "outputs": extra})
+                repeated_name = {**payload["outputs"]["CTA"], "output_name": "creative_strategy"}
+                assert not validator.is_valid({**payload, "outputs": {**payload["outputs"], "CTA": repeated_name}})
+            return json.dumps(payload)
+
+    invocation = request(ModuleId.CREATOR, outputs=expected)
+    if missing:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(invocation, CreatorModel())
+    else:
+        result = dispatch(invocation, CreatorModel())
+        assert tuple(row["output_name"] for row in result.payload["outputs"]) == expected
+        assert set(result.payload["post"]) == {"headline", "body", "cta"}
 
 
 def test_creator_ready_post_and_positioning_only_audience_message_inputs():
