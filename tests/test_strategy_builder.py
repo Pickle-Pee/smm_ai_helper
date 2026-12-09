@@ -261,26 +261,35 @@ def test_required_external_evidence_needs_an_authorized_external_source(source_r
         graph.start_compiled_run.assert_awaited_once()
 
 
+@pytest.mark.parametrize("intent_kind,message", [
+    (IntentKind.MARKETING_STRATEGY, "Подготовь стратегию с исследованием рынка."),
+    (IntentKind.COMPETITOR_ANALYSIS,
+     "Проведи исследование рынка по двум предоставленным публичным страницам производителей. "
+     "Покажи подтверждённые наблюдения с источниками и отдельно сформулируй гипотезы. "
+     "Предложи позиционирование и план лидогенерации по имеющимся опорам. "
+     "Не обобщай зарубежные наблюдения на Уральский федеральный округ."),
+], ids=["intent-selected-strategy", "compound-request-misclassified-as-competitor"])
 @pytest.mark.parametrize("market,competitors,expected_kind", [
     (True, (), ResultKind.WORKFLOW_STARTED),
     (False, ("https://competitor.example/",), ResultKind.NEEDS_INPUT),
     (False, (), ResultKind.NEEDS_INPUT),
 ])
-def test_explicit_market_research_has_a_required_market_source(market, competitors, expected_kind):
+def test_explicit_market_research_has_a_required_market_source(intent_kind, message, market, competitors, expected_kind):
     executors = strategy_executors()
     graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())
     svc = build_marketing_copilot_service(
-        intent_model=intent_model(IntentKind.MARKETING_STRATEGY, external_evidence_required=False),
+        intent_model=intent_model(intent_kind, external_evidence_required=False),
         registry_version="1.3.0", executor_registry=executors, graph_service=graph,
     )
     facts = strategy_context(competitors, market).known_facts
     request = CopilotRequest(
-        actor_id=1, request_id="market", message="Подготовь стратегию с исследованием рынка.",
+        actor_id=1, request_id="market", message=message,
         current_request=tuple(ContextEntry(f.input_key.value if f.input_key else f.label, f) for f in facts),
     )
 
     result = asyncio.run(svc.execute(request))
 
+    assert result.decision.intent.kind is IntentKind.MARKETING_STRATEGY
     assert result.kind is expected_kind
     if expected_kind is ResultKind.NEEDS_INPUT:
         assert result.clarification.alternatives == (("market_research_source",),)

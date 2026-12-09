@@ -59,6 +59,22 @@ def explicitly_requests_market_research(message: str) -> bool:
     return bool(_EXPLICIT_MARKET_RESEARCH.search(message))
 
 
+_STRATEGY_DELIVERABLE = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:"
+    r"(?:предложи(?:те)?|составь(?:те)?|подготовь(?:те)?|разработай(?:те)?)\s+"
+    r"(?:позиционирование\s+и\s+)?(?:(?:маркетинговую\s+)?стратегию|план\s+лидогенерации)"
+    r"|(?:propose|prepare|build|develop|write|create)\s+(?:a\s+)?"
+    r"(?:positioning\s+and\s+(?:a\s+)?)?(?:marketing strategy|lead generation plan)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_researched_strategy(message: str) -> bool:
+    """Identify a strategy deliverable that is explicit alongside the research request."""
+    return explicitly_requests_market_research(message) and bool(_STRATEGY_DELIVERABLE.search(message))
+
+
 def external_research_nodes(nodes, *, market_only=False):
     """Find research nodes with a scoped external source."""
     return frozenset(node.node_id for node in nodes if (
