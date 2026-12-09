@@ -115,7 +115,7 @@ async def prepared(db, uid, thread_id, body, reader):
     try:
         await web_usage.admit_workspace_request(db, thread.org_id, uid, image=body.image is not None)
     except web_usage.UsageDenied as exc:
-        raise WebFailure(exc.status, exc.code) from None
+        raise WebFailure(exc.status, exc.code, quota=exc.quota) from None
     message = WorkspaceMessage(id=uuid4(), thread_id=thread.id, author_id=uid,
                                seq=await results.last_seq(db, thread_id) + 1, request_key=body.request_key,
                                revision=body.revision, input_json=submitted)

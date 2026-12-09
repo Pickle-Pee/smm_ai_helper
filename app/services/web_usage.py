@@ -16,10 +16,11 @@ from app.models import (
 
 
 class UsageDenied(ValueError):
-    def __init__(self, status, code):
+    def __init__(self, status, code, *, quota=None):
         super().__init__(code)
         self.status = status
         self.code = code
+        self.quota = quota
 
 
 def _counter(mapping, key):
@@ -46,12 +47,32 @@ async def allowance(db, org_id, user_id):
     )
 
 
+_IMAGE_REQUEST = WorkspaceMessage.input_json["image"].astext.is_not(None)
+
+
+def _org_request_times(org_id, since):
+    return select(WorkspaceMessage.created_at).join(WorkspaceThread).where(
+        WorkspaceThread.org_id == org_id, WorkspaceMessage.created_at >= since,
+    )
+
+
 async def _requests(db, org_id, since):
-    images = WorkspaceMessage.input_json["image"].astext.is_not(None)
-    row = (await db.execute(select(func.count(), func.count().filter(images))
-        .select_from(WorkspaceMessage).join(WorkspaceThread)
-        .where(WorkspaceThread.org_id == org_id, WorkspaceMessage.created_at >= since))).one()
+    row = (await db.execute(_org_request_times(org_id, since)
+                            .with_only_columns(func.count(), func.count().filter(_IMAGE_REQUEST)))).one()
     return row[0], row[1]
+
+
+async def _check_limit(db, times, count, limit, scope):
+    if limit is None or count < limit:
+        return
+    # A configured zero cap has no clock-defined reset. Otherwise enough old
+    # requests must expire to fall below the limit, including after a decrease.
+    quota = None
+    if limit > 0:
+        boundary = await db.scalar(times.order_by(WorkspaceMessage.created_at).offset(count - limit).limit(1))
+        if boundary is not None:
+            quota = (scope, boundary + timedelta(days=1))
+    raise UsageDenied(429, "quota_exceeded", quota=quota)
 
 
 async def admit_workspace_request(db, org_id, user_id, *, image):
@@ -60,11 +81,11 @@ async def admit_workspace_request(db, org_id, user_id, *, image):
         await db.execute(select(func.pg_advisory_xact_lock(684124, user_id)))
         await lock_organization_policy(db, org_id)
     since = _window(datetime.now(timezone.utc))
-    recent = await db.scalar(select(func.count()).select_from(WorkspaceMessage).where(
+    user_times = select(WorkspaceMessage.created_at).where(
         WorkspaceMessage.author_id == user_id, WorkspaceMessage.created_at >= since,
-    ))
-    if recent >= settings.WEB_WORKSPACE_DAILY_LIMIT:
-        raise UsageDenied(429, "quota_exceeded")
+    )
+    recent = await db.scalar(user_times.with_only_columns(func.count()))
+    await _check_limit(db, user_times, recent, settings.WEB_WORKSPACE_DAILY_LIMIT, "user")
     if not settings.WEB_USAGE_ENABLED:
         return
     policy = await allowance(db, org_id, user_id)
@@ -73,9 +94,10 @@ async def admit_workspace_request(db, org_id, user_id, *, image):
     if policy.organization_request_limit is None and (not image or policy.organization_image_limit is None):
         return
     requests, images = await _requests(db, org_id, since)
-    if ((policy.organization_request_limit is not None and requests >= policy.organization_request_limit)
-            or (image and policy.organization_image_limit is not None and images >= policy.organization_image_limit)):
-        raise UsageDenied(429, "quota_exceeded")
+    org_times = _org_request_times(org_id, since)
+    await _check_limit(db, org_times, requests, policy.organization_request_limit, "organization")
+    if image:
+        await _check_limit(db, org_times.where(_IMAGE_REQUEST), images, policy.organization_image_limit, "organization")
 
 
 async def require_paid_dispatch(db, org_id, user_id):

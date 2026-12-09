@@ -51,7 +51,7 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
     except WorkspaceAccessChanged:
         raise WebFailure(403, "forbidden") from None
     except web_usage.UsageDenied as exc:
-        raise WebFailure(exc.status, exc.code) from None
+        raise WebFailure(exc.status, exc.code, quota=exc.quota) from None
     except CopilotAPIError as exc:
         # Distinguish an absent explanation only after a fresh project authorization.
         if operation == "saved" and exc.code == "not_found":

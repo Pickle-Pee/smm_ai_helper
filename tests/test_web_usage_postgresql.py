@@ -10,7 +10,7 @@ from app.config import settings
 from app.db import get_session
 from app.llm import usage_observer
 from app.main import app
-from app.models import Membership, OrganizationEntitlement, WorkspaceProviderUsage
+from app.models import Membership, OrganizationEntitlement, WorkspaceMessage, WorkspaceProviderUsage
 from app.services import web_billing, web_product_activity, web_usage
 from tests.postgresql_support import mvp_database
 from tests.test_web_auth_postgresql import actors
@@ -78,10 +78,20 @@ def test_usage_counts_durable_calls_and_gates_new_work(mvp_database, actors, con
 
             thread = (await owner.post(f"/v2/projects/{project_id}/threads", json={"kind": "copilot"})).json()
             submit_url = "/v2/threads/" + thread["id"] + "/messages"
+            await seed_result(mvp_database, project_id, org_id, scope.owner_id)
             async with mvp_database.begin() as db:
-                db.add(OrganizationEntitlement(org_id=org_id, daily_requests=0))
+                db.add(OrganizationEntitlement(org_id=org_id, daily_requests=1))
             body = {"message": "Test", "revision": 1, "request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"}
-            assert (await owner.post(submit_url, json=body)).status_code == 429
+            capped = await owner.post(submit_url, json=body)
+            assert capped.status_code == 429, capped.text
+            assert capped.json()["quota"]["scope"] == "organization"
+            assert int(capped.headers["Retry-After"]) == capped.json()["retry_after_seconds"] > 0
+            async with mvp_database.begin() as db:
+                policy = await db.get(OrganizationEntitlement, org_id)
+                policy.daily_requests = 0
+            paused = await owner.post(submit_url, json=body)
+            assert paused.status_code == 429
+            assert "Retry-After" not in paused.headers and "quota" not in paused.json()
             async with mvp_database.begin() as db:
                 policy = await db.get(OrganizationEntitlement, org_id)
                 policy.enabled = False
@@ -90,7 +100,6 @@ def test_usage_counts_durable_calls_and_gates_new_work(mvp_database, actors, con
             monkeypatch.setattr(settings, "WEB_USAGE_ENABLED", False)
             assert (await owner.get(usage_url)).status_code == 404
 
-            await seed_result(mvp_database, project_id, org_id, scope.owner_id)
             await login(owner, mvp_database, actors[0])
             end = datetime.now(timezone.utc) + timedelta(seconds=1)
             async with mvp_database() as db:
@@ -148,5 +157,47 @@ def test_beta_subscription_and_member_grants_are_durable(mvp_database, actors, c
             assert not projection.access_enabled
             with pytest.raises(web_usage.UsageDenied):
                 await web_usage.require_paid_dispatch(db, org_id, user_id)
+
+    asyncio.run(run())
+
+
+def test_member_cap_serializes_independent_workspace_threads(mvp_database, actors, configured, monkeypatch):
+    async def database():
+        async with mvp_database() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, database)
+    monkeypatch.setattr(settings, "WEB_USAGE_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_DAILY_LIMIT", 1)
+
+    async def run():
+        async with client() as owner:
+            me = await login(owner, mvp_database, actors[0])
+            org_id = UUID(me["memberships"][0]["organization"]["id"])
+            project_id = (await owner.get(f"/v2/orgs/{org_id}/projects")).json()["items"][0]["id"]
+            threads = [UUID((await owner.post(f"/v2/projects/{project_id}/threads", json={"kind": "copilot"})).json()["id"])
+                       for _ in range(2)]
+        uid = me["user"]["id"]
+        first_has_lock = asyncio.Event()
+        second_entered = asyncio.Event()
+
+        async def submit(thread_id, *, first=False):
+            if not first:
+                await first_has_lock.wait()
+                second_entered.set()
+            async with mvp_database.begin() as db:
+                await web_usage.admit_workspace_request(db, org_id, uid, image=False)
+                if first:
+                    first_has_lock.set()
+                    await second_entered.wait()
+                db.add(WorkspaceMessage(id=uuid4(), thread_id=thread_id, author_id=uid, seq=1,
+                                        request_key=f"w-{uuid4()}", revision=1, input_json={}))
+
+        admitted, blocked = await asyncio.wait_for(asyncio.gather(submit(threads[0], first=True), submit(threads[1]),
+                                                            return_exceptions=True), timeout=12)
+        assert admitted is None
+        assert isinstance(blocked, web_usage.UsageDenied)
+        assert blocked.quota[0] == "user"
 
     asyncio.run(run())

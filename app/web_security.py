@@ -6,6 +6,8 @@ import ipaddress
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from math import ceil
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Request
@@ -27,16 +29,23 @@ _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
 
 class WebFailure(Exception):
-    def __init__(self, status: int, code: str):
+    def __init__(self, status: int, code: str, *, quota: tuple[str, datetime] | None = None):
         self.status = status
         self.code = code
+        self.quota = quota
 
 
-def error(status: int, code: str) -> JSONResponse:
+def error(status: int, code: str, *, quota: tuple[str, datetime] | None = None) -> JSONResponse:
     request_id = uuid.uuid4().hex
-    return JSONResponse({"schema_version": "web_api.v2", "kind": "ERROR", "code": code,
-                         "request_id": request_id}, status_code=status,
-                        headers={"Cache-Control": CACHE_CONTROL, "X-Request-ID": request_id})
+    body = {"schema_version": "web_api.v2", "kind": "ERROR", "code": code, "request_id": request_id}
+    headers = {"Cache-Control": CACHE_CONTROL, "X-Request-ID": request_id}
+    if quota is not None:
+        scope, resets_at = quota
+        retry_after = max(0, ceil((resets_at - datetime.now(timezone.utc)).total_seconds()))
+        body.update(quota={"scope": scope, "window": "day", "resets_at": resets_at.isoformat()},
+                    retry_after_seconds=retry_after)
+        headers["Retry-After"] = str(retry_after)
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 def origin_key(value: str):
@@ -159,7 +168,7 @@ class WebBoundary(BaseHTTPMiddleware):
             if response.status_code == 405:
                 return error(405, "invalid_request")
         except WebFailure as exc:
-            return error(exc.status, exc.code)
+            return error(exc.status, exc.code, quota=exc.quota)
         except web_auth.InvalidLogin:
             return error(401, "login_token_invalid")
         except web_me.OnboardingUnavailable:
