@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from app.config import settings
 from bot import backend
-from bot.handlers import account_link, web_brand_choice, web_login
+from bot.handlers import account_link, web_brand_choice, web_login, web_shared_history
 from bot.rendering import send_text
 
 router = Router(name="project_navigation")
@@ -28,6 +28,8 @@ router.message.register(web_login.confirm, Command("confirm"))
 router.message.register(account_link.link_account, Command("link"))
 router.message.register(web_brand_choice.web_brands, Command("webbrands"))
 router.message.register(web_brand_choice.web_brand, Command("webbrand"))
+router.message.register(web_shared_history.web_threads, Command("webthreads"))
+router.message.register(web_shared_history.web_thread, Command("webthread"))
 context_router = Router(name="durable_project_context")
 NEW = "➕ Новый запрос"
 HISTORY = "📂 Проекты и история"

@@ -42,6 +42,8 @@ async def project(db: AsyncSession, row: WebSession, reader: Memberships, *, log
         features=dto.Features(email_login=settings.WEB_EMAIL_AUTH_ENABLED,
                               documents=settings.WEB_DOCUMENTS_ENABLED,
                               web_chat=settings.WEB_WORKSPACE_ENABLED and workspace_dialogue_enabled(),
+                              telegram_thread_sharing=(row.proof_method == "email"
+                                                       and settings.workspace_telegram_sharing_enabled()),
                               copilot_requests=settings.WEB_WORKSPACE_ENABLED,
                               mentor=settings.WEB_WORKSPACE_ENABLED),
     )

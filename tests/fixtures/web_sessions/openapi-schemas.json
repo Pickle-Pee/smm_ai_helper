@@ -275,6 +275,9 @@
           "telegram_history": {
             "type": "boolean"
           },
+          "telegram_thread_sharing": {
+            "type": "boolean"
+          },
           "web_chat": {
             "type": "boolean"
           },

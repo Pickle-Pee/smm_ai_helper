@@ -144,6 +144,10 @@ def receipt_sections(source):
         stored = RESPONSE.validate_python((source.state_json or {})["response"])
     except (ValidationError, KeyError, TypeError):
         return []
+    return copilot_sections(stored)
+
+
+def copilot_sections(stored):
     if isinstance(stored, ModuleResponse):
         if isinstance(stored.result, Post):
             return [("Публикация", "\n\n".join((stored.result.headline, stored.result.body, stored.result.cta)))]
