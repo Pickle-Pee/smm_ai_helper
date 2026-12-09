@@ -1,4 +1,5 @@
 """Deterministic stage costs for a single explicitly reported historical cohort."""
+from datetime import date
 from decimal import Decimal
 from enum import Enum
 import re
@@ -41,22 +42,37 @@ _STAGE_LABELS = {
     "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие))\s+)?визит(?:а|ы|ов)?",
     "sales": r"продаж(?:а|и)?",
 }
+_PERIOD_COUNT = r"(?:0?[1-9]|[1-9][0-9])"
 _RELATIVE_PERIOD = (
-    r"(?:прошл(?:ый|ую|ые|ом)\s+(?:[0-9]{1,2}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
-    r"за\s+[0-9]{1,2}\s+(?:прошлых\s+)?недел(?:и|ь))"
+    rf"(?:прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
+    rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|прошлый\s+квартал|прошлом\s+квартале)"
 )
 _SINGLE_CHANNEL = r"(?:\s+по\s+одному\s+платному\s+каналу)?"
 _MONTH_NAME = r"(?:январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)"
-_ISO_MONTH = r"[0-9]{4}-(?:0[1-9]|1[0-2])"
-_ISO_DATE = rf"{_ISO_MONTH}-(?:0[1-9]|[12][0-9]|3[01])"
+_YEAR = r"[1-9][0-9]{3}"
+_ISO_MONTH = rf"{_YEAR}-(?:0[1-9]|1[0-2])"
+_ISO_DATE = rf"{_ISO_MONTH}-[0-9]{{2}}"
 # A labelled period still has to identify one cohort. Free text can attach
 # different periods to different metrics even inside a single period label.
 _SINGLE_PERIOD = (
-    rf"(?:{_RELATIVE_PERIOD}|{_MONTH_NAME}(?:\s+[0-9]{{4}})?|{_ISO_MONTH}|{_ISO_DATE}|"
-    rf"с\s+{_ISO_DATE}\s+по\s+{_ISO_DATE}){_SINGLE_CHANNEL}"
+    rf"(?:{_RELATIVE_PERIOD}|{_MONTH_NAME}(?:\s+{_YEAR})?|{_ISO_MONTH}|(?P<day>{_ISO_DATE})|"
+    rf"с\s+(?P<start>{_ISO_DATE})\s+по\s+(?P<end>{_ISO_DATE})){_SINGLE_CHANNEL}"
 )
 _LABELLED_PERIOD = re.compile(_SINGLE_PERIOD, re.I)
-_ACTUAL_PERIOD = re.compile(rf"(?:{_RELATIVE_PERIOD}{_SINGLE_CHANNEL}|период\s+факта\s+{_SINGLE_PERIOD})", re.I)
+_ACTUAL_PERIOD = re.compile(
+    rf"(?:{_RELATIVE_PERIOD}{_SINGLE_CHANNEL}|период\s+факта\s+{_SINGLE_PERIOD})", re.I,
+)
+
+
+def _dates_valid(period_match):
+    try:
+        if period_match["start"] is not None:
+            return date.fromisoformat(period_match["start"]) <= date.fromisoformat(period_match["end"])
+        if period_match["day"] is not None:
+            date.fromisoformat(period_match["day"])
+    except ValueError:
+        return False
+    return True
 
 
 def metric_number(value):
@@ -68,13 +84,17 @@ def _values(text):
     period, colon, body = (text or "").strip().rstrip(".").partition(":")
     if not colon:
         return None, {}, None
-    if not _ACTUAL_PERIOD.fullmatch(period):
+    period_match = _ACTUAL_PERIOD.fullmatch(period)
+    if period_match is None:
         # A labelled factual period may also be supplied as "Факт, период: …; …".
         if not re.fullmatch(r"факт,?\s+период", period, re.I):
             return None, {}, None
         period, separator, body = body.partition(";")
-        if not separator or not _LABELLED_PERIOD.fullmatch(period.strip()):
+        if not separator:
             return None, {}, None
+        period_match = _LABELLED_PERIOD.fullmatch(period.strip())
+    if period_match is None or not _dates_valid(period_match):
+        return None, {}, None
     values = {}
     currency = None
     for part in re.split(r"\s*;\s*|\s*,\s+(?:из\s+них\s+)?|\s+и\s+", body.strip(), flags=re.I):

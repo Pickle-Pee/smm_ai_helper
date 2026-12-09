@@ -72,11 +72,24 @@ def test_metric_specific_period_labels_do_not_combine_cohorts():
         assert "нужны фактические данные за один период" in report
 
 
-def test_labelled_periods_accept_one_month_or_contiguous_date_range():
+def test_single_historical_periods_are_accepted():
     for text in (
         "Период факта март 2026: расход: 100 USD; записи: 4",
         "Факт, период: прошлые 8 недель; расход: 100 USD; записи: 4",
         "Факт, период: с 2026-03-01 по 2026-04-04; расход: 100 USD; записи: 4",
+        "Факт, период: 2024-02-29; расход: 100 USD; записи: 4",
+        "Прошлый квартал: расход: 100 USD; записи: 4",
     ):
         report = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
         assert report[1] == "Стоимость записи — 25 USD (100 USD ÷ 4)."
+
+
+def test_labelled_periods_reject_invalid_iso_dates_or_reverse_order():
+    for text in (
+        "Факт, период: 2026-02-29; расход: 100 USD; записи: 4",
+        "Факт, период: прошлые 0 недель; расход: 100 USD; записи: 4",
+        "Факт, период: с 2026-03-01 по 2026-02-28; расход: 100 USD; записи: 4",
+        "Период факта с 2026-04-31 по 2026-05-01: расход: 100 USD; записи: 4",
+    ):
+        report, = analyze_actual_funnel(text, (FunnelMetric.COST_PER_BOOKING,))
+        assert "нужны фактические данные за один период" in report
