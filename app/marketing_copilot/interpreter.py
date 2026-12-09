@@ -207,7 +207,8 @@ class MarketingIntentInterpreter:
             })
         return validate_interpreted_request(InterpretedRequest(
             intent=intent, projection=result.projection.to_internal(text),
-            strategy=result.strategy.grounded(text) if result.strategy is not None else None,
+            strategy=result.strategy.grounded(text, calendar_horizon=intent.calendar_horizon)
+            if result.strategy is not None else None,
         ), text)
 
     async def _interpret(self, text, contract, instruction):

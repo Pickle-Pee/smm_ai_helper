@@ -205,7 +205,7 @@ BOUND_OFFER_OUTPUTS = frozenset({
 })
 
 
-def bound_offer_choices(evidence):
+def bound_offer_choices(evidence, *, legacy_statement=False):
     """Render proposals whose product and audience claims are complete owner quotations."""
     identity = _single_source(evidence, "product_identity")
     truth = _single_source(evidence, "product_truth")
@@ -236,9 +236,16 @@ def bound_offer_choices(evidence):
         audience_sources = (*sources, audience[0])
         proposed.update({
             "positioning_statement": (
-                f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
-                f"через дословное предложение владельца {offer_quote}. "
-                "В беседах проверить, какие из указанных условий важны этой аудитории при выборе.",
+                (
+                    f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
+                    f"через дословное предложение владельца {offer_quote}. "
+                    "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
+                ) if legacy_statement else (
+                    f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                    "Предлагаемый акцент в сообщении — ясные границы предложения и следующий шаг: "
+                    "уточнить, подходит ли указанный объём работ для задачи аудитории. "
+                    "Эту ценность нужно проверить в беседах."
+                ),
                 audience_sources,
             ),
             "value_proposition": (
@@ -422,6 +429,9 @@ def build_strategy_choices(
             if prefer_specific and name != "message_hierarchy" and len(choices[name]) > legacy_lengths[name]:
                 continue
             choices[name].append(choice)
+            if name == "positioning_statement" and not prefer_specific:
+                # Durable drafts can still carry the previous exact selection.
+                choices[name].append(bound_offer_choices(evidence, legacy_statement=True)[name])
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:

@@ -428,11 +428,16 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if statement.output_name in PRODUCT_OUTPUTS:
             if not any(local[e].input_key in PRODUCT_CATEGORIES for e in statement.evidence_ids):
                 raise StatementSemanticsError(SemanticRule.PRODUCT_CLAIM_REQUIRES_TRUTH)
-        choice = None
+        matching_bound_offer = False
         if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
-            choice = bound_offer_choices(strategy_evidence(local.values())).get(statement.output_name)
-        if (choice is None or statement.text != choice["text"]
-                or not set(choice["required_source_ids"]).issubset(statement.evidence_ids)):
+            evidence = strategy_evidence(local.values())
+            choices = [bound_offer_choices(evidence).get(statement.output_name)]
+            if statement.output_name == "positioning_statement":
+                choices.append(bound_offer_choices(evidence, legacy_statement=True).get(statement.output_name))
+            matching_bound_offer = any(choice and statement.text == choice["text"]
+                                       and set(choice["required_source_ids"]).issubset(statement.evidence_ids)
+                                       for choice in choices)
+        if not matching_bound_offer:
             require_supported_numbers(statement.text, supported_text(statement, local, parents))
         if statement.output_name == "RTB" or _ASSURANCE.search(statement.text):
             proof = statement.model_copy(update={

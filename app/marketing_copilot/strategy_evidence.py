@@ -29,6 +29,8 @@ _QUESTIONS = {
 }
 _RANGE_BEFORE = re.compile(r"(?:[0-9]\s*[–—−-]\s*|[-−])$")
 _BUDGET_PERIOD = re.compile(r"\s+(?:на|for|over)\s+([^;,.!?]{2,36})[.!?]?\s*$", re.IGNORECASE)
+_CALENDAR_ANCHOR = re.compile(r"\b(?:план|календарь|roadmap|plan|calendar)\s+(?:на|for|over)\s+", re.I)
+_CALENDAR_END = re.compile(r"[ \t]*(?=[.!?;\n]|(?:при|with)\b|$)", re.I)
 
 
 class ResourceQuote(_StrictContract):
@@ -76,7 +78,7 @@ class StrategyEvidence(_StrictContract):
     fixed_allocations: tuple[ResourceText, ...] = Field(default=(), max_length=5)
     withhold_proposed_split: bool = Field(default=False, exclude_if=lambda value: not value)
 
-    def grounded(self, message):
+    def grounded(self, message, *, calendar_horizon=None):
         """Mask invalid provider excerpts before persistence, retaining affected input slots."""
         fields = {}
         ambiguities = set(self.ambiguities)
@@ -84,6 +86,11 @@ class StrategyEvidence(_StrictContract):
             supplied = getattr(self, field)
             kept = tuple(candidate for candidate in supplied if _grounded_quote(message, candidate))
             if len(kept) != len(supplied):
+                if field == "calendar_weeks" and field not in ambiguities and not kept:
+                    replacement = _literal_calendar_request(message, calendar_horizon, supplied)
+                    if replacement is not None:
+                        fields[field] = (replacement,)
+                        continue
                 ambiguities.add(field)
             fields[field] = kept
         deliverables = []
@@ -182,3 +189,20 @@ def _grounded_quote(message, candidate):
     return (candidate.quantity == candidate.quantity.strip()
             and any(_literal_matches(message, candidate.source))
             and any(_literal_matches(candidate.source, candidate.quantity)))
+
+
+def _literal_calendar_request(message, horizon, candidates):
+    # A model-added punctuation mark in the source is harmless only when the
+    # same quantity is present in one unambiguous instruction for the plan.
+    if not horizon or parse_resource_quantity("calendar_weeks", horizon) is None:
+        return None
+    if any(candidate.quantity.strip() != horizon for candidate in candidates):
+        return None
+    anchors = list(_CALENDAR_ANCHOR.finditer(message))
+    if len(anchors) != 1:
+        return None
+    anchor, = anchors
+    end = anchor.end() + len(horizon)
+    if message[anchor.end():end] != horizon or not _CALENDAR_END.match(message, end):
+        return None
+    return ResourceQuote(source=message[anchor.start():end], quantity=horizon)

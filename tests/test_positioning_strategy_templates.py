@@ -3,7 +3,9 @@
 import pytest
 
 from app.module_registry import ModuleId, ModuleRegistry
-from app.module_execution.executors.positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, safe_strategy_statement
+from app.module_execution.executors.positioning_strategy import (
+    STRATEGY_OPTIONS, bound_offer_choices, build_strategy_choices, safe_strategy_statement,
+)
 
 
 def test_catalogue_covers_each_positioning_output_with_distinct_prospective_options():
@@ -145,6 +147,22 @@ def test_every_strategic_output_has_a_choice_for_telegram_shaped_slots():
     for domain in DOMAINS:
         choices = domain_choices(domain)
         assert all(choices[name] for name in set(STRATEGY_OPTIONS) - {"offer", "RTB"}), domain
+
+
+def test_bound_positioning_offers_a_statement_and_preserves_the_prior_review_choice():
+    product = "Аудит посадочной страницы и рекламных кампаний с планом экспериментов."
+    audience = "Основатели и руководители маркетинга малых B2B-компаний"
+    evidence = choice_evidence(product, product, audience)
+    fresh, = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)["positioning_statement"]
+    prior = bound_offer_choices(evidence, legacy_statement=True)["positioning_statement"]
+    assert prior["text"] == (
+        f"Для аудитории «{audience}» предлагаем описывать категорию и ценность "
+        f"через дословное предложение владельца «{product}». "
+        "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
+    )
+    assert fresh["text"].startswith(f"Рабочее позиционирование для аудитории «{audience}» — «{product}»")
+    assert fresh["required_source_ids"] == prior["required_source_ids"]
+    assert prior in build_strategy_choices(evidence, bound_offer=True)["positioning_statement"]
 
 
 def test_templates_do_not_depend_on_the_product_domain():

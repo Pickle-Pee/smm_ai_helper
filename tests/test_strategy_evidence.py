@@ -130,6 +130,19 @@ def test_same_weekly_hours_in_the_resource_statement_and_the_plan_request():
     assert "Всего не более 24 ч" in " ".join(result.report(None))
 
 
+@pytest.mark.parametrize(("message", "expected"), [
+    ("Предложи органический план на 8 недель при 3 часах в неделю.", 8),
+    ("Цель — получить результат за 8 недель.", None),
+    ("Предложи план на 8 недель или 10 недель.", None),
+    ("Предложи план на 8 недель. Подготовь календарь на 6 недель.", None),
+])
+def test_calendar_source_punctuation_recovery_requires_one_literal_plan_request(message, expected):
+    proof = StrategyEvidence(calendar_weeks=quote("Предложи органический план на 8 недель.", "8 недель"))
+    result = proof.grounded(message, calendar_horizon="8 недель").resolve(message, None)
+    assert result.resources.calendar_weeks == expected
+    assert result.missing == (() if expected else ("calendar_weeks",))
+
+
 def test_pilot_period_in_current_budget_wins_over_historical_pilot_excerpt():
     history = "Пилот за 6 недель: 12 запросов, 6 оценок стоимости, 3 оплаченных заказа."
     budget = "На ближайший пилот выделено 20000 ₽ на восемь недель."
