@@ -6,6 +6,7 @@ from enum import Enum
 import hashlib
 import json
 import math
+import re
 from types import UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
@@ -17,11 +18,28 @@ from .errors import RuntimeContractError
 
 MAX_BYTES = 1_048_576
 MAX_DEPTH = 24
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def to_json(value, depth=0):
     if depth > MAX_DEPTH:
         raise RuntimeContractError("serialization depth exceeded")
+    value_type = type(value)
+    if value_type is str:
+        if "\x00" in value or (not value.isascii() and _SURROGATE.search(value)):
+            raise RuntimeContractError("invalid JSON Unicode")
+        return value
+    if value is None or value_type is bool:
+        return value
+    if value_type is int:
+        if not -(2**63) <= value < 2**63:
+            raise RuntimeContractError("integer out of range")
+        return value
+    if value_type is float:
+        if not math.isfinite(value):
+            raise RuntimeContractError("non-finite JSON")
+        return value
+
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, datetime):
@@ -34,17 +52,9 @@ def to_json(value, depth=0):
         if any(type(k) is not str for k in value):
             raise RuntimeContractError("non-string JSON key")
         return {k: to_json(v, depth + 1) for k, v in value.items()}
-    if type(value) in (tuple, list, frozenset):
+    if value_type in (tuple, list, frozenset):
         result = [to_json(v, depth + 1) for v in value]
-        return sorted(result, key=canonical) if type(value) is frozenset else result
-    if value is None or type(value) in (bool, int, str, float):
-        if type(value) is int and not -(2**63) <= value < 2**63:
-            raise RuntimeContractError("integer out of range")
-        if type(value) is float and not math.isfinite(value):
-            raise RuntimeContractError("non-finite JSON")
-        if type(value) is str and ("\x00" in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
-            raise RuntimeContractError("invalid JSON Unicode")
-        return value
+        return sorted(result, key=canonical) if value_type is frozenset else result
     raise RuntimeContractError("unsupported JSON value")
 
 
@@ -52,15 +62,21 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _bounded_encoding(raw):
+    encoded = canonical(raw).encode("utf-8")
+    if len(encoded) > MAX_BYTES:
+        raise RuntimeContractError("serialization byte limit exceeded")
+    return encoded
+
+
 def bounded(value):
     raw = to_json(value)
-    if len(canonical(raw).encode("utf-8")) > MAX_BYTES:
-        raise RuntimeContractError("serialization byte limit exceeded")
+    _bounded_encoding(raw)
     return raw
 
 
 def fingerprint(value):
-    return hashlib.sha256(canonical(bounded(value)).encode("utf-8")).hexdigest()
+    return hashlib.sha256(_bounded_encoding(to_json(value))).hexdigest()
 
 
 def _decode(kind, value):
