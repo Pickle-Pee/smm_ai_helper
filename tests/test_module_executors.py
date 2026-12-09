@@ -66,6 +66,14 @@ def analyzer():
     }])))
 
 
+def encode_module_fixture(result, kwargs):
+    if "MarketFinding" in kwargs["response_schema"].get("$defs", {}):
+        result["outputs"] = {statement["output_name"]: {
+            key: value for key, value in statement.items() if key != "output_name"
+        } for statement in result["outputs"]}
+    return json.dumps(result)
+
+
 class FakeModel:
     def __init__(self, mutate=None, use_parents=False):
         self.calls = []
@@ -73,6 +81,9 @@ class FakeModel:
         self.use_parents = use_parents
 
     async def __call__(self, **kwargs):
+        return encode_module_fixture(self.result(**kwargs), kwargs)
+
+    def result(self, **kwargs):
         self.calls.append(kwargs)
         data = json.loads(kwargs["text"])
         local = data["local_evidence"]
@@ -92,7 +103,7 @@ class FakeModel:
             result["post"] = {"headline": "Plan your next post", "body": "Use the supplied product to prepare your content.", "cta": "Learn more"}
         if self.mutate:
             self.mutate(result, data)
-        return json.dumps(result)
+        return result
 
 
 def dispatch(req, model=None, site=None):

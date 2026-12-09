@@ -45,8 +45,8 @@ def strategy_plan(context=None):
 
 
 class StrategyModel(IntelligenceModel):
-    async def __call__(self, **kwargs):
-        output = json.loads(await super().__call__(**kwargs))
+    def result(self, **kwargs):
+        output = super().result(**kwargs)
         data = json.loads(kwargs["text"])
         # A bounded fake cites the nearest ancestor, while the runtime must still
         # deliver full ancestor closure for the outer gate's lineage validation.
@@ -57,7 +57,7 @@ class StrategyModel(IntelligenceModel):
         for experiment in output.get("experiments", []):
             experiment["related_strategic_claim_ids"] = refs
             experiment["time_resource_constraints"] = data["context"]["constraints"]
-        return json.dumps(output)
+        return output
 
 
 def strategy_executors(model=None):
@@ -261,24 +261,28 @@ def test_required_external_evidence_needs_an_authorized_external_source(source_r
         graph.start_compiled_run.assert_awaited_once()
 
 
-@pytest.mark.parametrize("intent_kind,message", [
-    (IntentKind.MARKETING_STRATEGY, "Подготовь стратегию с исследованием рынка."),
-    (IntentKind.COMPETITOR_ANALYSIS,
+@pytest.mark.parametrize("intent_kind,ambiguous,message", [
+    (IntentKind.MARKETING_STRATEGY, False, "Подготовь стратегию с исследованием рынка."),
+    (IntentKind.MARKETING_STRATEGY, True, "Подготовь стратегию с исследованием рынка."),
+    (IntentKind.COMPETITOR_ANALYSIS, False,
      "Проведи исследование рынка по двум предоставленным публичным страницам производителей. "
      "Покажи подтверждённые наблюдения с источниками и отдельно сформулируй гипотезы. "
      "Предложи позиционирование и план лидогенерации по имеющимся опорам. "
      "Не обобщай зарубежные наблюдения на Уральский федеральный округ."),
-], ids=["intent-selected-strategy", "compound-request-misclassified-as-competitor"])
+], ids=["intent-selected-strategy", "strategy-with-both-deliverables-marked-ambiguous",
+         "compound-request-misclassified-as-competitor"])
 @pytest.mark.parametrize("market,competitors,expected_kind", [
     (True, (), ResultKind.WORKFLOW_STARTED),
     (False, ("https://competitor.example/",), ResultKind.NEEDS_INPUT),
     (False, (), ResultKind.NEEDS_INPUT),
 ])
-def test_explicit_market_research_has_a_required_market_source(intent_kind, message, market, competitors, expected_kind):
+def test_explicit_market_research_has_a_required_market_source(
+    intent_kind, ambiguous, message, market, competitors, expected_kind,
+):
     executors = strategy_executors()
     graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())
     svc = build_marketing_copilot_service(
-        intent_model=intent_model(intent_kind, external_evidence_required=False),
+        intent_model=intent_model(intent_kind, ambiguous=ambiguous, external_evidence_required=False),
         registry_version="1.3.0", executor_registry=executors, graph_service=graph,
     )
     facts = strategy_context(competitors, market).known_facts

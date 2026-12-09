@@ -112,7 +112,9 @@ the evidence gap without a quantity.
 Without numerical sizing evidence, market_size_if_supported is an unknown hypothesis
 without numbers. Category, demand, segments, JTBD, CEP, alternatives, opportunities
 and white spaces beyond observations are hypotheses, with explicit research gaps.
-Use all canonical requested names including punctuation. No hidden reasoning."""
+Use the canonical requested names, including punctuation, as keys in outputs.
+Return one statement per key. If several excerpts fit the same name, choose the
+strongest or use a different key only when the excerpt supports it. No hidden reasoning."""
     limitation = "Source-backed analysis only; no autonomous search or market census. Unsupported market size, growth, share and behavior remain unknown."
 
     def __init__(self, *, model_call, analyzer=None, composer=None):
@@ -123,6 +125,9 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         schema = deepcopy(validation_schema)
         definitions = schema["$defs"]
         statement = definitions.pop("MarketStatement")
+        for variant in (statement, *statement["anyOf"]):
+            variant["properties"].pop("output_name")
+            variant["required"].remove("output_name")
         interpretations = deepcopy(statement)
         for variant in (interpretations, *interpretations["anyOf"]):
             variant["properties"]["kind"]["enum"] = ["HYPOTHESIS", "RECOMMENDATION"]
@@ -138,7 +143,13 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
             definitions["MarketObservation"] = statement
             definitions["MarketObservationQuote"] = {"type": "string", "enum": list(references or quotes)}
             allowed.append({"$ref": "#/$defs/MarketObservation"})
-        schema["properties"]["outputs"]["items"] = {"anyOf": allowed}
+        definitions["MarketFinding"] = {"anyOf": allowed}
+        schema["properties"]["outputs"] = {
+            "type": "object",
+            "properties": {name: {"$ref": "#/$defs/MarketFinding"} for name in request.expected_outputs},
+            "required": list(request.expected_outputs),
+            "additionalProperties": False,
+        }
         check_schema_bounds(schema)
         return schema
 
@@ -161,12 +172,12 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
 
     def decode_wire_payload(self, request, payload, evidence):
         references = observation_references(observation_quotes(request, evidence))
+        outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
         if references:
-            payload = deepcopy(payload)
-            for statement in payload["outputs"]:
+            for statement in outputs:
                 if statement["kind"] == "OBSERVATION":
                     statement["text"] = references[statement["text"]]
-        return payload
+        return {**payload, "outputs": outputs}
 
     async def execute(self, request):
         early = self.prepare(request)

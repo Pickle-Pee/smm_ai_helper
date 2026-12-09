@@ -43,8 +43,8 @@ def upstream(*results):
 
 
 class IntelligenceModel(FakeModel):
-    async def __call__(self, **kwargs):
-        raw = json.loads(await super().__call__(**kwargs))
+    def result(self, **kwargs):
+        raw = super().result(**kwargs)
         data = json.loads(kwargs["text"])
         # The inherited fake invokes mutate too early for structured additions.
         for statement in raw["outputs"]:
@@ -66,7 +66,7 @@ class IntelligenceModel(FakeModel):
             }]
         if getattr(self, "change", None):
             self.change(raw, data)
-        return json.dumps(raw)
+        return raw
 
 
 def run(req, change=None, model=None, site=None):
@@ -189,6 +189,35 @@ def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay(
     fields = model.calls[0]["response_schema"]["$defs"]
     assert fields["MarketObservation"]["properties"]["kind"]["enum"] == ["OBSERVATION"]
     assert fields["MarketInterpretation"]["properties"]["kind"]["enum"] == ["HYPOTHESIS", "RECOMMENDATION"]
+
+
+def test_market_wire_requires_each_output_key_once_and_restores_canonical_result():
+    from jsonschema import Draft202012Validator, ValidationError
+
+    names = ("category_structure", "alternatives", "research_gaps.")
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=names)
+    model = IntelligenceModel()
+
+    def select(raw, data):
+        evidence_id, = data["external_market_observation_choices"]
+        raw["outputs"][1].update(kind="OBSERVATION",
+                                 text=data["external_market_observation_choices"][evidence_id][0],
+                                 evidence_ids=[evidence_id], parent_claim_ids=[])
+
+    result = run(req, select, model=model)
+    assert tuple(claim.declared_output_name for claim in result.normalized_result.claims) == names
+    call, = model.calls
+    schema = Draft202012Validator(call["response_schema"])
+    assert schema.schema["properties"]["outputs"]["required"] == list(names)
+    canonical = result_to_json(result)["payload"]
+    wire = {**canonical, "outputs": {statement["output_name"]: {
+        key: value for key, value in statement.items() if key != "output_name"
+    } for statement in canonical["outputs"]}}
+    schema.validate(wire)
+    # A provider cannot spend a second slot on alternatives at the expense of research_gaps.
+    wire["outputs"].pop("research_gaps.")
+    with pytest.raises(ValidationError, match="research_gaps"):
+        schema.validate(wire)
 
 
 def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
