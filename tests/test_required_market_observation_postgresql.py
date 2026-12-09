@@ -31,6 +31,7 @@ from tests.test_strategy_builder_postgresql import execute_node
     (("ok", "ok"), "unrelated", False),
     (("excerpt",), True, True),
     (("multiline",), True, True),
+    (("long_page",), True, True),
 ])
 def test_required_market_observation(mvp_database, sources, model_observation, accepted):
     async def exercise():
@@ -47,7 +48,9 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
 
         async def fetch(url):
             mode = modes[url]
-            excerpt = f"Buyers discuss delays on {url}." if mode in {"ok", "multiline"} else ""
+            excerpt = f"Buyers discuss delays on {url}." if mode in {"ok", "multiline", "long_page"} else ""
+            if mode == "long_page":
+                excerpt += "\n" + "\n".join(["Additional unrelated page content " * 12] * 12)
             if mode == "multiline":
                 excerpt = excerpt + "\nThe supplier summarizes their timing process below."
             return SimpleNamespace(url_summaries=[{
@@ -72,6 +75,9 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
             if sources == ("multiline",):
                 assert "\n" in text
                 text = next(key for key, quote in quotes.items() if quote == text)
+            if sources == ("long_page",):
+                text = text.splitlines()[0]
+                text = next((alias for alias, quote in quotes.items() if quote == text), text)
             raw["outputs"][0].update(kind="OBSERVATION", text=text, evidence_ids=evidence)
 
         model.change = output
@@ -109,7 +115,7 @@ def test_required_market_observation(mvp_database, sources, model_observation, a
                 if sources == ("excerpt",):
                     assert "Supplied study" in cited.label and cited.url is None
                 else:
-                    assert cited.url == urls[0 if sources == ("multiline",) else sources.index("ok")]
+                    assert cited.url == urls[sources.index("ok") if "ok" in sources else 0]
             else:
                 assert len(jobs) == 1 and not artifacts
                 assert jobs[0].status is JobStatus.FAILED
