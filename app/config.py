@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     WEB_EMAIL_SMTP_PORT: int = Field(default=465, ge=1, le=65535)
     WEB_EMAIL_SMTP_USER: SecretStr = SecretStr("")
     WEB_EMAIL_SMTP_PASSWORD: SecretStr = SecretStr("")
+    WEB_EMAIL_OUTBOX_KEY: SecretStr = SecretStr("")
     WEB_EMAIL_SENDER: str = ""
     WEB_APP_ORIGIN: str = ""
     WEB_CSRF_SECRET: SecretStr = SecretStr("")

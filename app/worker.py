@@ -15,6 +15,7 @@ from app.llm.telemetry import responses_receipts
 from app.llm.provider_admission import check_provider_admission
 from app.logging import setup_logging
 from app.orchestration_runtime.composition import build_production_graph_runtime
+from app.services import email_outbox
 from app.services.telegram_brand_selection import SelectionUnavailable, selected_brand_provider
 from app.services.workspace_execution import WorkspaceAccessChanged, workspace_provider
 from app.workflows.executors import MarketingExecutors, InsufficientSource, InvalidModelOutput
@@ -132,6 +133,10 @@ async def main(*, sessions=AsyncSessionLocal, queue_factory=RedisWakeups,
             log.info("Worker lanes ready fixed=%s graph=%s registry=%s",
                      settings.WORKER_CONCURRENCY, settings.GRAPH_WORKER_CONCURRENCY, graph.metadata.version)
             async with asyncio.TaskGroup() as group:
+                if settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and email_outbox.configured():
+                    email_queue = queue_factory(key=email_outbox.QUEUE_KEY)
+                    resources.push_async_callback(email_queue.close)
+                    group.create_task(run_lane(email_outbox.EmailWorker(sessions), email_queue, lane="email"))
                 for index in range(settings.WORKER_CONCURRENCY):
                     group.create_task(run_lane(MarketingWorker(service, fixed_executor_factory()),
                                                fixed_queue, lane=f"fixed-{index}"))

@@ -1,6 +1,6 @@
 """Email proof and credential transactions. Secrets are released only after commit."""
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from hmac import compare_digest
 from secrets import token_urlsafe
@@ -33,6 +33,7 @@ class EmailDelivery:
     email: str = field(repr=False)
     token: str = field(repr=False)
     kind: str
+    deliverable: bool = True
 
 
 def _check_password(stored: str | None, password: str) -> tuple[bool, str | None]:
@@ -67,7 +68,7 @@ async def _serialize_address(db, email):
 
 
 async def _make_proof(db, kind, email, *, browser=None, display_name=None, credential_at=None,
-                      telegram_session_id=None, ttl=TTL):
+                      telegram_session_id=None, ttl=TTL, deliverable=True):
     secret = token_urlsafe(32)
     now = await _now(db)
     db.add(EmailAuthProof(
@@ -75,20 +76,28 @@ async def _make_proof(db, kind, email, *, browser=None, display_name=None, crede
         browser_hash=web_auth._hash(browser) if browser else None,
         display_name=display_name, credential_at=credential_at, telegram_session_id=telegram_session_id,
     ))
-    return EmailDelivery(email, secret, kind)
+    return EmailDelivery(email, secret, kind, deliverable)
 
 
 async def start_registration(db, email, name, browser):
     # Both existing and new addresses follow the same public response and proof-write path.
-    delivery = await _make_proof(db, "verify", email, browser=browser, display_name=name)
-    return delivery if await _identity(db, email) is None else None
+    return await _make_proof(db, "verify", email, browser=browser, display_name=name,
+                             deliverable=await _identity(db, email) is None)
+
+
+async def supersede_registration(db, email, browser):
+    now = await _now(db)
+    await db.execute(update(EmailAuthProof).where(
+        EmailAuthProof.email == email, EmailAuthProof.kind == "verify",
+        EmailAuthProof.browser_hash == web_auth._hash(browser), EmailAuthProof.consumed_at.is_(None),
+        EmailAuthProof.expires_at > now,
+    ).values(consumed_at=now))
 
 
 async def start_reset(db, email):
     credential = await db.get(EmailCredential, email)
-    version = credential.password_changed_at if credential else await _now(db)
-    delivery = await _make_proof(db, "reset", email, credential_at=version)
-    return delivery if credential else None
+    version = credential.password_changed_at if credential else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return await _make_proof(db, "reset", email, credential_at=version, deliverable=credential is not None)
 
 
 async def _live_proof(db, secret, kind):

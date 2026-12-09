@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
 from app.orchestration_runtime.worker import ModuleGraphWorker
-from app.services import email_delivery, project_onboarding, web_auth
+from app.services import email_delivery, email_outbox, project_onboarding, web_auth
 from app.services.task_finalization_service import TaskFinalizationService
 from app.services.task_pipeline import TaskPipelineService
 from app.web_security import SESSION
@@ -49,10 +49,21 @@ def email_api(mvp_database, monkeypatch):
     monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
     monkeypatch.setattr(settings, "WEB_APP_ORIGIN", ORIGIN)
     monkeypatch.setattr(settings, "WEB_CSRF_SECRET", SecretStr(uuid.uuid4().hex))
+    monkeypatch.setattr(settings, "WEB_EMAIL_OUTBOX_KEY", SecretStr("24" * 32))
     monkeypatch.setitem(AsyncSessionLocal.kw, "bind", mvp_database.kw["bind"])
     sent = []
     monkeypatch.setattr(email_delivery, "configured", lambda: True)
-    monkeypatch.setattr(email_delivery, "send", sent.append)
+
+    def send(delivery, *, before_data):
+        assert before_data()
+        sent.append(delivery)
+        return email_delivery.Outcome.ACCEPTED
+
+    async def wake(job_id):
+        assert await email_outbox.EmailWorker(mvp_database).once(str(job_id))
+
+    monkeypatch.setattr(email_delivery, "send", send)
+    monkeypatch.setattr(email_outbox, "wake", wake)
 
     async def session():
         async with mvp_database() as db:
@@ -110,6 +121,8 @@ def test_registration_login_and_recovery_keep_one_email_only_owner(email_api):
 
             accepted = primary.post(f"{URL}/forgot-password", json={"email": email})
             assert accepted.status_code == 202
+            assert alternate.post(f"{URL}/forgot-password", json={"email": email}).status_code == 202
+            assert len(sent) == 2  # One verification and one reset across both browser requests.
             reset = {"token": sent[-1].token, "password": NEW_PASSWORD}
             assert primary.post(f"{URL}/reset-password", json=reset).status_code == 204
             assert alternate.post(f"{URL}/reset-password", json=reset).status_code == 401
@@ -148,7 +161,24 @@ def test_origin_feature_flag_and_email_rate_limit(email_api, monkeypatch):
         limited = browser.post(f"{URL}/resend-verification", json=registration, headers=origin)
         assert limited.status_code == 429 and limited.json()["code"] == "rate_limited"
         assert int(limited.headers["Retry-After"]) > 0
-        assert len(sent) == 5
+        assert len(sent) == 1
+
+
+def test_registration_resend_is_intentional_and_preserves_browser_binding(email_api):
+    email, sent = email_api
+    registration = {"name": "New owner", "email": email, "password": PASSWORD}
+    with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser, closing(
+        TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+    ) as separate:
+        assert browser.post(f"{URL}/register", json=registration).status_code == 202
+        assert browser.post(f"{URL}/register", json=registration).status_code == 202
+        assert len(sent) == 1
+        assert browser.post(f"{URL}/resend-verification", json=registration).status_code == 202
+        assert len(sent) == 2 and sent[0].token != sent[1].token
+        assert browser.post(f"{URL}/verify", json={"token": sent[0].token, "password": PASSWORD}).status_code == 401
+        body = {"token": sent[1].token, "password": PASSWORD}
+        assert separate.post(f"{URL}/verify", json=body).status_code == 401
+        assert browser.post(f"{URL}/verify", json=body).status_code == 200
 
 
 def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, mvp_database, monkeypatch):

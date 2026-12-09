@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -165,6 +166,33 @@ class EmailAuthProof(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailDeliveryJob(Base):
+    __tablename__ = "email_delivery_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "(state = 'pending' AND ciphertext IS NOT NULL AND lease_until IS NULL) "
+            "OR (state IN ('preparing', 'sending') AND ciphertext IS NOT NULL AND lease_until IS NOT NULL) "
+            "OR (state IN ('accepted', 'rejected', 'unknown', 'expired', 'exhausted', 'suppressed') "
+            "AND ciphertext IS NULL AND lease_until IS NULL)",
+            name="ck_email_delivery_state",
+        ),
+        CheckConstraint("attempts BETWEEN 0 AND 4", name="ck_email_delivery_attempts"),
+        Index("ix_email_delivery_due", "state", "available_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    proof_hash: Mapped[str] = mapped_column(
+        ForeignKey("email_auth_proofs.token_hash", ondelete="CASCADE"), unique=True,
+    )
+    state: Mapped[str] = mapped_column(String(12))
+    ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    attempts: Mapped[int]
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure: Mapped[str | None] = mapped_column(String(32))
 
 
 class AccountLink(Base):

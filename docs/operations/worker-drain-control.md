@@ -93,7 +93,8 @@ operator host/account and PostgreSQL credentials. PostgreSQL `FOR SHARE` and
 changed. Workers therefore need `SELECT` plus `UPDATE(id)` on `worker_admission`
 for row locking; only the operator role gets `UPDATE(paused, epoch)`. Status uses
 the same control row lock and needs that permission plus SELECT on the relevant
-Job/JobExecution metadata columns and `worker_attempts(job_id, claim_token)`.
+Job/JobExecution metadata columns, `worker_attempts(job_id, claim_token)`, and
+`email_delivery_jobs(state, lease_until, expires_at, available_at)`.
 Workers need SELECT(job_id, claim_token), INSERT and DELETE on `worker_attempts`;
 their runtime removes the exact
 marker for the attempt it owns. Keep payload columns outside operator grants.
@@ -119,17 +120,17 @@ Command sequence:
    scans will claim pending and deferred work when eligible.
 
 The safe JSON contract is `schema_version=worker_drain.v1`, server `observed_at`,
-integer `epoch`, `admission` (`paused`/`open`), boolean `drained`, and `lanes.fixed`
-and `lanes.graph`, each with these aggregate counts:
+integer `epoch`, `admission` (`paused`/`open`), boolean `drained`, and the
+`lanes.fixed`, `lanes.graph` and `lanes.email` aggregate counts below.
 
 | Field | Meaning and cutover interpretation |
 | --- | --- |
-| `outstanding_attempts` | Distinct `(job_id, claim_token)` union of durable worker_attempts markers and current non-null JobExecution tokens, **including expired and superseded attempts**. Must be zero in both lanes |
-| `active_leases` | Unexpired JobExecution leases. Must be zero in both lanes; zero alone is insufficient |
+| `outstanding_attempts` | Fixed and graph count distinct durable attempt markers and current JobExecution tokens, including expired and superseded attempts. Email counts jobs in `preparing` or `sending` until settled. |
+| `active_leases` | Claims with unexpired leases. The drain gate also checks outstanding attempts. |
 | `pending_jobs` | Retained unfinished unclaimed work. May be nonzero during a successful drain |
 | `deferred_jobs` | Subset of pending_jobs with future availability, including deferred retries. May be nonzero |
 
-`drained` requires paused admission and zero outstanding attempts in both families.
+`drained` requires paused admission and zero outstanding attempts in every lane.
 Pending-job/run counters and Redis hints do not establish active LLM calls;
 outstanding attempt markers/tokens are the conservative execution evidence.
 A file containing these fields is an audit record only:

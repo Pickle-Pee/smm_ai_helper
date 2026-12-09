@@ -3,6 +3,7 @@ uvicorn[standard]>=0.27
 aiogram>=3.6
 sqlalchemy[asyncio]>=2.0
 argon2-cffi>=25.1,<26
+cryptography>=45
 asyncpg>=0.29
 alembic>=1.13
 psycopg2-binary>=2.9

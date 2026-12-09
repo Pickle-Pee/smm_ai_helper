@@ -6,7 +6,7 @@ never takes this lock, so admitted work keeps its original fencing/retry policy.
 """
 from sqlalchemy import delete, func, select, union
 
-from app.models import Job, JobExecution, JobStatus, WorkerAdmission, WorkerAttempt
+from app.models import EmailDeliveryJob, Job, JobExecution, JobStatus, WorkerAdmission, WorkerAttempt
 
 
 class ControlError(RuntimeError):
@@ -107,6 +107,16 @@ class WorkerDrainControl:
             name = "fixed" if kind == "marketing.step" else "graph"
             lanes[name] = dict(outstanding_attempts=int(outstanding), active_leases=active,
                                pending_jobs=pending, deferred_jobs=deferred)
+        mail = EmailDeliveryJob
+        claimed = mail.state.in_(("preparing", "sending"))
+        outstanding, active, pending, deferred = (await session.execute(select(
+            func.count().filter(claimed),
+            func.count().filter(claimed, mail.lease_until > now),
+            func.count().filter(mail.state == "pending", mail.expires_at > now),
+            func.count().filter(mail.state == "pending", mail.expires_at > now, mail.available_at > now),
+        ).select_from(mail))).one()
+        lanes["email"] = dict(outstanding_attempts=outstanding, active_leases=active,
+                              pending_jobs=pending, deferred_jobs=deferred)
         observed = await session.scalar(select(func.statement_timestamp()))
         return {"schema_version": "worker_drain.v1", "epoch": row.epoch,
                 "admission": "paused" if row.paused else "open",

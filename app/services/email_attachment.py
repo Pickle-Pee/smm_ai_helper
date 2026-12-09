@@ -38,10 +38,10 @@ async def telegram_actor(db, user_id):
 
 async def start(db, session_id, email):
     session = await fresh_telegram_session(db, session_id)
-    delivery = await email_auth._make_proof(db, "attach", email, telegram_session_id=session.id, ttl=TTL)
-    if await email_auth._identity(db, email) is not None:
-        return None
-    return delivery
+    return await email_auth._make_proof(
+        db, "attach", email, telegram_session_id=session.id, ttl=TTL,
+        deliverable=await email_auth._identity(db, email) is None,
+    )
 
 
 async def confirm(db, session_id, cookie, token, password):

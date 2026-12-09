@@ -1,3 +1,4 @@
+import re
 from secrets import token_urlsafe
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import web_email_dto as dto
 from app.db import get_session
 from app.routers.web_sessions import COOKIE
-from app.services import email_attachment, email_auth, email_auth_rate, email_delivery, web_auth, web_me
+from app.services import email_attachment, email_auth, email_auth_rate, email_outbox, web_auth, web_me
 from app.web_security import SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
 from app.web_session_dto import AuthSession
 
@@ -25,13 +26,13 @@ async def throttle(request, operation, subject=None) -> JSONResponse | None:
     return response
 
 
-def queue_delivery(background: BackgroundTasks, delivery):
-    if delivery:
-        background.add_task(email_delivery.send, delivery)
+def wake_delivery(background: BackgroundTasks, job_id):
+    if job_id is not None:
+        background.add_task(email_outbox.wake, job_id)
 
 
 def require_mail():
-    if not email_delivery.configured():
+    if not email_outbox.configured():
         raise WebFailure(503, "temporarily_unavailable")
 
 
@@ -49,10 +50,18 @@ async def start_registration(body: dto.RegisterRequest, request: Request, respon
     require_mail()
     if limited := await throttle(request, "verify-start", body.email):
         return limited
-    browser = token_urlsafe(32)
+    previous_browser = request.cookies.get(EMAIL_ATTEMPT, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", previous_browser):
+        previous_browser = ""
+    resend = request.url.path.endswith("/resend-verification")
+    browser = token_urlsafe(32) if resend or not previous_browser else previous_browser
     async with db.begin():
+        await email_auth._serialize_address(db, body.email)
+        if resend and previous_browser:
+            await email_auth.supersede_registration(db, body.email, previous_browser)
         delivery = await email_auth.start_registration(db, body.email, body.name, browser)
-    queue_delivery(background, delivery)
+        job_id = await email_outbox.enqueue(db, delivery, intentional_resend=resend)
+    wake_delivery(background, job_id)
     response.set_cookie(EMAIL_ATTEMPT, browser, max_age=int(email_auth.TTL.total_seconds()), **COOKIE)
     return dto.Accepted()
 
@@ -93,8 +102,10 @@ async def forgot_password(body: dto.EmailRequest, request: Request, background: 
     if limited := await throttle(request, "reset-start", body.email):
         return limited
     async with db.begin():
+        await email_auth._serialize_address(db, body.email)
         delivery = await email_auth.start_reset(db, body.email)
-    queue_delivery(background, delivery)
+        job_id = await email_outbox.enqueue(db, delivery)
+    wake_delivery(background, job_id)
     return dto.Accepted()
 
 
@@ -138,10 +149,11 @@ async def start_attachment(body: dto.EmailRequest, request: Request, background:
         return limited
     try:
         delivery = await email_attachment.start(db, principal.session.id, body.email)
+        job_id = await email_outbox.enqueue(db, delivery)
         await db.commit()
     except email_auth.InvalidEmailProof:
         raise WebFailure(403, "forbidden") from None
-    queue_delivery(background, delivery)
+    wake_delivery(background, job_id)
     return dto.Accepted()
 
 
