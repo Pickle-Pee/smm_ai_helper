@@ -16,6 +16,7 @@ from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, block
 from .intelligence_common import IntelligenceExecutor
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
 from .numeric_quantity import has_numeric_quantity
+from .provider_schema import has_enum_control_character
 from .support_schema import check_schema_bounds
 
 
@@ -78,7 +79,7 @@ def observation_quotes(request, evidence):
 def observation_references(quotes):
     # The strict provider grammar rejects some control characters in enum strings.
     # Preserve the source excerpt as data, and keep only opaque IDs in the schema.
-    if not any(any(ord(char) < 32 or ord(char) in {127, 0x2028, 0x2029} for char in quote) for quote in quotes):
+    if not any(has_enum_control_character(quote) for quote in quotes):
         return {}
     return {f"Q{index:03d}": quote for index, quote in enumerate(quotes, 1)}
 

@@ -10,6 +10,7 @@ from app.module_execution.errors import ModuleExecutionContractError
 from .experiments_support_selection import support_selection_catalog, MAX_REQUIRED_BOOLEAN_FLAGS
 from .product_support import PRODUCT_CATEGORIES, PRODUCT_OUTPUTS, product_support_ids
 from .support_schema import support_response_schema, check_schema_bounds
+from .provider_schema import has_enum_control_character
 from .experiments_support_wire import assertion_text_schema
 from .common import plain
 from .positioning_strategy import STRATEGY_SOURCE_ROLES, citation_role_allowed
@@ -36,11 +37,12 @@ def _local_assertions(evidence):
 
 
 def source_assertion_aliases(evidence, parent_assertions):
-    """Use closed wire keys for source literals containing provider-forbidden quotes."""
+    """Use closed wire keys for source literals the provider rejects in enums."""
     values = {value for _, value in _local_assertions(evidence)} | set(parent_assertions)
-    quoted = {value for value in values if 1 <= len(value) <= 4000 and '"' in value}
-    aliases = {"source_0_" + sha256(value.encode()).hexdigest(): value for value in quoted}
-    if aliases.keys() & values or len(aliases) != len(quoted):
+    aliased = {value for value in values
+               if 1 <= len(value) <= 4000 and ('"' in value or has_enum_control_character(value))}
+    aliases = {"source_0_" + sha256(value.encode()).hexdigest(): value for value in aliased}
+    if aliases.keys() & values or len(aliases) != len(aliased):
         _fail()
     return dict(sorted(aliases.items()))
 

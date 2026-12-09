@@ -58,10 +58,14 @@ def test_missing_bounded_rtb_assertion_fails_before_generation_without_truncatio
     assert f[3][0].value == before
 
 
-def test_quoted_product_and_external_source_use_closed_keys_without_losing_text():
+@pytest.mark.parametrize("external", [
+    'Карточка сообщает: "группа выходного дня".',
+    "The supplier offers sheet-metal brackets.\nOffers vary by drawing.",
+    "The supplier gives technical guidance.\tTerms depend on the drawings.",
+])
+def test_external_source_literal_uses_a_closed_key_without_losing_text(external):
     f = fixture(("RTB", "category"))
     product = 'Клуб "Маяк" проводит занятия.'
-    external = 'Карточка сообщает: "группа выходного дня".'
     f[3][0].value = product
     f[3][1].value = external
     schema = support_selection_wire_schema(f[0], PositioningOutput, *f[2:])
@@ -69,7 +73,7 @@ def test_quoted_product_and_external_source_use_closed_keys_without_losing_text(
     values = schema["$defs"]["AllowedPositioningSupportedAssertion"]["enum"]
     assert keys[external] in values
     assert keys[product] not in values
-    assert all('"' not in value for value in values)
+    assert all(not any(char in value for char in ('"', "\n", "\t")) for value in values)
     rtb_keys = schema["$defs"]["AllowedPositioningRTBSourceKey"]["enum"]
     assert rtb_keys == list(rtb_source_catalog(f[3]))
     assert all('"' not in key for key in rtb_keys)
@@ -85,6 +89,22 @@ def test_quoted_product_and_external_source_use_closed_keys_without_losing_text(
         payload["outputs"]["RTB"]["text"] = sourced(rejected)
         with pytest.raises(ModuleExecutionContractError):
             decode_support_selection_wire(payload, f[0], PositioningOutput, *f[2:])
+
+def test_multiline_parent_market_assertion_roundtrips_with_its_source():
+    f = fixture(("category",), ("clm_parent",))
+    parent_text = "The supplier publishes its manufacturing examples.\nTerms depend on the drawings."
+    schema = support_selection_wire_schema(f[0], PositioningOutput, *f[2:], parent_assertions=(parent_text,))
+    key, = source_assertion_aliases(f[3], (parent_text,))
+    enum = schema["$defs"]["AllowedPositioningSupportedAssertion"]["enum"]
+    assert key in enum and parent_text not in enum
+    payload = output((f[0], schema, *f[2:]))
+    payload["outputs"]["category"]["text"] = sourced(key)
+    payload["outputs"]["category"]["parent_support"]["p000"] = True
+    decoded = decode_support_selection_wire(payload, f[0], PositioningOutput, *f[2:],
+                                            parent_assertions=(parent_text,))
+    assert decoded["outputs"][0]["text"] == parent_text
+    assert decoded["outputs"][0]["parent_claim_ids"] == ["clm_parent"]
+
 
 def test_rtb_wire_rejects_a_separately_selected_primary_even_if_it_is_product_proof():
     f = fixture(("RTB",))

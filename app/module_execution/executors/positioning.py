@@ -301,7 +301,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             aliases = {key: value for key, value in aliases.items() if value not in product_literals}
             if aliases:
                 data["positioning_source_assertions"] = {
-                    "usage": "For a quoted SOURCE assertion, select its key from the schema enum. "
+                    "usage": "For a SOURCE assertion listed here, select its key from the schema enum. "
                              "The key represents the entire mapped text and requires its actual citation.",
                     "values": aliases,
                 }
