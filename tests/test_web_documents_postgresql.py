@@ -58,6 +58,14 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
         async with client() as owner, client() as stranger:
             me = await login(owner, mvp_database, actors[0])
             assert me["features"]["documents"]
+            assert not me["features"]["web_chat"]
+            with monkeypatch.context() as guarded:
+                guarded.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
+                guarded.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
+                guarded.setattr(settings, "DATABASE_URL", "postgresql+asyncpg://localhost/smm_mvp_test_w2_capability")
+                guarded.setattr(settings, "OPENAI_BASE_URL", "http://127.0.0.1:8090/v1")
+                guarded.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
+                assert (await owner.get("/v2/me")).json()["features"]["web_chat"]
             foreign = await login(stranger, mvp_database, actors[1])
             org, alien_org = [item["memberships"][0]["organization"]["id"] for item in (me, foreign)]
             project = (await owner.get(f"/v2/orgs/{org}/projects")).json()["items"][0]["id"]

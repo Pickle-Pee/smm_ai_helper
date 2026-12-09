@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import web_session_dto as dto
 from app.config import settings
 from app.services import organizations, project_onboarding
+from app.services.workspace_dialogue import workspace_dialogue_enabled
 from app.models import ExternalIdentity, User, WebSession
 
 Memberships = Callable[[AsyncSession, int, bool], Awaitable[list[dto.OrganizationMembership]]]
@@ -40,6 +41,7 @@ async def project(db: AsyncSession, row: WebSession, reader: Memberships, *, log
                                 absolute_expires_at=row.absolute_expires_at),
         features=dto.Features(email_login=settings.WEB_EMAIL_AUTH_ENABLED,
                               documents=settings.WEB_DOCUMENTS_ENABLED,
+                              web_chat=settings.WEB_WORKSPACE_ENABLED and workspace_dialogue_enabled(),
                               copilot_requests=settings.WEB_WORKSPACE_ENABLED,
                               mentor=settings.WEB_WORKSPACE_ENABLED),
     )
