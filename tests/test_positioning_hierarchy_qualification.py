@@ -30,7 +30,7 @@ def test_complete_owner_offer_reaches_review(offer):
     assert f"«{offer}»" in hierarchy["text"]
     assert {evidence[key]["role"] for key in hierarchy["evidence_ids"]} == {"product_identity", "product_truth"}
     statement = rows["positioning_statement"]
-    assert f"«{offer}»" in statement["text"] and "«Закупщики»" in statement["text"]
+    assert statement["text"].startswith(f"Для аудитории «Закупщики» рабочее позиционирование — «{offer}».")
     assert {evidence[key]["role"] for key in statement["evidence_ids"]} == {
         "product_identity", "product_truth", "audience",
     }
@@ -42,6 +42,25 @@ def test_complete_owner_offer_reaches_review(offer):
     _, unbound_review = run_review([wrong_binding], evidence)
     assert unbound_review["data"]["outputs"]["positioning_statement"]["audit_scope"] == "free_prose"
     assert capture["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
+    assert decision["status"] == "verified"
+
+
+def test_existing_positioning_draft_retains_exact_authorized_scope():
+    offer = "Вводное занятие группами до 12 слушателей."
+    audience = "Студенты, осваивающие работу с картой."
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", offer), fact("target_or_target_hypothesis", audience), fact("product_truth", offer),
+    ), outputs=("positioning_statement",))
+    result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    statement, = result.payload["outputs"]
+    previous = {**statement, "text": (
+        "Для аудитории «Студенты, осваивающие работу с картой» предлагаем описывать категорию и ценность "
+        "через дословное предложение владельца «Вводное занятие группами до 12 слушателей.». "
+        "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
+    )}
+    decision, capture = run_review([previous], verification_inputs(job))
+    assert capture["data"]["outputs"]["positioning_statement"]["audit_scope"] == "authorized_prospective_proposal"
     assert decision["status"] == "verified"
 
 
