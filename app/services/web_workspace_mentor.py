@@ -1,7 +1,7 @@
 """Authorize Mentor against the saved Workspace result before using the shared core."""
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User
-from app.services import web_workspace, workspace_results
+from app.services import web_usage, web_workspace, workspace_results
 from app.services import workspace_requests as requests
 from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceScope, require_scope
 from app.web_security import WebFailure
@@ -28,7 +28,8 @@ async def mentor_source(db, uid, message_id):
     if can_ask:
         try:
             await require_scope(db, uid, scope, lock=False)
-        except WorkspaceAccessChanged:
+            await web_usage.require_paid_dispatch(db, scope.org_id, uid)
+        except (WorkspaceAccessChanged, web_usage.UsageDenied):
             can_ask = False
     return scope, snapshot.run_id, snapshot.assistant_id, can_ask
 
@@ -49,6 +50,8 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
             raise ValueError("Invalid Mentor operation")
     except WorkspaceAccessChanged:
         raise WebFailure(403, "forbidden") from None
+    except web_usage.UsageDenied as exc:
+        raise WebFailure(exc.status, exc.code) from None
     except CopilotAPIError as exc:
         # Distinguish an absent explanation only after a fresh project authorization.
         if operation == "saved" and exc.code == "not_found":

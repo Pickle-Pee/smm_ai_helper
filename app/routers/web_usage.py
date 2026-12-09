@@ -20,6 +20,6 @@ async def get_usage(org_id: UUID, db: Annotated[AsyncSession, Depends(get_sessio
     if not settings.WEB_USAGE_ENABLED:
         raise WebFailure(404, "not_found")
     await web_projects.access(db, principal.user_id, org_id, "owner")
-    result = await web_usage.summary(db, org_id)
+    result = await web_usage.summary(db, org_id, principal.user_id)
     await db.commit()
     return result

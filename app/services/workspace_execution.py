@@ -11,7 +11,7 @@ from app.config import settings
 from app.llm.provider_admission import provider_admission
 from app.llm.staging_policy import live_staging_enabled, payload_digest
 from app.llm.usage_observer import observe_usage
-from app.services.web_usage import workspace_usage_hooks
+from app.services.web_usage import require_paid_dispatch, workspace_usage_hooks
 from app.models import Membership, Organization, Project, ProjectBrand, WorkspaceMessage, WorkspaceThread
 from app.services.organizations import ROLE_LEVEL, active_query
 
@@ -138,9 +138,12 @@ async def require_scope(db, owner_id, value, *, lock=True):
 async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None):
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
+        if settings.WEB_USAGE_ENABLED or synthetic:
+            scope = WorkspaceScope.model_validate(scope)
+        if settings.WEB_USAGE_ENABLED:
+            await require_paid_dispatch(db, scope.org_id, owner_id)
         if not synthetic:
             return
-        scope = WorkspaceScope.model_validate(scope)
         saved = message.generation_context or {}
         if (saved.get("scope") != scope.model_dump(mode="json")
                 or not has_synthetic_record(message)

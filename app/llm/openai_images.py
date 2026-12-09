@@ -14,7 +14,7 @@ from app.config import settings
 from app.llm import usage_observer
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
-from app.llm.telemetry import safe_provider_id
+from app.llm.telemetry import correlation_fields, safe_provider_id
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ async def _download_image(url: str, timeout: httpx.Timeout) -> bytes:
 
 async def _observed_image_post(model, send):
     call_id = uuid4().hex
-    observed = await usage_observer.started(call_id, "image", model)
+    observed = await usage_observer.started(call_id, "image", model, correlation_fields())
     response = None
     sent = False
     try:

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import exists, func, literal, select, union_all
+from sqlalchemy import exists, literal, select, union_all
 
 from app import web_workspace_dto as dto
 from app.config import settings
@@ -112,12 +112,8 @@ async def prepared(db, uid, thread_id, body, reader):
             raise WebFailure(409, "thread_busy")
         if state.snapshot is None:
             await results.inspect(db, head, uid, reader, project=True)
-    recent = await db.scalar(select(func.count()).select_from(WorkspaceMessage).where(
-        WorkspaceMessage.author_id == uid, WorkspaceMessage.created_at >= datetime.now(timezone.utc) - timedelta(days=1)))
-    if recent >= settings.WEB_WORKSPACE_DAILY_LIMIT:
-        raise WebFailure(429, "quota_exceeded")
     try:
-        await web_usage.admit_workspace_request(db, thread.org_id, image=body.image is not None)
+        await web_usage.admit_workspace_request(db, thread.org_id, uid, image=body.image is not None)
     except web_usage.UsageDenied as exc:
         raise WebFailure(exc.status, exc.code) from None
     message = WorkspaceMessage(id=uuid4(), thread_id=thread.id, author_id=uid,

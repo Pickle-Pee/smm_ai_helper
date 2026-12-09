@@ -1,4 +1,5 @@
 """Tenant usage summary for the current rolling window."""
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime
@@ -9,6 +10,7 @@ from app.web_session_dto import DTO, Versioned
 class Allowance(DTO):
     plan: str
     access_enabled: bool
+    subscription_state: Literal["active", "paused", "ended"] | None
     member_request_limit: int
     organization_request_limit: int | None
     organization_image_limit: int | None

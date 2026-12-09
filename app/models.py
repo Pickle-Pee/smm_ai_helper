@@ -1057,6 +1057,7 @@ class OrganizationEntitlement(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     daily_requests: Mapped[int | None]
     daily_images: Mapped[int | None]
+    require_member_beta: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class WorkspaceProviderUsage(Base):
@@ -1065,6 +1066,7 @@ class WorkspaceProviderUsage(Base):
         ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
         Index("ix_workspace_usage_org_started", "org_id", "started_at"),
         CheckConstraint("kind IN ('text','image')", name="ck_workspace_usage_kind"),
+        CheckConstraint("origin_channel IN ('web', 'telegram')", name="ck_workspace_usage_channel"),
     )
 
     call_id: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -1073,6 +1075,8 @@ class WorkspaceProviderUsage(Base):
     request_id: Mapped[uuid.UUID]
     user_id: Mapped[int]
     kind: Mapped[str] = mapped_column(String(8))
+    origin_channel: Mapped[str] = mapped_column(String(8), server_default="web")
+    execution_route: Mapped[str | None] = mapped_column(String(128))
     requested_model: Mapped[str | None] = mapped_column(String(128))
     actual_model: Mapped[str | None] = mapped_column(String(128))
     run_id: Mapped[str | None] = mapped_column(String(128))
@@ -1085,3 +1089,32 @@ class WorkspaceProviderUsage(Base):
     http_status: Mapped[int | None]
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationSubscription(Base):
+    __tablename__ = "organization_subscriptions"
+    __table_args__ = (
+        CheckConstraint("plan = 'beta'", name="ck_subscription_plan"),
+        CheckConstraint("state IN ('active', 'paused', 'ended')", name="ck_subscription_state"),
+        CheckConstraint("revision >= 1", name="ck_subscription_revision"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    plan: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    last_command_id: Mapped[uuid.UUID]
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationMemberBetaGrant(Base):
+    __tablename__ = "organization_member_beta_grants"
+    __table_args__ = (
+        ForeignKeyConstraint(["org_id", "user_id"], ["memberships.org_id", "memberships.user_id"],
+                             ondelete="CASCADE"),
+        CheckConstraint("membership_version >= 1", name="ck_beta_grant_membership_version"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    membership_version: Mapped[int] = mapped_column(BigInteger)
