@@ -123,12 +123,11 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
                              and type(fmt["strict"]) is bool)
             if fmt != {"type": "json_object"} and not schema_format:
                 raise StagingProviderDenied("Staging text format rejected")
-            compiled_module = (schema_format and fmt["name"] == "module_output" and fmt["strict"]
-                               and payload.get("model") == settings.DEFAULT_TEXT_MODEL_HARD
-                               and has_synthetic_workspace_admission()
-                               and messages[0]["role"] == "system"
-                               and messages[0]["content"].startswith("<!-- EXPERT_CORE:"))
-            if compiled_module:
+            scoped_module = (schema_format and fmt["name"] == "module_output" and fmt["strict"]
+                             and payload.get("model") == settings.DEFAULT_TEXT_MODEL_HARD
+                             and has_synthetic_workspace_admission() and messages[0]["role"] == "system")
+            compiled_module = scoped_module and messages[0]["content"].startswith("<!-- EXPERT_CORE:")
+            if scoped_module and (compiled_module or output_budget is ModuleOutputBudget.POSITIONING_VERIFICATION):
                 wire_limit = MAX_COMPILED_WIRE_BYTES
                 input_limit = MAX_COMPILED_INPUT_TOKEN_ESTIMATE
         if "reasoning" in payload and payload["reasoning"] != {"effort": "low"}:

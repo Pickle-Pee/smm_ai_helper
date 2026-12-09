@@ -357,3 +357,33 @@ def test_market_reasoning_profile_can_dispatch_reviewed_staging_request(reviewed
                 len(json.dumps(payload).encode()), output_budget=ModuleOutputBudget.MARKET_ANALYSIS,
             )
     assert len(dispatched) == 1
+
+
+def test_staging_bounds_the_independent_positioning_verifier_like_a_compiled_module(reviewed, monkeypatch):
+    from app.model_generation_policy import ModuleOutputBudget
+    from app.orchestration_runtime.claim_verification import VERIFIER_INSTRUCTION
+
+    model = settings.DEFAULT_TEXT_MODEL_HARD
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {model})
+    payload = {
+        **reviewed, "model": model, "reasoning": {"effort": "low"},
+        "input": [{"role": "system", "content": VERIFIER_INSTRUCTION},
+                  {"role": "user", "content": "Synthetic approved draft. " + "x" * 70_000}],
+        "text": {"format": {"type": "json_schema", "name": "module_output", "strict": True,
+                             "schema": {"type": "object", "properties": {}, "additionalProperties": False}}},
+    }
+    endpoint = f"{policy.OFFICIAL_BASE}/responses"
+    body = httpx.Request("POST", endpoint, json=payload).content
+    budget = ModuleOutputBudget.POSITIONING_VERIFICATION
+    assert len(body) > policy.MAX_WIRE_BYTES
+
+    with provider_admission(allowed_scope, workspace=True):
+        with pytest.raises(policy.StagingProviderDenied, match="byte limit"):
+            policy.validate_staging_payload(endpoint, payload, len(body), output_budget=budget)
+    with provider_admission(allowed_scope, workspace=True, synthetic=True):
+        with pytest.raises(policy.StagingProviderDenied, match="byte limit"):
+            policy.validate_staging_payload(endpoint, payload, len(body))
+        assert policy.validate_staging_payload(endpoint, payload, len(body), output_budget=budget) == "text"
+        with pytest.raises(policy.StagingProviderDenied, match="byte limit"):
+            policy.validate_staging_payload(endpoint, payload, policy.MAX_COMPILED_WIRE_BYTES + 1,
+                                            output_budget=budget)

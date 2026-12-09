@@ -199,7 +199,7 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         if early is not None:
             return early
         facts = scoped_facts(request)
-        if not facts_for(facts, "product_or_category"):
+        if not (facts_for(facts, "product_or_category") or facts_for(facts, "product")):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT,
                            "Supply product_or_category")
         source_facts = facts_for(facts, "market_sources")

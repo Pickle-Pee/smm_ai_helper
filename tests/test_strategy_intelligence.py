@@ -125,6 +125,16 @@ def valid_request(module):
     return request(module, facts=(), upstream=upstream(positioning()))
 
 
+def test_standalone_market_uses_the_authorized_product_from_workspace():
+    _, supplied_sources = market_facts()
+    model = IntelligenceModel(use_parents=True)
+    result = run(request(ModuleId.MARKET_ANALYSIS,
+                         facts=(fact("product", "Scheduling software"), supplied_sources)), model=model)
+
+    assert result.normalized_result.claims
+    assert model.calls
+
+
 @pytest.mark.parametrize("module", MODULES)
 def test_real_dispatch_schema_coverage_gates_serialization_and_no_invented_ids(module):
     req = valid_request(module)
