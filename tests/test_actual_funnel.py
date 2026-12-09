@@ -16,12 +16,46 @@ def test_original_dentistry_report_uses_actual_spend_and_separate_stages():
 def test_language_school_preserves_currency_and_all_stage_conversions():
     report = analyze_actual_funnel(
         "Факт, период: март 2026; расход: 1000 EUR; заявки: 40; записи: 20; визиты: 16; продажи: 8",
-        tuple(FunnelMetric),
+        (FunnelMetric.COST_PER_LEAD, FunnelMetric.COST_PER_BOOKING, FunnelMetric.COST_PER_VISIT,
+         FunnelMetric.COST_PER_SALE, FunnelMetric.LEAD_TO_BOOKING, FunnelMetric.BOOKING_TO_VISIT,
+         FunnelMetric.VISIT_TO_SALE, FunnelMetric.LEAD_TO_SALE),
     )
     assert report[0].startswith("Фактические данные · март 2026")
     assert ["25 EUR", "50 EUR", "62.5 EUR", "125 EUR", "50%", "80%", "50%", "20%"] == [
         line.split(" — ")[1].split(" (")[0] for line in report[1:-1]
     ]
+
+
+def test_past_webinar_uses_registration_attendance_and_purchases_in_one_cohort():
+    report = analyze_actual_funnel(
+        "Исходные метрики: Предыдущий поток: 250 регистраций на вводный вебинар, "
+        "100 участников и 20 покупок от этих участников.",
+        (FunnelMetric.REGISTRATION_TO_ATTENDANCE, FunnelMetric.ATTENDANCE_TO_PURCHASE,
+         FunnelMetric.REGISTRATION_TO_PURCHASE),
+    )
+    assert report[1:4] == [
+        "Явка зарегистрированных — 40% (100 ÷ 250 × 100%).",
+        "Конверсия участника в покупку — 20% (20 ÷ 100 × 100%).",
+        "Конверсия регистрации в покупку — 8% (20 ÷ 250 × 100%).",
+    ]
+
+
+def test_webinar_does_not_combine_objectives_or_purchase_cohorts():
+    for text in (
+        "Следующий поток: 250 регистраций, 100 участников",
+        "Предыдущий поток: 250 регистраций, 100 участников и 20 покупок от других участников",
+        "Предыдущий поток: 250 регистраций и 20 покупок от этих участников",
+        "Предыдущий поток: 250 регистраций; 100 посетителей следующего вебинара",
+        "Предыдущий поток: 250 регистраций, 100 записей и 30 визитов",
+    ):
+        report, = analyze_actual_funnel(text, (FunnelMetric.REGISTRATION_TO_ATTENDANCE,))
+        assert "нужны фактические данные за один период" in report
+
+
+def test_webinar_suspect_attendance_is_flagged():
+    report = analyze_actual_funnel("Предыдущий поток: 50 регистраций, 100 участников",
+                                  (FunnelMetric.REGISTRATION_TO_ATTENDANCE,))
+    assert "уточните состав одной воронки" in report[1]
 
 
 def test_vehicle_service_zero_and_missing_denominators_are_distinct():
