@@ -49,7 +49,10 @@ class CopilotAPIService:
     def __init__(self, *, sessions, copilot, acquisition, queue, mentor_model=application_model_call):
         self.sessions, self.copilot, self.acquisition, self.queue = sessions, copilot, acquisition, queue
         self.reader = GraphRunReader(sessions, copilot.graph_service)
-        self.mentor = CaseMentorService(sessions, copilot.graph_service, model_call=mentor_model)
+        self.mentor = CaseMentorService(
+            sessions, copilot.graph_service, model_call=mentor_model,
+            structured_grounding=settings.COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED,
+        )
         self.executions = ExecutionStore(sessions)
         self.snapshots = OwnedSnapshotStore(sessions)
         self.interpretations = InterpretationStore(sessions)

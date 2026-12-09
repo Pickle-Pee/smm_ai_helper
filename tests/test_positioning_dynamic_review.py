@@ -5,11 +5,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.module_execution.executors import PositioningExecutor
 from app.module_execution.executors.positioning_strategy import build_strategy_choices
 from app.module_registry import ModuleId
-from app.orchestration_runtime.claim_verification import review_positioning, verification_inputs
+from app.orchestration_runtime.claim_verification import review_contract, review_positioning, verification_inputs
 from tests.test_module_executors import fact, request
 from tests.test_positioning_support_selection import SelectionModel, qualitative, sourced
 
@@ -99,6 +100,36 @@ def test_strategy_context_source_does_not_become_a_factual_target_unit():
     decision, captured = run_review([output(evidence[truth_id]["text"], ids, name="target")], evidence, misuse)
     assert captured["data"]["outputs"]["target"]["units"] == {}
     assert decision["status"] in {"rejected", "blocked"}
+
+
+def test_closed_proposal_has_a_whole_anchor_and_retains_the_independent_veto():
+    evidence = verification_inputs(invocation("course"))
+    choice = dynamic_choice(evidence)
+    row = output(choice["text"], choice["required_source_ids"])
+
+    def reject(report, _data):
+        report["assessment"] = "REJECT"
+        report["reviews"]["value_proposition"]["claims"][0]["verdict"] = "UNSUPPORTED"
+
+    decision, captured = run_review([row], evidence, reject)
+    assert decision["status"] == "rejected"
+    assert decision["findings"][0]["status"] == "UNSUPPORTED"
+    view, schema = review_contract([row], evidence)
+    assert set(view["outputs"]["value_proposition"]["spans"]) == {"whole"}
+    claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["minItems"] == claims["maxItems"] == 1
+    assert Draft202012Validator(captured["schema"]).is_valid(captured["report"])
+
+
+def test_adding_a_factual_premise_keeps_subspan_anchors():
+    evidence = verification_inputs(invocation("course"))
+    choice = dynamic_choice(evidence)
+    row = output(choice["text"] + " Участники получают персональную обратную связь.", choice["required_source_ids"])
+    data, schema = review_contract([row], evidence)
+    assert len(data["outputs"]["value_proposition"]["spans"]) > 1
+    claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["maxItems"] == 64
+    assert "UNVERIFIABLE" in claims["items"]["properties"]["verdict"]["enum"]
 
 
 def test_several_recommendations_inside_a_complete_bound_message_plan_are_reviewable():
@@ -509,3 +540,38 @@ def test_production_composition_selects_closed_strategy_wire_only_for_durable_ro
     runtime = build_production_graph_runtime(queue=queue())
     executor = runtime.executors.resolve("positioning.v1")
     assert executor._strategy_selection is durable
+
+
+def test_numbered_product_hierarchy_preserves_owner_terms_in_closed_wire_and_review():
+    product = "Выездная оцифровка семейных фотонегативов 35 мм с выдачей защищённой ссылки."
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", product), fact("target_or_target_hypothesis", "Семьи с домашними архивами"),
+        fact("product_truth", product),
+    ), outputs=("message_hierarchy", "offer", "RTB"))
+    model = SelectionModel()
+    result = asyncio.run(PositioningExecutor(model_call=model, support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+
+    rows = {row["output_name"]: dict(row) for row in result.payload["outputs"]}
+    hierarchy = rows["message_hierarchy"]
+    assert f"«{product}»" in hierarchy["text"]
+    assert rows["offer"]["text"] == rows["RTB"]["text"] == product
+    evidence = verification_inputs(job)
+    assert {evidence[key]["role"] for key in hierarchy["evidence_ids"]} == {"product_identity", "product_truth"}
+
+    decision, capture = run_review(list(rows.values()), evidence)
+    assert capture["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "authorized_prospective_proposal"
+    assert decision["status"] == "verified"
+
+    wrong_quantity = dict(hierarchy, text=hierarchy["text"].replace("35 мм", "70 мм"))
+    wrong_scope = dict(hierarchy, evidence_ids=list(hierarchy["evidence_ids"][:1]))
+    for changed in (wrong_quantity, wrong_scope):
+        _, replay = run_review([changed], evidence)
+        assert replay["data"]["outputs"]["message_hierarchy"]["audit_scope"] == "free_prose"
+
+    def veto(report, _):
+        report["assessment"] = "REJECT"
+        report["reviews"]["message_hierarchy"]["output_fulfilled"] = False
+
+    rejected, _ = run_review([hierarchy], evidence, veto)
+    assert rejected["status"] == "rejected"

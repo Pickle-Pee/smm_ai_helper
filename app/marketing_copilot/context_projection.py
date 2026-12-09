@@ -84,6 +84,12 @@ class ProviderInterpretedRequest(_StrictContract):
 def validate_interpreted_request(interpreted: InterpretedRequest, text: str) -> InterpretedRequest:
     interpreted = InterpretedRequest.model_validate(interpreted)
     validate_projection(interpreted.projection, text)
+    actual_funnel = interpreted.intent.actual_funnel
+    if actual_funnel is not None and actual_funnel not in text:
+        raise CopilotContractError("Funnel report must be a literal request excerpt")
+    horizon = interpreted.intent.calendar_horizon
+    if horizon is not None and horizon not in text:
+        raise CopilotContractError("Calendar horizon must be a literal request excerpt")
     if any(ref not in text for ref in (*interpreted.intent.provided_urls, *interpreted.intent.source_references)):
         raise CopilotContractError("Intent references must be supplied in the request")
     return interpreted

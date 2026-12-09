@@ -62,3 +62,48 @@ acceptance on the former implementation, then verify rejection before persistenc
 They cover source exclusions, exact input/report/arithmetic excerpts, unknowns,
 structural markers/IDs, no token-only number laundering, and real PostgreSQL
 unknown/replay behavior without actual provider calls.
+
+## Structured grounding rollout
+
+Set COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED=true on the API process to
+qualify the structured follow-up contract. The flag defaults to false. The graph
+worker, stored plans, public MentorAnswer, and stored Mentor artifacts use the
+same contracts in either mode. Restart the API with the flag disabled to roll
+back generation. Saved answers still reopen without a provider call.
+
+Under the flag, the owner-scoped Mentor claim builds a catalog from complete
+authenticated request or brand values in the stored strategy plan, bounded user
+turns, and full user feedback. Generated strategy text, assistant turns, partial
+reports and interpreter-selected excerpts do not provide numeric evidence.
+Report calculations use the existing deterministic analysis and retain their
+input report. A selected record appears as an attributed report or quotation.
+The server does not turn a quoted question, forecast, or historical observation
+into a new current fact. The provider can supply separate qualitative blocks.
+Every quantitative evidence block has a server-issued ID, has no provider prose,
+and renders with its full source context. The same durable claim protects generation, including an unknown outcome.
+
+For recognized quantitative lookups the server resolves required evidence
+against complete authorized records before applying the 24-entry provider limit.
+Complete factual lookups are rendered and saved directly. For mixed requests
+that also need a recommendation, the server identifies the required records
+in the input and supplies them independently of the qualitative provider
+blocks. The schema requires a null evidence ID in those qualitative blocks. Reports
+retain their attribution, period, units, limits and conditions. When matching
+reports disagree, the answer shows the competing reports and asks which applies.
+Table and list requests use server-owned formatting. If a length or shape
+restriction cannot accommodate the full source, the answer explains the conflict.
+
+A completed provider response with an invalid qualitative block can be regenerated
+once for a qualitative follow-up or a request with server-owned coverage. Both
+attempts share the original claim and timeout. Recovery omits numerical values
+from the model context and keeps the original authorized records for rendering.
+Required evidence is rendered
+after a successful recovery as well.
+Timeouts, uncertain POST outcomes, invalid schemas and unbound evidence do not
+enter this recovery path. Only an independently validated response is saved.
+
+The resolver covers explicitly recognizable metric and scope wording. It cannot
+infer arbitrary semantic equivalences, resolve unconstrained references, or
+certify free-form entailment. Complete reports over the 1,600-character limit and
+truncated feedback stay outside the catalog. Keep the rollout disabled pending
+live qualification of semantic usefulness and the full numeric control set.

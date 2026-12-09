@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     # AI Core 1.0 release gate: false plans new strategy graphs without the EXPERIMENTS node
     # and records the explicit limitation experiments_disabled. Started graphs keep their plan.
     COPILOT_EXPERIMENTS_ENABLED: bool = True
+    COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED: bool = False
 
     DEFAULT_TEXT_MODEL_LIGHT: str = "gpt-4o-mini"
     DEFAULT_TEXT_MODEL_HARD: str = "gpt-6-luna"

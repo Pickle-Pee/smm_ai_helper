@@ -1,0 +1,193 @@
+"""Resolve explicit numeric lookups against complete owner reports."""
+import re
+from dataclasses import dataclass
+
+from .mentor_grounding import MentorGroundingError
+from .mentor_structured import (
+    _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, evidence_catalog, render_single_sentence,
+)
+
+_METRICS = {
+    "бюджет": r"\b(?:бюджет\w*|budget)\b",
+    "минимальная партия": r"\b(?:минимальн\w* (?:парт\w*|объ[её]м\w*|заказ\w*)|(?:бер[её]т|принимает) заказы от|minimum order)\b",
+    "цена": r"\b(?:цен[аыуеой]\w*|стоит|price)\b",
+    "вместимость": r"\b(?:вместимост\w*|вмещает|помещается|capacity)\b",
+    "период": r"\b(?:период\w*|продолжительност\w*|длительност\w*|duration)\b",
+    "стоимость заявки": r"\b(?:стоимост\w* заяв\w*|cost per lead)\b",
+    "стоимость продажи": r"\b(?:стоимост\w* продаж\w*|cost per sale)\b",
+    "конверсия": r"\b(?:конверси\w*|conversion)\b",
+    "количество": r"\b(?:количеств\w*|count)\b",
+}
+_LOOKUP = re.compile(
+    r"^(?:пожалуйста[, ]+)?(?:как[оаиуе]\w*|сколько|на какой|за какой|"
+    r"укажи\w*|назови\w*|сравни\w*|покажи\w*|what|how many|how much|compare|state)\b", re.I
+)
+_COMPARE = re.compile(r"^(?:сравни\w*|compare)\b", re.I)
+_HYPOTHETICAL = re.compile(
+    r"\b(?:допустим|предположим|гипотетически|если бы|suppose|hypothetically|what if|could be)\b", re.I
+)
+_INSTRUCTIONS = re.compile(
+    r"(?:[.!?]\s+|,\s*)(?:ответь\w*|формат|выведи\w*|дай\w* (?:один|одно)|answer|format)\b", re.I
+)
+_UPDATE = re.compile(r"\.\s+(?:обнови\w*|пересмотри\w*|update|revise)\b", re.I)
+_REPORT = re.compile(r"\b(?:сообща\w*|предлага\w*|принима\w*|бер[её]\w*|ука[зж]\w*|reported|offers?|accepts?)\b", re.I)
+_REPORTED_CONTRAST = re.compile(
+    r"[,;]\s+(?:а|тогда как|while|whereas)\s+[^.!?]+\b"
+    r"(?:извест\w* только|неизвест\w*|нет (?:сведени\w*|данных)|only known|unknown)\b", re.I
+)
+_CLAUSES = re.compile(r";|\s+/\s+|(?<=[.!?])\s+")
+_MISSING = re.compile(r"\b(?:неизвест\w*|не (?:указа|сообщ|подтверж)\w*|нет данных|unknown|not (?:stated|provided|known))\b", re.I)
+_PREVIOUS = re.compile(r"\b(?:предыдущ\w* сообщени\w*|prior message)\b", re.I)
+_ADVICE_AFTER_REPORT = re.compile(r"(?<=[.!])\s+(?=(?:что|как|какие|which|what|how)\b)", re.I)
+_ADVICE_END = re.compile(r"\?(?:\s*$|\s+(?:ответь\w*|выведи\w*|answer|format)\b)", re.I)
+_SCENARIO_INPUT = re.compile(r"\b(?:представь\w*|например|допустим|предполож\w*|imagine|suppose|for example)\b", re.I)
+_SAVED = re.compile(r"\b(?:сохран[её]н\w* стратеги\w*|saved strategy)\b", re.I)
+_IGNORED = re.compile(
+    r"\b(?:как[оаиуе]\w*|сколько|укажи\w*|назови\w*|сравни\w*|покажи\w*|извест\w*|"
+    r"сохран[её]н\w*|предыдущ\w*|сообщени\w*|стратеги\w*|профил\w*|указа\w*|"
+    r"конкрет\w*|подтвержд\w*|коротко|кратко|бизнес|контекст\w*|"
+    r"what|which|how|many|much|compare|state|was|were|known|from|prior|message)\b", re.I
+)
+_FORMAT_LIMIT = "Полное свидетельство с условиями не помещается в запрошенный формат."
+_AMBIGUOUS = "Уточните, какой источник или период использовать."
+
+
+def _terms(text):
+    return {word[:4] for word in re.findall(r"[^\W\d_]{3,}", _IGNORED.sub("", text.casefold()))}
+
+
+def _contains_report(text):
+    return "?" not in text and not _LOOKUP.match(text) and not _HYPOTHETICAL.search(text)
+
+
+def _matching_sources(catalog, metric, scope, source, *, quantity_check):
+    matches = {}
+    pattern = _METRICS.get(metric)
+    lexical_quantity = metric in {"количество", None}
+    for key, evidence in catalog.items():
+        if source and evidence.source != source:
+            continue
+        # A hypothetical question can be quoted but cannot fulfill a fact slot.
+        statement = evidence.text
+        if evidence.source.startswith("Из вашего") and not _contains_report(statement):
+            continue
+        for clause in _CLAUSES.split(statement):
+            if not contains_quantity(clause, quantity_check) or _MISSING.search(clause):
+                continue
+            if not lexical_quantity and not re.search(pattern, clause, re.I):
+                continue
+            if (scope and not scope <= _terms(clause)) or (lexical_quantity and not scope):
+                continue
+            matches[key] = clause
+            break
+    return matches
+
+
+@dataclass(frozen=True)
+class EvidenceCoverage:
+    required: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
+    factual_lookup: bool = True
+
+    def render(self, catalog, shape, *, prose=()):
+        quotes = [catalog[key].render() for key in self.required]
+        parts = [*prose, *quotes, *self.notices]
+        if not parts:
+            raise MentorGroundingError("structured_required_evidence_missing")
+        if shape is None or shape.accepts("\n".join(parts)):
+            return parts
+        if shape.table_only:
+            rows = ["| Источник | Свидетельство |", "| --- | --- |"]
+            for key in self.required:
+                evidence = catalog[key]
+                quote = evidence.text.replace("|", "｜")
+                rows.append(f"| {evidence.source} | «{quote}» |")
+            rows.extend(f"| Уточнение | {notice} |" for notice in self.notices)
+            if shape.accepts("\n".join(rows)):
+                return ["\n".join(rows)]
+        if shape.items or shape.list_only:
+            bullets = [f"- {part}" for part in [*quotes, *self.notices]]
+            if shape.one_action and not shape.list_only:
+                bullets = [*prose, *bullets]
+            elif prose:
+                bullets = [*(f"- {part.removeprefix('- ')}" for part in prose), *bullets]
+            if shape.accepts("\n".join(bullets)):
+                return ["\n".join(bullets)]
+        inline = render_single_sentence(parts, shape)
+        if inline is not None:
+            return [inline]
+        return [*parts, _FORMAT_LIMIT]
+
+
+def _resolve(question, catalog, shape, *, quantity_check):
+    body = _INSTRUCTIONS.split(question, maxsplit=1)[0].strip()
+    update = _UPDATE.search(body)
+    report = body[:update.start()] if update else body
+    factual_update = bool(update and FACTUAL_UPDATE.fullmatch(body[update.start() + 1:].strip()))
+    if _contains_report(report) and (update or (
+        body != question and shape is not None and _REPORT.search(report)
+    )):
+        for key, entry in catalog.items():
+            if entry.source == "Из вашего запроса" and _contains_report(entry.text):
+                return EvidenceCoverage((key,), factual_lookup=(factual_update or (
+                    update is None and bool(_REPORTED_CONTRAST.search(report))
+                )))
+    if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body):
+        return None
+
+    segments = re.split(r"\s+(?:и|and|versus|против)\s+", body)
+    targets = segments if _COMPARE.match(body) or all(
+        any(re.search(pattern, part, re.I) for pattern in _METRICS.values()) for part in segments
+    ) else [body]
+    required = {}
+    notices = []
+    for target in targets:
+        if contains_quantity(target, quantity_check):
+            return None
+        metrics = [name for name, pattern in _METRICS.items() if re.search(pattern, target, re.I)]
+        if not metrics and not re.match(r"^(?:сколько|how (?:many|much))\b", target, re.I):
+            if len(targets) > 1:
+                return None
+            continue
+        remainder = target
+        source = ("Из вашего предыдущего запроса" if _PREVIOUS.search(target)
+                  else "Вводные сохранённой стратегии" if _SAVED.search(target) else None)
+        for metric in metrics:
+            remainder = re.sub(_METRICS[metric], "", remainder, flags=re.I)
+        scope = _terms(remainder)
+        for metric in metrics or [None]:
+            matches = _matching_sources(catalog, metric, scope, source, quantity_check=quantity_check)
+            if not matches:
+                label = _LOOKUP.sub("", target).strip(" .?!")
+                if label:
+                    notices.append(f"В доступных источниках не удалось подтвердить «{label}».")
+            required.update(matches)
+            if len(set(matches.values())) > 1:
+                notices.append(_AMBIGUOUS)
+    if required or notices:
+        return EvidenceCoverage(tuple(required), tuple(dict.fromkeys(notices)),
+                                factual_lookup=not (shape and shape.one_action))
+    return None
+
+
+def prepare_evidence(packet, shape, *, quantity_check):
+    question = packet["current_question"]
+    current_report = None
+    if shape is not None:
+        parts = _ADVICE_AFTER_REPORT.split(question, maxsplit=1)
+        if (len(parts) == 2 and _ADVICE_END.search(parts[1]) and _contains_report(parts[0])
+                and not _SCENARIO_INPUT.search(parts[0]) and contains_quantity(parts[0], quantity_check)):
+            current_report = parts[0]
+    complete = evidence_catalog(
+        packet, quantity_check=quantity_check, bounded=False, current_report=current_report,
+    )
+    coverage = _resolve(question, complete, shape, quantity_check=quantity_check)
+    if coverage is None and current_report is not None:
+        current_ids = tuple(key for key, entry in complete.items() if entry.source == "Из вашего запроса")
+        if current_ids:
+            coverage = EvidenceCoverage(current_ids, factual_lookup=False)
+    if coverage is not None:
+        if len(coverage.required) > _MAX_SOURCES:
+            coverage = EvidenceCoverage(notices=(_AMBIGUOUS,))
+        return {key: complete[key] for key in coverage.required}, coverage
+    return dict(list(complete.items())[:_MAX_SOURCES]), None

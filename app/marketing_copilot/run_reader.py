@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 
 from app.models import MarketingRun, User
+from app.marketing_orchestrator.strategy import requested_calendar_weeks, strategy_funnel_report
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
 from app.orchestration_runtime.errors import RuntimeContractError
 from app.services.workspace_execution import SCOPE_KEY
@@ -69,14 +70,19 @@ class GraphRunReader:
                 revision, plan = await self.graph._plan(session, run_id)
                 jobs, accepted = await self.graph._graph_state(session, run_id, revision, plan)
                 status = dto.RunStatus(run.status.upper())
-                presentations = [module_presentation(accepted[n.node_id]) for n in plan.nodes if n.node_id in accepted]
+                presentations = [module_presentation(accepted[n.node_id],
+                    calendar_weeks=requested_calendar_weeks(n.context_packet),
+                    funnel_report=strategy_funnel_report(n.context_packet)) for n in plan.nodes if n.node_id in accepted]
                 coverage = coverage_presentation(run.state_json, {n.node_id: n.module_id for n in plan.nodes})
                 limits = list(dict.fromkeys([*(coverage.limitations if coverage else []),
                     *(v for p in presentations for v in p.limitations)]))[:64]
                 failure = None
                 if status is dto.RunStatus.BLOCKED:
                     # Only explicitly allowlisted public meanings cross this boundary.
-                    failure = dto.PublicFailure(code="context_required", message="Additional context or an accessible source is required.",
+                    message = "Additional context or an accessible source is required."
+                    if run.error == "external_observation_missing":
+                        message = "No cited external observation was accepted for the requested market research."
+                    failure = dto.PublicFailure(code="context_required", message=message,
                         actions=["Review the supplied context and sources, then submit a new request key."])
                 elif status is dto.RunStatus.FAILED:
                     failure = dto.PublicFailure(code="result_unavailable", message="The request could not be completed.",
@@ -84,7 +90,7 @@ class GraphRunReader:
                 return dto.RunResponse(run_id=run_id, status=status,
                     strategy=next((p for p in presentations if isinstance(p, dto.Strategy)), None),
                     experiments=next((p for p in presentations if isinstance(p, dto.Experiments)), None),
-                    details=[p for p in presentations if isinstance(p, dto.Findings)],
+                    details=[p for p in presentations if isinstance(p, (dto.Findings, dto.Post))],
                     evidence_coverage=coverage, limitations=limits, failure=failure)
             except (RuntimeContractError, ValidationError) as exc:
                 # Invalid persisted contracts must not expose partially trusted data.

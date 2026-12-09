@@ -34,6 +34,8 @@ FIELDS = {
     "competitor_or_category_scope": "Пришлите ссылку на конкурента и укажите её роль кнопкой.",
     "one_competitor_url": "Пришлите одну ссылку на конкурента и укажите её роль кнопкой.",
     "up_to_three_valid_competitor_urls": "Пришлите до трёх ссылок на конкурентов и укажите их роли кнопками.",
+    "external_research_source": "Пришлите ссылку на конкурента или источник о рынке и выберите её роль кнопкой.",
+    "market_research_source": "Пришлите источник о рынке и выберите его роль кнопкой.",
     "budget": "Какой бюджет?",
     "cpl": "Какова стоимость одного лида?",
     "cpc": "Какова стоимость одного клика?",
@@ -141,6 +143,8 @@ def run(value: dto.RunResponse) -> list[str]:
             section = getattr(value.strategy, key)
             context = "\n" + bullets(section.numeric_context) if section.numeric_context else ""
             messages.append(f"{label}\n{section.text}\n{bullets(section.items)}{context}")
+    if value.strategy and value.strategy.funnel_report:
+        messages.append("Расчёт по воронке\n" + bullets(value.strategy.funnel_report))
     if value.experiments:
         messages.append("Эксперименты — отдельный план проверки гипотез")
         for experiment in value.experiments.designs:

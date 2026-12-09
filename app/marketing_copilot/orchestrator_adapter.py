@@ -1,8 +1,16 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
 from app.module_registry import ModuleId
+from app.marketing_orchestrator.strategy import parse_calendar_weeks
+from app.marketing_tools.actual_funnel import analyze_actual_funnel
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
+
+
+def explicit_calendar_weeks(intent):
+    """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
+    weeks = parse_calendar_weeks(intent.calendar_horizon)
+    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
 
 
 class OrchestratorAdapter:
@@ -41,11 +49,17 @@ class OrchestratorAdapter:
             # References remain in decision.intent until a caller resolves/authorizes
             # them. Do not promote arbitrary reference text to facts or instructions.
             constraints += ("Request references require caller resolution and authorization before use as evidence.",)
+        funnel_report = ()
+        if decision.scenario_key == "strategy_builder_v1" and intent.funnel_metrics:
+            funnel_report = tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
         interpretation = RequestInterpretation(
             requested_output=intent.requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
+            ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
+            calendar_weeks=explicit_calendar_weeks(intent) if decision.scenario_key == "strategy_builder_v1" else None,
+            funnel_report=funnel_report,
         )
         resolved = PlanningContext(
             project_context=context.project_context, known_facts=context.known_facts,

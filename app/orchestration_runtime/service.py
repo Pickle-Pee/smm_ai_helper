@@ -23,8 +23,9 @@ from app.services.workspace_execution import SCOPE_KEY, require_scope
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.module_execution import ModuleExecutionRequest, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
+from app.module_execution.executors.market_analysis import market_observation_sources
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
-from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
+from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, EvaluationBatch
 from app.module_registry import ModuleId, ModuleResultStatus
 from .compiler import validate_compiled_plan
 from .contracts import ARTIFACT_SCHEMA, JOB_KIND, WORKFLOW_TYPE, GraphWorkItem, artifact_key, module_job_id, validate_identity, optional, hard_predecessors, CompiledExecutionPlanV2
@@ -566,6 +567,11 @@ class GraphExecutionService:
                     or not fully_accepted(result, quality["accepted_result_ids"], quality["accepted_claim_ids"])
                     or result.normalized_result.module_status is ModuleResultStatus.BLOCKED):
                 raise RuntimeContractError("result is not accepted")
+            if (isinstance(plan, CompiledExecutionPlanV2) and node.module_id is ModuleId.MARKET_ANALYSIS
+                    and not optional(node) and not market_observation_sources(result.normalized_result)):
+                await self._terminal(session, run, job, lease, "external_observation_missing", blocked=True,
+                                     reasons=(BlockingReason.MISSING_BLOCKING_INPUT.value,))
+                return False
             if self._verification_required(run, job):
                 row = await session.get(PositioningVerification, item.job_id)
                 if (row is None or row.state != "verified"

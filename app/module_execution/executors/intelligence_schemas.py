@@ -87,6 +87,16 @@ class StrategyOutput(OutputBase):
     outputs: list[MainGrowthConstraintStatement | OtherStrategyStatement] = Field(min_length=1, max_length=9)
 
 
+class CalendarRoadmapStatement(StrategyStatementBase):
+    output_name: Literal['roadmap']
+    items: list[ShortText] = Field(min_length=1, max_length=12)
+
+
+class CalendarStrategyOutput(StrategyOutput):
+    outputs: list[MainGrowthConstraintStatement | OtherStrategyStatement | CalendarRoadmapStatement] = Field(
+        min_length=1, max_length=9)
+
+
 class ExperimentDesign(StrictOutput):
     hypothesis: ShortText
     target_metric: ShortText

@@ -518,3 +518,35 @@ def test_unknown_risk_or_assumption_contract_refuses_without_mutation(mutation):
     with pytest.raises(ModuleExecutionContractError):
         support_selection_wire_schema(canonical,req.expected_outputs,ids,parents,catalog)
     assert canonical==before
+
+
+@pytest.mark.parametrize("entries", [3, 8])
+def test_requested_calendar_wire_counts_and_roundtrips(entries):
+    from app.marketing_orchestrator.strategy import CALENDAR_WEEKS
+    from tests.test_strategy_deliverables_postgresql import WEEKS
+
+    req = scoped_request(outputs=("roadmap",))
+    packet = replace(req.context_packet,
+        known_facts=(*req.context_packet.known_facts, fact(CALENDAR_WEEKS, 8)))
+    req = replace(req, context_packet=packet)
+
+    async def model(**kwargs):
+        data = json.loads(kwargs["text"])
+        assert data["requested_calendar_weeks"] == 8
+        assert all(row["input_key"] != CALENDAR_WEEKS for row in data["local_evidence"])
+        payload = wire_output(("roadmap",), data["support_selection_catalog"])
+        payload["outputs"]["roadmap"]["items"] = WEEKS[:entries]
+        assert Draft202012Validator(kwargs["response_schema"]).is_valid(payload) == (entries == 8)
+        return json.dumps(payload)
+
+    executor = VirtualCMOExecutor(model_call=model, support_selection_wire=True)
+    if entries != 8:
+        with pytest.raises(ExecutorOutputError):
+            asyncio.run(executor.execute(req))
+    else:
+        result = asyncio.run(executor.execute(req))
+        result = result_from_json(result_to_json(result))
+        quality = evaluate_result(req.execution_id, result, req.upstream_results)
+        assert fully_accepted(result, quality["accepted_result_ids"], quality["accepted_claim_ids"])
+        statement, = result.payload["outputs"]
+        assert tuple(statement["items"]) == tuple(WEEKS)

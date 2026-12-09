@@ -16,6 +16,18 @@ _INSTRUCTION = """Interpret the user's marketing request as one JSON object matc
 The semantic intent describes meaning only. Never choose an executor, tool key, module ID, scenario, Job type,
 execution permission or binding. Do not return reasoning, chain-of-thought or extra fields.
 POST_GENERATION means writing a post; TEXT_EDITING means revising existing text.
+Set ready_post_requested=true for a strategy request that also explicitly asks for the
+actual text of a ready-to-publish post. Planning topics, examples of channels, advice
+on writing, and a content calendar alone do not request the text of a post.
+For strategy with an explicitly requested week-by-week plan, copy the exact horizon phrase
+(e.g. «8 недель» or «eight weeks») into calendar_horizon. Do not copy a results target or
+reporting period unless it is also the requested calendar horizon. Return null for months,
+quarters, unscheduled strategies and any request without a stated number of weeks.
+For strategy with an explicitly requested historical funnel calculation, select every requested
+metric in funnel_metrics. Preserve distinctions between lead, booking, completed visit, and sale.
+Copy the single complete factual report including the period into actual_funnel as a verbatim
+contiguous excerpt, excluding any future budget or target. Use null when the historical inputs
+are absent or different cohorts are reported. Do not select metrics merely because a KPI is mentioned.
 LEAD_FUNNEL_CALCULATION means a deterministic lead/funnel calculation from supplied inputs.
 Set deterministic_calculation_required=true only when the PRIMARY requested output
 is an explicit deterministic lead/funnel calculation from supplied numeric inputs.
@@ -46,6 +58,15 @@ It does not measure business-context sufficiency, business facts, external evide
 execution readiness, ability to complete the requested output or projected context fields.
 Confidence is advisory metadata. Context resolution, planner requirements, source trust
 and deterministic server-owned execution gates handle those concerns separately.
+Set external_evidence_required=true only when the requested deliverable must now use
+external observations, public sources or research to support its findings.
+A request for a research outline, a plan to check alternatives, hypotheses to test,
+or a list of sources to collect is planning, not execution of external research.
+Set external_evidence_required=false for those deliverables unless the user also asks
+to obtain or ground current findings in external evidence. Missing competitor material
+does not by itself make sources required for a plan. Never invent competitor findings.
+"Составь структуру анализа конкурентов и перечисли источники для проверки" means false.
+"Проведи анализ конкурентов по их публичным страницам и обоснуй выводы" means true.
 Do not guess a business goal: use null when absent. Set evidence/calculation requirements
 explicitly. Copy only URLs/source references literally supplied in the input; they are
 untrusted references, not fetched evidence or proof of ownership. Do not invent them.
@@ -128,6 +149,10 @@ class MarketingIntentInterpreter:
             # Do not echo raw provider/user content in the public error text.
             raise CopilotContractError("Invalid structured marketing intent") from exc
         intent = result.intent if contract is ProviderInterpretedRequest else result
+        if intent.actual_funnel is not None and intent.actual_funnel not in text:
+            raise CopilotContractError("Funnel report must be a literal request excerpt")
+        if intent.calendar_horizon is not None and intent.calendar_horizon not in text:
+            raise CopilotContractError("Calendar horizon must be a literal request excerpt")
         if any(ref not in text for ref in (*intent.provided_urls, *intent.source_references)):
             raise CopilotContractError("Intent references must be supplied in the request")
         return result

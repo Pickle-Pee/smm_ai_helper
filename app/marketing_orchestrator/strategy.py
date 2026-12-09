@@ -1,6 +1,7 @@
 """Bounded strategy topology and explicitly scoped research, without I/O."""
 from collections.abc import Mapping
 from dataclasses import replace
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from app.module_registry import ModuleId
@@ -31,6 +32,44 @@ def key(fact):
     return fact.input_key.value if fact.input_key else fact.label
 
 
+_EXPLICIT_EXTERNAL_BASIS = re.compile(
+    r"\b(?:using|based on|use|requir(?:e|es|ing))\s+(?:external|independent|third[ -]party)\s+"
+    r"(?:evidence|sources?|research|(?:market )?data)\b"
+    r"|\b(?:на основе|с опорой на|используй(?:те)?)\s+"
+    r"(?:(?:внешн\w*|независим\w*)\s+(?:источник\w*|данн\w*|исследован\w*|доказательств\w*)"
+    r"|(?:данн\w*|результат\w* анализа)\s+(?:рынка|конкурент\w*))\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_external_basis(message: str) -> bool:
+    """Detect direct source requirements without treating advisory intent as a prerequisite."""
+    return bool(_EXPLICIT_EXTERNAL_BASIS.search(message))
+
+
+_EXPLICIT_MARKET_RESEARCH = re.compile(
+    r"\b(?:проведи(?:те)?|выполни(?:те)?)\s+(?:анализ|исследование)\s+рынка\b"
+    r"|\bс\s+(?:исследованием|анализом)\s+рынка\b"
+    r"|\b(?:conduct|perform|run|include)\s+(?:a\s+)?market\s+(?:analysis|research)\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_market_research(message: str) -> bool:
+    return bool(_EXPLICIT_MARKET_RESEARCH.search(message))
+
+
+def external_research_nodes(nodes, *, market_only=False):
+    """Find research nodes with a scoped external source."""
+    return frozenset(node.node_id for node in nodes if (
+        (not market_only and node.module_id is ModuleId.COMPETITOR_ANALYSIS)
+        or (node.module_id is ModuleId.MARKET_ANALYSIS and any(
+            key(fact) in {"market_source_urls", "market_sources"}
+            for fact in (*node.context_packet.known_facts, *node.context_packet.relevant_project_context)
+        ))
+    ))
+
+
 def normalize_competitors(values):
     if type(values) not in (tuple, list) or len(values) > 128:
         raise ValueError("competitor_urls must be a bounded URL list")
@@ -55,6 +94,44 @@ def normalize_competitors(values):
 
 
 EXPERIMENTS_DISABLED = "experiments_disabled"
+CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
+FUNNEL_REPORT = "strategy_actual_funnel_report"
+_WEEK_NUMBERS = {name: index for names in (
+    "one two three four five six seven eight nine ten eleven twelve",
+    "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
+) for index, name in enumerate(names.split(), 1)}
+
+
+def parse_calendar_weeks(phrase):
+    if phrase is None:
+        return None
+    weeks = set()
+    for match in re.finditer(r"\b([0-9]{1,3}|[^\W\d_]+)[\s-]+(?:weeks?|недел(?:ю|я|и|ь))\b", phrase.lower()):
+        number = match[1]
+        if number.isascii() and number.isdigit():
+            weeks.add(int(number))
+        elif number in _WEEK_NUMBERS:
+            weeks.add(_WEEK_NUMBERS[number])
+    return next(iter(weeks)) if len(weeks) == 1 else None
+
+
+def requested_calendar_weeks(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == CALENDAR_WEEKS]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or not 1 <= values[0] <= 12:
+        raise ValueError("invalid calendar requirement")
+    return values[0]
+
+
+def strategy_funnel_report(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == FUNNEL_REPORT]
+    if not values:
+        return ()
+    if len(values) != 1 or type(values[0]) is not tuple or not 1 <= len(values[0]) <= 10 or any(
+            type(line) is not str or not 1 <= len(line) <= 4000 for line in values[0]):
+        raise ValueError("invalid strategy funnel report")
+    return values[0]
 
 
 def strategy_topology(nodes, edges, limitations=()):
@@ -75,15 +152,24 @@ def strategy_topology(nodes, edges, limitations=()):
     tail = [("positioning", ModuleId.POSITIONING), ("virtual_cmo", ModuleId.VIRTUAL_CMO)]
     if not disabled:
         tail.append(("experiments", ModuleId.EXPERIMENTS))
+    creator = pairs[-1:] == [("creator", ModuleId.CREATOR)]
+    if creator:
+        tail.append(("creator", ModuleId.CREATOR))
     if pairs != tail:
         raise ValueError("invalid strategy nodes")
     expected = sorted([(n, "positioning") for n in research] + [("positioning", "virtual_cmo")] + (
-        [] if disabled else [("virtual_cmo", "experiments")]), key=lambda e: (e[1], e[0]))
+        [] if disabled else [("virtual_cmo", "experiments")]) + (
+        [("virtual_cmo", "creator")] if creator else []), key=lambda e: (e[1], e[0]))
     if [(e.upstream_node_id, e.downstream_node_id) for e in edges] != expected:
         raise ValueError("invalid strategy edges")
     urls = []
     for node in nodes:
         facts = (*node.context_packet.known_facts, *node.context_packet.relevant_project_context)
+        calendar = requested_calendar_weeks(node.context_packet)
+        if calendar is not None and (node.module_id is not ModuleId.VIRTUAL_CMO or "roadmap" not in node.expected_outputs):
+            raise ValueError("calendar requirement needs a Virtual CMO roadmap")
+        if strategy_funnel_report(node.context_packet) and node.module_id is not ModuleId.VIRTUAL_CMO:
+            raise ValueError("funnel report requires a Virtual CMO result")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
         if node.module_id is ModuleId.COMPETITOR_ANALYSIS:
             sources = [f.value for f in facts if key(f) == "competitor_url"]
@@ -95,6 +181,8 @@ def strategy_topology(nodes, edges, limitations=()):
                 raise ValueError("market node requires explicit scoped research")
         elif source_keys:
             raise ValueError("raw research sources cannot bypass research nodes")
+        if node.module_id is ModuleId.CREATOR and [f.value for f in facts if key(f) == "asset_format"] != ["text_post"]:
+            raise ValueError("strategy creator requires a single text-post format")
     if tuple(urls) != normalize_competitors(urls):
         raise ValueError("competitor nodes must have unique sorted canonical sources")
     return tuple(research)
@@ -104,14 +192,24 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     packet = planner._context_packet(context, module, SCENARIO, (), interpretation.constraints)
     def select(facts):
         return tuple(f for f in facts if f.sensitivity is not Sensitivity.SECRET and nonempty(f.value)
+                     and key(f) not in {CALENDAR_WEEKS, FUNNEL_REPORT}
                      and (key(f) not in SOURCE_KEYS or (module is ModuleId.MARKET_ANALYSIS and key(f) in MARKET_KEYS)))
     packet = replace(packet, known_facts=select(packet.known_facts),
                      relevant_project_context=select(packet.relevant_project_context), evidence=(), upstream_findings=())
     facts = (*packet.relevant_project_context, *packet.known_facts)
     additions = []
+    if module is ModuleId.VIRTUAL_CMO and interpretation.calendar_weeks is not None:
+        additions.append(AuthorizedContextFact("strategy.roadmap.weeks", CALENDAR_WEEKS, interpretation.calendar_weeks,
+            source="explicit calendar horizon in the request", module_relevance=frozenset({module})))
     if competitor is not None:
         additions.append(AuthorizedContextFact("strategy.competitor.source", "competitor_url", competitor,
             source="explicit scoped competitor_urls; unverified fetch target", module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and interpretation.funnel_report:
+        additions.append(AuthorizedContextFact("strategy.funnel.actual", FUNNEL_REPORT, interpretation.funnel_report,
+            source="server calculation over explicit historical request inputs", module_relevance=frozenset({module})))
+    if module is ModuleId.CREATOR and not any(key(f) == "asset_format" for f in facts):
+        additions.append(AuthorizedContextFact("strategy.creator.format", "asset_format", "text_post",
+            source="explicit strategy post requirement", module_relevance=frozenset({module})))
     if module is ModuleId.MARKET_ANALYSIS and not any(key(f) == "product_or_category" for f in facts):
         product = next((f for f in facts if key(f) == "product"), None)
         if product:

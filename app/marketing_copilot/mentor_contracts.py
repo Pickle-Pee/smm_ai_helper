@@ -6,6 +6,9 @@ from pydantic import Field, StringConstraints
 from .api_contracts import StrictDTO, Text
 
 
+MentorFocus = Literal["alternative", "verification", "resources", "evidence", "overview"]
+
+
 class MentorSection(StrictDTO):
     key: Literal["goal", "inputs", "principle", "rationale", "alternatives", "limitations", "verification", "takeaway"]
     title: Text
@@ -28,7 +31,7 @@ class MentorAnswer(StrictDTO):
     schema_version: Literal["case_mentor_answer.v1"] = "case_mentor_answer.v1"
     run_id: str
     question: Text
-    focus: Literal["alternative", "verification", "resources", "evidence", "overview"]
+    focus: MentorFocus
     paragraphs: list[Text] = Field(min_length=1, max_length=8192)
 
 
@@ -51,7 +54,7 @@ class SavedFeedback(StrictDTO):
 
 class MentorGeneration(StrictDTO):
     """Bounded answer contract; references identify accepted case sections."""
-    focus: Literal["alternative", "verification", "resources", "evidence", "overview"]
+    focus: MentorFocus
     paragraphs: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]] = Field(min_length=1, max_length=12)
     source_sections: list[Literal["goal", "inputs", "principle", "rationale", "alternatives", "limitations", "verification", "takeaway"]] = Field(min_length=1, max_length=8)
     unknowns: list[Text] = Field(max_length=8)

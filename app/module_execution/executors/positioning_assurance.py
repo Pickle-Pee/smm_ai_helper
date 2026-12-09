@@ -78,15 +78,33 @@ def supports_no_equipment_purchase(source: str) -> bool:
     return bool(_EQUIPMENT_TRUTH.search(source))
 
 
-def has_product_assurance(text: str) -> bool:
+_PROFESSIONAL_SERVICE_LABEL = re.compile(
+    r"\b(?:профессиональн\w*\s+(?:гигиен\w*|уборк\w*|чистк\w*|фотосъ[её]мк\w*)"
+    r"|professional\s+(?:cleaning|photography|dental hygiene))\b", re.IGNORECASE,
+)
+
+
+def _quoted_service_modifiers(text: str, product_sources: tuple[str, ...]) -> set[int]:
+    offsets = set()
+    for quote in re.finditer(r"«([^«»\r\n]+)»", text):
+        label = quote[1].removesuffix(".")
+        if not any(label == source.strip().removesuffix(".") for source in product_sources):
+            continue
+        offsets.update(quote.start(1) + match.start()
+                       for match in _PROFESSIONAL_SERVICE_LABEL.finditer(label))
+    return offsets
+
+
+def has_product_assurance(text: str, *, product_sources: tuple[str, ...] = ()) -> bool:
     """Recognize assurances, excluding specific descriptions of the product format."""
     equipment_modifiers = {
         qualification.start()
         for phrase in _NO_PROFESSIONAL_EQUIPMENT.finditer(text)
         for qualification in ASSURANCE.finditer(text, phrase.start(), phrase.end())
     }
+    service_modifiers = _quoted_service_modifiers(text, product_sources)
     return any(
-        match.start() not in equipment_modifiers
+        match.start() not in equipment_modifiers | service_modifiers
         and not _EXPERIENTIAL_SESSION.match(text, match.start())
         for match in ASSURANCE.finditer(text)
     )

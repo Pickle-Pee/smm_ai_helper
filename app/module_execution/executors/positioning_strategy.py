@@ -41,7 +41,7 @@ def strategy_selection_catalog(evidence):
         return {}
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True).items()}
+            for name, choices in build_strategy_choices(sources, prefer_specific=True, bound_offer=True).items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -188,7 +188,82 @@ def _quoted(text: str) -> str:
     return "«" + text.strip().removesuffix(".").rstrip() + "»"
 
 
-def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) -> dict[str, tuple[dict, ...]]:
+def _single_source(evidence, role):
+    rows = [(identity, row["text"]) for identity, row in evidence.items()
+            if row.get("role") == role and isinstance(row.get("text"), str) and row["text"].strip()]
+    return rows[0] if len(rows) == 1 else None
+
+
+BOUND_OFFER_OUTPUTS = frozenset({
+    "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
+    "points_of_difference", "USP_directions",
+})
+
+
+def bound_offer_choices(evidence):
+    """Render proposals whose product and audience claims are complete owner quotations."""
+    identity = _single_source(evidence, "product_identity")
+    truth = _single_source(evidence, "product_truth")
+    if not identity or not truth:
+        return {}
+    product = identity[1]
+    from .positioning_assurance import has_product_assurance
+
+    if (product != truth[1] or any(mark in product for mark in "«»\r\n")
+            or has_product_assurance(f"«{product}»", product_sources=(product,))):
+        return {}
+    sources = (identity[0], truth[0])
+    numbered_product = any(char.isdigit() for char in product)
+    proposed = {}
+    if numbered_product:
+        proposed["message_hierarchy"] = (
+            f"Начать сообщение с дословного предложения владельца «{product}». "
+            "Затем показать полные условия из блока предложения. "
+            "Завершить призывом «Уточнить условия предложения».",
+            sources,
+        )
+    audience = _single_source(evidence, "audience")
+    if (audience
+            and not any(mark in audience[1] for mark in "«»\r\n")
+            and not has_product_assurance(audience[1])):
+        audience_quote = _quoted(audience[1])
+        offer_quote = f"«{product}»"
+        audience_sources = (*sources, audience[0])
+        proposed.update({
+            "positioning_statement": (
+                f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
+                f"через дословное предложение владельца {offer_quote}. "
+                "В беседах проверить, какие из указанных условий важны этой аудитории при выборе.",
+                audience_sources,
+            ),
+            "value_proposition": (
+                f"Для аудитории {audience_quote} проверить ценность предложения {offer_quote}: "
+                "попросить назвать условие, которое помогает решить её задачу, и условие, которого ей не хватает.",
+                audience_sources,
+            ),
+            "differentiation": (
+                f"Проверить у аудитории {audience_quote}, отличает ли она предложение {offer_quote} "
+                "от своего текущего способа решения задачи и какие условия влияют на выбор.",
+                audience_sources,
+            ),
+            "points_of_difference": (
+                f"При сравнении с альтернативами предложить аудитории {audience_quote} отметить, "
+                f"какие условия предложения {offer_quote} она считает отличительными и почему.",
+                audience_sources,
+            ),
+            "USP_directions": (
+                f"Для аудитории {audience_quote} сравнить подачу с дословного предложения {offer_quote} "
+                "с подачей, где сначала задаётся вопрос о задаче аудитории, а затем приводится то же предложение.",
+                audience_sources,
+            ),
+        })
+    return {name: {"text": value, "required_source_ids": sorted(source_ids)}
+            for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
+
+
+def build_strategy_choices(
+    evidence: dict[str, dict], *, prefer_specific=False, bound_offer=False, whole_review_only=False,
+) -> dict[str, tuple[dict, ...]]:
     """Render bounded, request-scoped, domain-neutral positioning proposals.
 
     Identity/audience slots quote complete authorized source text; they do not
@@ -204,7 +279,9 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
     choices: dict[str, list[dict]] = {name: [] for name in STRATEGY_OPTIONS}
     identity_dependencies = ()
 
-    def add(name, text, identities=()):
+    def add(name, text, identities=(), *, whole_review=False):
+        if whole_review_only and not whole_review:
+            return
         # Existing executor numeric provenance rules still apply. Avoid creating
         # a known-invalid mixed strategic sentence from numbered product names.
         if len(text) > 4000 or any(char.isdigit() for char in text):
@@ -234,13 +311,13 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
     add("points_of_parity", "Гипотеза базовых ожиданий от альтернатив — понятные условия, предсказуемый следующий шаг "
         "и отсутствие скрытых требований; проверить эти критерии у аудитории.")
     add("USP_directions", "Направления сообщения для проверки: задача аудитории её словами; полные условия владельца "
-        "без сокращений; понятный следующий шаг.")
+        "без сокращений; понятный следующий шаг.", whole_review=True)
     add("message_hierarchy", "Рекомендуемый порядок сообщения — задача аудитории, полные условия владельца, "
         "подтверждение и следующий шаг.")
     add("claim_risks", "Рекомендуем перед публикацией сверить каждое обещание с полными условиями владельца "
         "и не сокращать их оговорки.")
     add("validation_plan.", "Проверить в беседах с аудиторией понимание категории, рамки сравнения и полных условий, "
-        "а также причины выбора или отказа.")
+        "а также причины выбора или отказа.", whole_review=True)
     if product:
         add("category", f"Предлагаем проверить рабочую категорию {_quoted(product[1])} — так владелец описывает "
             "предложение; выяснить, теми ли словами аудитория ищет такие предложения.")
@@ -259,11 +336,12 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
     # Feature-free angles reference the owner's terms as a whole; they never
     # restate, strengthen or select a fragment of those terms.
     angle = "полное изложение условий владельца без сокращений" if truth else "ясность выбора и следующего шага"
-    add("value_proposition", f"Предлагаемый акцент ценности для проверки — {angle}; результат не обещается.", terms)
+    add("value_proposition", f"Предлагаемый акцент ценности для проверки — {angle}; результат не обещается.",
+        terms, whole_review=True)
     add("differentiation", f"Гипотеза отличия для проверки — акцент на теме «{angle}», "
-        "без утверждения превосходства и без приписывания альтернативам скрытых условий.", terms)
+        "без утверждения превосходства и без приписывания альтернативам скрытых условий.", terms, whole_review=True)
     add("points_of_difference", f"Предлагаем проверить, помогает ли акцент «{angle}» различать альтернативы при выборе.",
-        terms)
+        terms, whole_review=True)
     if product:
         add("value_proposition", f"Для {_quoted(product[1])} предлагаем проверить акцент ценности «{angle}».", terms)
     if product and audience:
@@ -280,9 +358,10 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
     # These are prospective uses of literal owner inputs. None of the three
     # context roles authorizes an independently observed or product fact.
     from .positioning_assurance import has_product_assurance
+    product_sources = (product[1],) if product and truth and product[1] == truth[1] else ()
 
     def specific(name, text, *sources):
-        if not has_product_assurance(text):
+        if not has_product_assurance(text, product_sources=product_sources):
             add(name, text, (*terms, *(source[0] for source in sources)))
 
     if product:
@@ -326,6 +405,11 @@ def build_strategy_choices(evidence: dict[str, dict], *, prefer_specific=False) 
         ):
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
+    if bound_offer and not whole_review_only:
+        for name, choice in bound_offer_choices(evidence).items():
+            if prefer_specific and name != "message_hierarchy" and len(choices[name]) > legacy_lengths[name]:
+                continue
+            choices[name].append(choice)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
