@@ -261,6 +261,8 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             data["positioning_strategy_selection_usage"] = (
                 "For every output except offer and RTB select text mode STRATEGY and its request-scoped key. "
                 "The server renders the exact proposed text and binds its required sources. Never paraphrase. "
+                "For JTBD_frame, prefer a practical task tied to the supplied situation and product "
+                "over a choice that only repeats the audience description. "
                 "Offer and RTB require SOURCE keys preserving complete owner conditions. "
                 "Assess the actual proposals for usefulness; membership alone is not semantic acceptance.")
         else:

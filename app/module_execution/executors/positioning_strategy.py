@@ -372,6 +372,13 @@ def build_strategy_choices(
             audience_label, job = _quoted(audience[1]), _quoted(need[1])
             specific("demand_context", f"Рабочая гипотеза ситуации спроса: {audience_label} может рассматривать "
                      f"{product_label}, когда возникает задача {job}; проверить этот триггер в беседах.", audience, need)
+            if need[1].casefold() in audience[1].casefold():
+                # Intake may copy a situation from the audience description, so
+                # present it as context for a practical task. Retain the prior
+                # choice below for saved provider receipts and verifier replay.
+                specific("JTBD_frame", f"Гипотеза задачи в ситуации {job} — выбрать практический способ "
+                         f"справиться с изменением и понять, подходит ли для этого {product_label}. "
+                         "В беседах проверить, какое действие аудитория хочет выполнить первым.", audience, need)
             specific("JTBD_frame", f"Рабочая гипотеза задачи для {audience_label} — {job}; "
                      "проверить формулировку по реальным рассказам о выборе.", audience, need)
             specific("value_proposition", f"Для {audience_label} проверить ценность {product_label} в задаче {job}; "

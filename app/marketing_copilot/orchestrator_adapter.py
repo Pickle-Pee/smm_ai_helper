@@ -63,6 +63,7 @@ class OrchestratorAdapter:
             ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
             calendar_weeks=explicit_calendar_weeks(intent) if decision.scenario_key == "strategy_builder_v1" else None,
             funnel_report=funnel_report,
+            forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
             audience_message_count=(explicit_audience_message_count(message)
                                     if decision.scenario_key == "strategy_builder_v1" else None),
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"

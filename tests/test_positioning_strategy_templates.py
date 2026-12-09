@@ -233,6 +233,33 @@ def test_specific_proposals_bind_the_real_task_alternative_and_action_without_au
         assert not eligible_source("value_proposition", "product", ReviewEvidence("Exact user text", role))
 
 
+def test_task_from_audience_description_has_specific_choice_without_invalidating_old_receipt():
+    from app.orchestration_runtime.claim_verification import review_contract
+
+    situation = "меняющие роль или расширяющие обязанности"
+    audience = f"Специалисты с базовым навыком таблиц, {situation}"
+    product = "Курс SQL для начинающих аналитиков"
+    evidence = choice_evidence(product=product, audience=audience, truth="В программе есть домашние задания")
+    evidence["evd_need"] = {"role": "customer_need", "text": situation}
+    current, stored = build_strategy_choices(evidence, prefer_specific=True)["JTBD_frame"]
+    assert current["text"].count(situation) == 1
+    assert product in current["text"] and "практический способ" in current["text"]
+    assert stored["text"] == (
+        f"Рабочая гипотеза задачи для «{audience}» — «{situation}»; "
+        "проверить формулировку по реальным рассказам о выборе."
+    )
+    assert current["required_source_ids"] == stored["required_source_ids"]
+    assert set(current["required_source_ids"]) == set(evidence)
+    for proposal in (current, stored):
+        review, schema = review_contract([{
+            "output_name": "JTBD_frame", "text": proposal["text"], "kind": "HYPOTHESIS",
+            "evidence_ids": proposal["required_source_ids"],
+        }], evidence)
+        assert review["outputs"]["JTBD_frame"]["audit_scope"] == "authorized_prospective_proposal"
+        assert review["outputs"]["JTBD_frame"]["strategy_choices"] == [proposal]
+        assert "JTBD_frame" in schema["properties"]["reviews"]["required"]
+
+
 def test_numbered_or_promotional_mixed_context_keeps_safe_legacy_choices():
     evidence = choice_evidence()
     old = build_strategy_choices(evidence)

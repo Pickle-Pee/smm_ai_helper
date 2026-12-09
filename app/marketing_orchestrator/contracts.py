@@ -169,6 +169,7 @@ class RequestInterpretation:
     funnel_report: tuple[str, ...] = ()
     qualified_lead_definition_requested: bool = False
     audience_message_count: int | None = None
+    forward_requested_deliverables: bool = False
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
@@ -176,6 +177,9 @@ class RequestInterpretation:
         if (type(self.qualified_lead_definition_requested) is not bool
                 or (self.qualified_lead_definition_requested and self.scenario_key != "strategy_builder_v1")):
             raise _error("qualified_lead_definition_requested", "requires strategy planning")
+        if (type(self.forward_requested_deliverables) is not bool
+                or (self.forward_requested_deliverables and self.scenario_key != "strategy_builder_v1")):
+            raise _error("forward_requested_deliverables", "requires strategy planning")
         if self.audience_message_count is not None and (
                 type(self.audience_message_count) is not int or self.audience_message_count not in {2, 3}
                 or self.scenario_key != "strategy_builder_v1"):
