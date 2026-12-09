@@ -33,7 +33,9 @@ PARAPHRASES = [
     ("There are twenty-one free appointment slots.", "twenty-one free appointment slots", "booking_capacity", 21),
     ("В неделю потянем не более двух выездов в неделю.", "не более двух выездов в неделю", "weekly_visits", 2),
     ("Keep it to two on-site visits each week.", "two on-site visits each week", "weekly_visits", 2),
+    ("Две бригады, максимум 6 выездов на замер в неделю.", "6 выездов на замер в неделю", "weekly_visits", 6),
     ("Оформи календарь действий на восемь недель.", "восемь недель", "calendar_weeks", 8),
+    ("Составь 4-недельный органический план.", "4-недельный", "calendar_weeks", 4),
     ("Run the pilot for six weeks.", "six weeks", "pilot_weeks", 6),
     ("На платное продвижение утверждено 0 ₽.", "0 ₽", "budget", (Decimal("0"), "₽")),
 ]

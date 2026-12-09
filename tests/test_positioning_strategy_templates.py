@@ -154,7 +154,7 @@ def test_bound_positioning_offers_a_statement_and_preserves_the_prior_review_cho
     audience = "Основатели и руководители маркетинга малых B2B-компаний"
     evidence = choice_evidence(product, product, audience)
     fresh, = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)["positioning_statement"]
-    prior = bound_offer_choices(evidence, legacy_statement=True)["positioning_statement"]
+    prior = bound_offer_choices(evidence, statement_version=1)["positioning_statement"]
     assert prior["text"] == (
         f"Для аудитории «{audience}» предлагаем описывать категорию и ценность "
         f"через дословное предложение владельца «{product}». "
@@ -163,6 +163,18 @@ def test_bound_positioning_offers_a_statement_and_preserves_the_prior_review_cho
     assert fresh["text"].startswith(f"Рабочее позиционирование для аудитории «{audience}» — «{product}»")
     assert fresh["required_source_ids"] == prior["required_source_ids"]
     assert prior in build_strategy_choices(evidence, bound_offer=True)["positioning_statement"]
+    assert bound_offer_choices(evidence, statement_version=2)["positioning_statement"] in build_strategy_choices(
+        evidence, bound_offer=True,
+    )["positioning_statement"]
+
+
+def test_numbered_offer_supplies_a_bound_category_and_concrete_comparison_frame():
+    product = "Набор многоразовых сетчатых мешочков для покупок, 4 штуки в наборе."
+    evidence = choice_evidence(product, product, "Покупатели 20–45 лет, регулярно покупающие овощи и фрукты")
+    choices = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    for output in ("category", "points_of_parity"):
+        assert any(product in row["text"] and "evd_truth" in row["required_source_ids"]
+                   for row in choices[output])
 
 
 def test_templates_do_not_depend_on_the_product_domain():

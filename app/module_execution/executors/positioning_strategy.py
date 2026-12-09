@@ -201,11 +201,11 @@ def _single_source(evidence, role):
 
 BOUND_OFFER_OUTPUTS = frozenset({
     "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
-    "points_of_difference", "USP_directions",
+    "points_of_difference", "USP_directions", "category", "points_of_parity",
 })
 
 
-def bound_offer_choices(evidence, *, legacy_statement=False):
+def bound_offer_choices(evidence, *, statement_version=3):
     """Render proposals whose product and audience claims are complete owner quotations."""
     identity = _single_source(evidence, "product_identity")
     truth = _single_source(evidence, "product_truth")
@@ -221,6 +221,16 @@ def bound_offer_choices(evidence, *, legacy_statement=False):
     numbered_product = any(char.isdigit() for char in product)
     proposed = {}
     if numbered_product:
+        proposed["category"] = (
+            f"Рабочая категория — предложение владельца «{product}» "
+            "Проверить, соответствует ли это описание тому, как аудитория ищет такие предложения.",
+            sources,
+        )
+        proposed["points_of_parity"] = (
+            f"При сравнении с альтернативами спросить, удаётся ли сопоставить состав предложения «{product}» "
+            "и условия его получения. Сходство комплектации или условий ещё не установлено.",
+            sources,
+        )
         proposed["message_hierarchy"] = (
             f"Начать сообщение с дословного предложения владельца «{product}». "
             "Затем показать полные условия из блока предложения. "
@@ -234,20 +244,34 @@ def bound_offer_choices(evidence, *, legacy_statement=False):
         audience_quote = _quoted(audience[1])
         offer_quote = f"«{product}»"
         audience_sources = (*sources, audience[0])
-        proposed.update({
-            "positioning_statement": (
-                (
-                    f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
-                    f"через дословное предложение владельца {offer_quote}. "
-                    "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
-                ) if legacy_statement else (
-                    f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
-                    "Предлагаемый акцент в сообщении — ясные границы предложения и следующий шаг: "
-                    "уточнить, подходит ли указанный объём работ для задачи аудитории. "
-                    "Эту ценность нужно проверить в беседах."
-                ),
+        audience_need = _single_source(evidence, "customer_need")
+        focus = "соответствие заявленного предложения задаче, для которой его рассматривает аудитория"
+        statement_sources = audience_sources
+        if audience_need and not any(mark in audience_need[1] for mark in "«»\r\n"):
+            focus = f"выбор с учётом указанного критерия {_quoted(audience_need[1])}"
+            statement_sources += (audience_need[0],)
+        statements = {
+            1: (
+                f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
+                f"через дословное предложение владельца {offer_quote}. "
+                "В беседах проверить, какие из указанных условий важны этой аудитории при выборе.",
                 audience_sources,
             ),
+            2: (
+                f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                "Предлагаемый акцент в сообщении — ясные границы предложения и следующий шаг: "
+                "уточнить, подходит ли указанный объём работ для задачи аудитории. "
+                "Эту ценность нужно проверить в беседах.",
+                audience_sources,
+            ),
+            3: (
+                f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                f"Ракурс для проверки — {focus}. В сообщении сохранять полные условия предложения.",
+                statement_sources,
+            ),
+        }
+        proposed.update({
+            "positioning_statement": statements[statement_version],
             "value_proposition": (
                 f"Для аудитории {audience_quote} проверить ценность предложения {offer_quote}: "
                 "попросить назвать условие, которое помогает решить её задачу, и условие, которого ей не хватает.",
@@ -384,7 +408,12 @@ def build_strategy_choices(
             audience_label, job = _quoted(audience[1]), _quoted(need[1])
             specific("demand_context", f"Рабочая гипотеза ситуации спроса: {audience_label} может рассматривать "
                      f"{product_label}, когда возникает задача {job}; проверить этот триггер в беседах.", audience, need)
-            if need[1].casefold() in audience[1].casefold():
+            preference = re.match(r"(?:которым|для которых)\s+(?:важн\w*|нужн\w*)\b", need[1], re.I)
+            if preference:
+                specific("JTBD_frame", f"Гипотеза задачи для {audience_label} — подобрать предложение "
+                         f"по обозначенным критериям {job} и понять, соответствует ли им {product_label}.",
+                         audience, need)
+            if not (preference and prefer_specific) and need[1].casefold() in audience[1].casefold():
                 # Intake may copy a situation from the audience description, so
                 # present it as context for a practical task. Retain the prior
                 # choice below for saved provider receipts and verifier replay.
@@ -431,7 +460,8 @@ def build_strategy_choices(
             choices[name].append(choice)
             if name == "positioning_statement" and not prefer_specific:
                 # Durable drafts can still carry the previous exact selection.
-                choices[name].append(bound_offer_choices(evidence, legacy_statement=True)[name])
+                choices[name].extend(bound_offer_choices(evidence, statement_version=version)[name]
+                                     for version in (1, 2))
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:

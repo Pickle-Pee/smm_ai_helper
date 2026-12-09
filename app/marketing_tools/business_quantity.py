@@ -39,10 +39,13 @@ _CURRENCIES = {
 }
 _QUALIFIER = r"(?:не более|максимум|до|at most|up to|max(?:imum)?|no more than) "
 _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
+_WEEK_ADJECTIVE = re.compile(
+    r"\b([0-9]{1,3})[-‐‑]недельн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)\b", re.I,
+)
 _UNITS = {
     "weekly_hours": rf"(?:(?:час(?:а|ах|ов)?|ч\.?)\s*(?:специалиста\s+)?|(?:hours?|hrs?\.?|h)\s*){_WEEK}",
     "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
-    "weekly_visits": rf"(?:выезд(?:а|ов)?|(?:on-site )?(?:visits?|trips?))\s*{_WEEK}",
+    "weekly_visits": rf"(?:выезд(?:а|ов)?(?: на замер)?|(?:on-site )?(?:visits?|trips?))\s*{_WEEK}",
     "calendar_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
     "pilot_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
     "pilot_channels": r"(?:канал(?:а|ов)?|channels?)",
@@ -82,8 +85,15 @@ def _number(text):
     return None
 
 
+def week_adjective_values(text):
+    return {int(match[1]) for match in _WEEK_ADJECTIVE.finditer(text)}
+
+
 def parse_resource_quantity(field, quote):
     text = re.sub(rf"^{_QUALIFIER}", "", _normalized(quote)).strip()
+    if field in {"calendar_weeks", "pilot_weeks"} and (adjective := _WEEK_ADJECTIVE.fullmatch(text)):
+        weeks = int(adjective[1])
+        return weeks if 1 <= weeks <= (12 if field == "calendar_weeks" else 52) else None
     if field == "budget":
         if _NO_PAID_BUDGET.fullmatch(text.rstrip(".")):
             return Decimal(0), None

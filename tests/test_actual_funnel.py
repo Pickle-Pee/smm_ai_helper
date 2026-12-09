@@ -1,6 +1,6 @@
 import pytest
 
-from app.marketing_tools.actual_funnel import FunnelMetric, analyze_actual_funnel, preserve_qualification_history
+from app.marketing_tools.actual_funnel import FunnelMetric, analyze_actual_funnel, preserve_historical_funnel
 
 
 def test_original_dentistry_report_uses_actual_spend_and_separate_stages():
@@ -160,7 +160,7 @@ def test_pilot_rejects_mixed_inconsistent_or_unbound_following_stages(pilot):
 ])
 def test_qualified_cohort_survives_omitted_intent(history, expected):
     message = "План на 8 недель. Цель: 8 квалифицированных заявок.\nИсходные метрики: " + history
-    cohort, metrics = preserve_qualification_history(message, None, ())
+    cohort, metrics = preserve_historical_funnel(message, None, ())
     assert cohort in message
     report = analyze_actual_funnel(cohort, metrics)
     assert len(report) == len(expected) + 2
@@ -179,15 +179,41 @@ def test_qualified_cohort_survives_omitted_intent(history, expected):
     "За прошлые 8 недель: 2 заказа, 20 входящих запросов, 8 квалифицированных.",
 ])
 def test_qualification_requires_one_consistent_observed_cohort(history):
-    assert preserve_qualification_history(history, None, ()) == (None, ())
+    assert preserve_historical_funnel(history, None, ()) == (None, ())
 
 
 def test_qualification_uses_the_stated_stage_when_the_extracted_quote_includes_a_source_note():
     history = "Прошлые 8 недель: 10 входящих заявок, из них 3 соответствовали критериям."
     excerpt = history + " Источник заявок не размечен."
-    cohort, metrics = preserve_qualification_history(
+    cohort, metrics = preserve_historical_funnel(
         "Исходные метрики: " + excerpt, excerpt, (FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY,),
     )
     assert cohort == history
     assert metrics == (FunnelMetric.LEAD_TO_QUALIFIED_LEAD,)
     assert "30% (3 ÷ 10 × 100%)" in analyze_actual_funnel(cohort, metrics)[1]
+
+
+@pytest.mark.parametrize(("history", "expected"), [
+    ("Последние 4 недели: 30 заявок и 12 пробных визитов по тем же заявкам. Продажи по этому набору неизвестны.",
+     ("40% (12 ÷ 30 × 100%)",)),
+    ("Прошлый месяц: 36 запросов на запись, 18 новых записей. Данных о состоявшихся визитах нет.",
+     ("50% (18 ÷ 36 × 100%)",)),
+    ("Прошлый квартал: 120 заявок на демо, 36 состоявшихся демо, из них 18 квалифицированных и 6 платных команд среди этих 18.",
+     ("30% (36 ÷ 120 × 100%)", "50% (18 ÷ 36 × 100%)", "33.33% (6 ÷ 18 × 100%)")),
+])
+def test_additional_historical_transitions_preserve_explicit_cohorts(history, expected):
+    cohort, metrics = preserve_historical_funnel("Исходные метрики: " + history, None, ())
+    report = analyze_actual_funnel(cohort, metrics)
+    assert len(report) == len(expected) + 2
+    assert all(value in line for value, line in zip(expected, report[1:-1], strict=True))
+
+
+def test_demo_products_have_no_generic_lead_or_sale_substitutes():
+    history = "Прошлый квартал: 120 заявок на демо, 36 состоявшихся демо, 18 квалифицированных демо и 6 платных команд среди этих 18."
+    _, metrics = preserve_historical_funnel(history, history, (
+        FunnelMetric.LEAD_TO_QUALIFIED_LEAD, FunnelMetric.LEAD_TO_SALE,
+    ))
+    assert metrics == (
+        FunnelMetric.DEMO_REQUEST_TO_DEMO, FunnelMetric.DEMO_TO_QUALIFIED_DEMO,
+        FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM,
+    )

@@ -25,12 +25,18 @@ class FunnelMetric(str, Enum):
     LEAD_TO_QUALIFIED_LEAD = "lead_to_qualified_lead"
     INQUIRY_TO_QUALIFIED_INQUIRY = "inquiry_to_qualified_inquiry"
     QUALIFIED_INQUIRY_TO_ORDER = "qualified_inquiry_to_order"
+    LEAD_TO_VISIT = "lead_to_visit"
+    BOOKING_REQUEST_TO_BOOKING = "booking_request_to_booking"
+    DEMO_REQUEST_TO_DEMO = "demo_request_to_demo"
+    DEMO_TO_QUALIFIED_DEMO = "demo_to_qualified_demo"
+    QUALIFIED_DEMO_TO_PAID_TEAM = "qualified_demo_to_paid_team"
 
 
 _FIELDS = {
     "spend": "расход",
     "leads": "заявки",
     "qualified_leads": "квалифицированные заявки",
+    "booking_requests": "запросы на запись",
     "bookings": "записи",
     "visits": "фактические визиты",
     "registrations": "регистрации",
@@ -42,6 +48,10 @@ _FIELDS = {
     "orders": "заказы",
     "estimates": "оценки стоимости",
     "paid_orders": "оплаченные заказы",
+    "demo_requests": "заявки на демо",
+    "demos": "состоявшиеся демо",
+    "qualified_demos": "квалифицированные демо",
+    "paid_teams": "платные команды",
 }
 _FORMULAS = {
     FunnelMetric.COST_PER_LEAD: ("Стоимость заявки", "spend", "leads"),
@@ -61,6 +71,11 @@ _FORMULAS = {
     FunnelMetric.LEAD_TO_QUALIFIED_LEAD: ("Доля квалифицированных заявок", "qualified_leads", "leads"),
     FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY: ("Доля квалифицированных запросов", "qualified_inquiries", "inquiries"),
     FunnelMetric.QUALIFIED_INQUIRY_TO_ORDER: ("Доля заказов среди квалифицированных запросов", "orders", "qualified_inquiries"),
+    FunnelMetric.LEAD_TO_VISIT: ("Конверсия заявки в состоявшийся визит", "visits", "leads"),
+    FunnelMetric.BOOKING_REQUEST_TO_BOOKING: ("Доля запросов, перешедших в запись", "bookings", "booking_requests"),
+    FunnelMetric.DEMO_REQUEST_TO_DEMO: ("Доля состоявшихся демо", "demos", "demo_requests"),
+    FunnelMetric.DEMO_TO_QUALIFIED_DEMO: ("Доля квалифицированных демо", "qualified_demos", "demos"),
+    FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM: ("Доля платных команд среди квалифицированных демо", "paid_teams", "qualified_demos"),
 }
 _QUALIFICATION_METRICS = (
     FunnelMetric.LEAD_TO_QUALIFIED_LEAD,
@@ -70,14 +85,25 @@ _QUALIFICATION_METRICS = (
 _VISIT_STAGES = ("leads", "bookings", "visits", "sales")
 _WEBINAR_STAGES = ("registrations", "attendees", "purchases")
 _ESTIMATE_STAGES = ("inquiries", "estimates", "paid_orders")
+_DEMO_STAGES = ("demo_requests", "demos", "qualified_demos", "paid_teams")
+_CONSISTENCY_PATHS = (
+    _VISIT_STAGES, _WEBINAR_STAGES, _ESTIMATE_STAGES, _DEMO_STAGES,
+    ("leads", "qualified_leads"), ("booking_requests", "bookings"),
+    ("inquiries", "qualified_inquiries", "orders"),
+)
+_PRESERVED_METRICS = (
+    *_QUALIFICATION_METRICS, FunnelMetric.LEAD_TO_VISIT, FunnelMetric.BOOKING_REQUEST_TO_BOOKING,
+    FunnelMetric.DEMO_REQUEST_TO_DEMO, FunnelMetric.DEMO_TO_QUALIFIED_DEMO, FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM,
+)
 _AMOUNT = r"(?:[0-9]{1,12}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,3})(?:[,.][0-9]{1,2})?"
 _CURRENCIES = {"₽": "₽", "руб": "₽", "RUB": "₽", "$": "USD", "USD": "USD", "€": "EUR", "EUR": "EUR"}
 _STAGE_LABELS = {
     "spend": r"расход(?:ы|ов|а)?",
     "leads": r"(?:входящ(?:ая|ие|их)\s+)?(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "qualified_leads": r"квалифицированн(?:ая|ые|ых)\s+(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
-    "bookings": r"запис(?:ь|и|ей)",
-    "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие))\s+)?визит(?:а|ы|ов)?",
+    "booking_requests": r"запрос(?:а|ы|ов)?\s+на\s+запись",
+    "bookings": r"(?:нов(?:ая|ые|ых)\s+)?запис(?:ь|и|ей)",
+    "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие)|пробн(?:ых|ые))\s+)?визит(?:а|ы|ов)?",
     "registrations": r"регистрац(?:ия|ии|ий)(?:\s+на\s+(?:вводный\s+)?вебинар)?",
     "attendees": r"участник(?:а|и|ов)",
     "purchases": r"покуп(?:ка|ки|ок)",
@@ -87,11 +113,16 @@ _STAGE_LABELS = {
     "orders": r"заказ(?:а|ы|ов)?",
     "estimates": r"оцен(?:ка|ки|ок)\s+стоимости",
     "paid_orders": r"оплаченн(?:ый|ых|ые)\s+заказ(?:а|ы|ов)?",
+    "demo_requests": r"заяв(?:ка|ки|ок)\s+на\s+демо",
+    "demos": r"состоявш(?:ееся|иеся|ихся)\s+демо",
+    "qualified_demos": r"квалифицированн(?:ое|ые|ых)\s+демо",
+    "paid_teams": r"платн(?:ая|ые|ых)\s+команд(?:а|ы)?",
 }
 _PERIOD_COUNT = r"(?:0?[1-9]|[1-9][0-9])"
 _RELATIVE_PERIOD = (
     rf"(?:(?:за\s+)?прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
-    rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|прошлый\s+квартал|прошлом\s+квартале|"
+    rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|последние\s+{_PERIOD_COUNT}\s+недел(?:и|ь)|"
+    rf"прошлый\s+квартал|прошлом\s+квартале|"
     rf"(?:предыдущий|прошлый)\s+поток|пилот\s+за\s+{_PERIOD_COUNT}\s+недел(?:и|ь))"
 )
 _SINGLE_CHANNEL = r"(?:\s+по\s+одному\s+платному\s+каналу)?"
@@ -152,6 +183,15 @@ def _values(text):
                 label += r"|соответствовал(?:а|и)?\s+критериям"
             if field == "qualified_inquiries" and "inquiries" in values:
                 label += r"|квалифицированн(?:ый|ые|ых)"
+            if field == "qualified_demos" and "demos" in values:
+                label += r"|квалифицированн(?:ое|ые|ых)"
+            if field == "paid_teams":
+                if "qualified_demos" not in values:
+                    continue
+                demo_count = metric_number(values["qualified_demos"])
+                label += rf"\s+среди\s+этих\s+{demo_count}"
+            if field == "visits" and "leads" in values:
+                label += r"(?:\s+по\s+тем\s+же\s+заявкам)?"
             if field == "orders":
                 if "qualified_inquiries" not in values:
                     continue
@@ -178,7 +218,7 @@ def _values(text):
         if not parsed:
             return None, {}, None
     if sum(not values.keys().isdisjoint(cohort) for cohort in (
-        (*_VISIT_STAGES, "qualified_leads"), _WEBINAR_STAGES,
+        (*_VISIT_STAGES, "qualified_leads", "booking_requests"), _WEBINAR_STAGES, _DEMO_STAGES,
         (*_ESTIMATE_STAGES, "qualified_inquiries", "orders"),
     )) > 1:
         return None, {}, None
@@ -186,16 +226,15 @@ def _values(text):
 
 
 def _inconsistent_stages(values):
-    for path in (_VISIT_STAGES, _WEBINAR_STAGES, _ESTIMATE_STAGES,
-                 ("leads", "qualified_leads"), ("inquiries", "qualified_inquiries", "orders")):
+    for path in _CONSISTENCY_PATHS:
         stages = [values[key] for key in path if key in values]
         if any(previous < following for previous, following in zip(stages, stages[1:])):
             return True
     return False
 
 
-def preserve_qualification_history(message, actual_funnel, metrics):
-    """Keep supported historical qualification when the strategy intent omits it."""
+def preserve_historical_funnel(message, actual_funnel, metrics):
+    """Keep supported historical transitions when the strategy intent omits them."""
     if _values(actual_funnel)[0]:
         candidate = actual_funnel
     else:
@@ -217,11 +256,15 @@ def preserve_qualification_history(message, actual_funnel, metrics):
     _, values, _ = _values(candidate)
     if _inconsistent_stages(values):
         return actual_funnel, metrics
-    observed = tuple(metric for metric in _QUALIFICATION_METRICS
+    observed = tuple(metric for metric in _PRESERVED_METRICS
                      if all(field in values for field in _FORMULAS[metric][1:]))
     if not observed:
         return actual_funnel, metrics
-    compatible = tuple(metric for metric in metrics if metric not in _QUALIFICATION_METRICS or metric in observed)
+    if "demo_requests" in values:
+        # A demo application, completed demo and paid team are their own stages.
+        metrics = tuple(metric for metric in metrics
+                        if all(field in _DEMO_STAGES for field in _FORMULAS[metric][1:]))
+    compatible = tuple(metric for metric in metrics if metric not in _PRESERVED_METRICS or metric in observed)
     return candidate, tuple(dict.fromkeys((*compatible, *observed)))[:MAX_FUNNEL_METRICS]
 
 

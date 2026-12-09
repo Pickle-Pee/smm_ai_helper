@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from app.marketing_tools.actual_funnel import preserve_qualification_history
+from app.marketing_tools.actual_funnel import preserve_historical_funnel
 
 from .contracts import CopilotContractError, IntentKind, MarketingIntent
 from .context_projection import InterpretedRequest, ProviderInterpretedRequest, validate_interpreted_request
@@ -24,7 +24,7 @@ actual text of a ready-to-publish post or a message inviting readers to register
 itself and sets this flag. Planning topics, examples of channels, advice on writing,
 and a content calendar alone do not request publishable text.
 For strategy with an explicitly requested week-by-week plan, copy the exact horizon phrase
-(e.g. «8 недель» or «eight weeks») into calendar_horizon. Do not copy a results target or
+(e.g. «8 недель», «4-недельный» or «eight weeks») into calendar_horizon. Do not copy a results target or
 reporting period unless it is also the requested calendar horizon. Return null for months,
 quarters, unscheduled strategies and any request without a stated number of weeks.
 For strategy with an explicitly requested historical funnel calculation, select every requested
@@ -42,6 +42,10 @@ inquiry_to_qualified_inquiry using the stated stage ("заявки" are leads,
 "запросы" are inquiries), and qualified_inquiry_to_order
 only when orders are explicitly linked to the qualified inquiries. A qualified lead
 is a different stage from a booking, a cost estimate or a sale.
+For a demo funnel choose demo_request_to_demo, demo_to_qualified_demo and
+qualified_demo_to_paid_team as applicable. Never treat a completed demo as a booking or sale.
+Use lead_to_visit for visits from the same leads, and booking_request_to_booking for
+requests for an appointment that became booked appointments.
 Copy the single complete factual report including the period into actual_funnel as a verbatim
 contiguous excerpt, excluding the label "Исходные метрики", separate notes about sources,
 and any future budget or target.
@@ -201,7 +205,7 @@ class MarketingIntentInterpreter:
         result = await self._interpret(text, ProviderInterpretedRequest, instruction)
         intent = result.intent
         if intent.kind is IntentKind.MARKETING_STRATEGY:
-            actual_funnel, metrics = preserve_qualification_history(text, intent.actual_funnel, intent.funnel_metrics)
+            actual_funnel, metrics = preserve_historical_funnel(text, intent.actual_funnel, intent.funnel_metrics)
             intent = MarketingIntent.model_validate({
                 **intent.model_dump(), "actual_funnel": actual_funnel, "funnel_metrics": metrics,
             })

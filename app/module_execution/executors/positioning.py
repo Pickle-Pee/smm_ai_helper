@@ -433,7 +433,8 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             evidence = strategy_evidence(local.values())
             choices = [bound_offer_choices(evidence).get(statement.output_name)]
             if statement.output_name == "positioning_statement":
-                choices.append(bound_offer_choices(evidence, legacy_statement=True).get(statement.output_name))
+                choices.extend(bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
+                               for version in (1, 2))
             matching_bound_offer = any(choice and statement.text == choice["text"]
                                        and set(choice["required_source_ids"]).issubset(statement.evidence_ids)
                                        for choice in choices)

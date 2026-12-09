@@ -178,7 +178,9 @@ def requested_lead_definition(packet) -> bool:
 def parse_calendar_weeks(phrase):
     if phrase is None:
         return None
-    weeks = set()
+    from app.marketing_tools.business_quantity import week_adjective_values
+
+    weeks = week_adjective_values(phrase)
     for match in re.finditer(r"\b([0-9]{1,3}|[^\W\d_]+)[\s-]+(?:weeks?|недел(?:ю|я|и|ь))\b", phrase.lower()):
         number = match[1]
         if number.isascii() and number.isdigit():
