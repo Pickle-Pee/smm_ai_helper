@@ -102,8 +102,11 @@ reports disagree, explain the uncertainty and ask which applies. Omit irrelevant
 The server will include all required_quantity_evidence with source attribution, even if your
 blocks omit those IDs. Do not restate their values or claim the required facts are missing.
 If the catalog lacks the necessary evidence, say what is unknown and give a qualitative next step.
-When asked for wording to use with a customer and an assessment, give both usable wording and the
-assessment. Keep short quoted wording and the assessment in one sentence if the user requests it."""
+When asked for both customer-facing wording and an assessment, put the usable wording in a
+qualitative block and the assessment in the next qualitative block. For a one-sentence reply,
+each block should contain a short clause with no sentence-ending punctuation. The server
+joins the blocks into one sentence. Do not combine a full quote and a second sentence in
+one block. Use this same structure when recovering a rejected qualitative answer."""
 
 
 def context_packet(case, turns, feedback, question, *, reported_inputs=None):

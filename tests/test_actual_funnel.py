@@ -180,3 +180,14 @@ def test_qualified_cohort_survives_omitted_intent(history, expected):
 ])
 def test_qualification_requires_one_consistent_observed_cohort(history):
     assert preserve_qualification_history(history, None, ()) == (None, ())
+
+
+def test_qualification_uses_the_stated_stage_when_the_extracted_quote_includes_a_source_note():
+    history = "Прошлые 8 недель: 10 входящих заявок, из них 3 соответствовали критериям."
+    excerpt = history + " Источник заявок не размечен."
+    cohort, metrics = preserve_qualification_history(
+        "Исходные метрики: " + excerpt, excerpt, (FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY,),
+    )
+    assert cohort == history
+    assert metrics == (FunnelMetric.LEAD_TO_QUALIFIED_LEAD,)
+    assert "30% (3 ÷ 10 × 100%)" in analyze_actual_funnel(cohort, metrics)[1]

@@ -62,6 +62,47 @@ def test_qualitative_recovery_runs_only_after_completed_invalid_block(events, ca
 
 
 
+@pytest.mark.parametrize("separate_blocks", [False, True])
+def test_captured_customer_reply_recovery_keeps_wording_and_assessment(separate_blocks):
+    question = MentorQuestion(request_key="qa-biz-15", question=(
+        "Краеведческий кружок предлагает стеклянные пластины. Подготовь корректный ответ и оцени, "
+        "считать ли запрос целевым. Ответь одним предложением, без пояснений."
+    ))
+    captured = (
+        "«Спасибо за обращение: стеклянные пластины мы не оцифровываем; если у кружка есть "
+        "семейные фотонегативы ৩৫ мм, можем обсудить их оцифровку с выездом и выдачей защищённой "
+        "ссылки», — запрос на стеклянные пластины нецелевой для текущей услуги, но кружок может "
+        "стать целевым при наличии подходящих негативов."
+    )
+    wording = "«Спасибо за предложение; стеклянные пластины мы не принимаем, оцифровываем семейные фотонегативы»"
+    assessment = "Запрос нецелевой, поскольку материал не соответствует условиям услуги"
+    recovered = (wording, assessment) if separate_blocks else (wording[:-1] + "». " + assessment + ".",)
+
+    def wire(blocks):
+        return json.dumps({"focus": "verification", "blocks": [
+            {"text": value, "evidence_id": None} for value in blocks
+        ]}, ensure_ascii=False)
+
+    model = AsyncMock(side_effect=(wire((captured,)), wire(recovered)))
+    run_id = "a" * 64
+    plan, saved = case()
+    service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
+    service._claim_question = AsyncMock(return_value=(context_packet(
+        explanation(run_id, plan, saved), [], [], question.question,
+        reported_inputs=["Фотонегативы 35 мм.", "Стеклянные пластины и видео не принимаются."],
+    ), None))
+    service._finish_question = AsyncMock()
+    if separate_blocks:
+        answer = asyncio.run(service.question(7, run_id, question))
+        assert answer.paragraphs == [wording + " — " + assessment + "."]
+    else:
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(service.question(7, run_id, question))
+        assert service._finish_question.await_args.args[-1] is None
+    assert model.await_count == 2
+    assert "The server\njoins the blocks into one sentence" in model.await_args.kwargs["instruction"]
+
+
 @pytest.mark.parametrize("lane", ["selected_telegram", "workspace"])
 def test_scoped_mentor_rechecks_access_before_a_recovery_call(lane, monkeypatch):
     run_id = "a" * 64

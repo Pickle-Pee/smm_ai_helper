@@ -38,11 +38,13 @@ counts from one cohort, select inquiry_to_estimate, estimate_to_paid_order and
 inquiry_to_paid_order as applicable. A cost estimate is not an appointment
 booking, and an inquiry is not an estimate.
 For a supplied historical qualification cohort, select lead_to_qualified_lead or
-inquiry_to_qualified_inquiry using the stated stage, and qualified_inquiry_to_order
+inquiry_to_qualified_inquiry using the stated stage ("заявки" are leads,
+"запросы" are inquiries), and qualified_inquiry_to_order
 only when orders are explicitly linked to the qualified inquiries. A qualified lead
 is a different stage from a booking, a cost estimate or a sale.
 Copy the single complete factual report including the period into actual_funnel as a verbatim
-contiguous excerpt, excluding the label "Исходные метрики" and any future budget or target.
+contiguous excerpt, excluding the label "Исходные метрики", separate notes about sources,
+and any future budget or target.
 Use null when historical inputs are absent or different cohorts are reported. Do not select
 metrics merely because a KPI is mentioned.
 LEAD_FUNNEL_CALCULATION means a deterministic lead/funnel calculation from supplied inputs.
@@ -144,7 +146,10 @@ the shortest verbatim expression within source that still includes the whole num
 and its explicit currency or unit (including per week where applicable). Keep words,
 currency and decimal notation exactly as written. Include the whole range or
 approximation; do not choose an endpoint. Give every conflicting current value in its
-slot. Mark unresolved alternatives, missing denominations and ambiguous stated values
+slot. For weekly hours copy the complete quantity and cadence, for example
+"3 часа специалиста в неделю" or "3 часах в неделю". Repetitions of the same
+weekly limit in a budget or a request are compatible. Mark unresolved alternatives,
+missing denominations and ambiguous stated values
 in ambiguities, but omit entirely unspecified values. Do not copy times or spending
 out of the historical funnel into the current resource slots.
 In deliverables, cite literal clauses explicitly requesting budget allocation,

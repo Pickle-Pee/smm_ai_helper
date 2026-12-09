@@ -117,6 +117,19 @@ def test_unfunded_paid_promotion_is_zero_without_asserting_a_currency():
     assert result.schedule(None, ("channel_pilot",)).spending_limit is None
 
 
+def test_same_weekly_hours_in_the_resource_statement_and_the_plan_request():
+    budget = "На контент есть 3 часа специалиста в неделю."
+    plan = "Предложи органический план на 8 недель при 3 часах в неделю."
+    proof = StrategyEvidence(
+        weekly_hours=(*quote(budget, "3 часа специалиста в неделю"), *quote(plan, "3 часах в неделю")),
+        calendar_weeks=quote(plan, "8 недель"),
+    )
+    result = proof.resolve(budget + "\n" + plan, None)
+    assert result.missing == ()
+    assert result.resources.weekly_hours == Decimal(3)
+    assert "Всего не более 24 ч" in " ".join(result.report(None))
+
+
 def test_pilot_period_in_current_budget_wins_over_historical_pilot_excerpt():
     history = "Пилот за 6 недель: 12 запросов, 6 оценок стоимости, 3 оплаченных заказа."
     budget = "На ближайший пилот выделено 20000 ₽ на восемь недель."

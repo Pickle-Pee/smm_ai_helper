@@ -196,9 +196,13 @@ def _inconsistent_stages(values):
 
 def preserve_qualification_history(message, actual_funnel, metrics):
     """Keep supported historical qualification when the strategy intent omits it."""
-    if actual_funnel is None:
+    if _values(actual_funnel)[0]:
+        candidate = actual_funnel
+    else:
         cohorts = []
-        for line in message.splitlines():
+        # An interpreter excerpt may include a nonnumeric source note after the
+        # cohort. Prefer its scope over scanning other parts of the request.
+        for line in (actual_funnel or message).splitlines():
             line = line.strip()
             period, _, _ = _values(line)
             if period:
@@ -210,8 +214,6 @@ def preserve_qualification_history(message, actual_funnel, metrics):
         if len(cohorts) != 1:
             return actual_funnel, metrics
         candidate, = cohorts
-    else:
-        candidate = actual_funnel
     _, values, _ = _values(candidate)
     if _inconsistent_stages(values):
         return actual_funnel, metrics
@@ -219,7 +221,8 @@ def preserve_qualification_history(message, actual_funnel, metrics):
                      if all(field in values for field in _FORMULAS[metric][1:]))
     if not observed:
         return actual_funnel, metrics
-    return candidate, tuple(dict.fromkeys((*metrics, *observed)))[:MAX_FUNNEL_METRICS]
+    compatible = tuple(metric for metric in metrics if metric not in _QUALIFICATION_METRICS or metric in observed)
+    return candidate, tuple(dict.fromkeys((*compatible, *observed)))[:MAX_FUNNEL_METRICS]
 
 
 def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:
