@@ -98,8 +98,12 @@ supplied current-request business facts in the schema's canonical field slots.
 Each value MUST be a verbatim contiguous excerpt of this user message, not a
 paraphrase, inference, default or completion. Use null for every absent fact.
 Return each canonical field exactly once. target_or_target_hypothesis is
-the stated audience. message is the explicitly requested communication/topic
-or call to action (e.g. the request to write a post about the stated product).
+the stated audience. If the audience description explicitly names what those people
+are trying to do or change, also copy that complete literal goal or task into
+customer_job_or_need. A demographic, capability or job title alone is not a need.
+The business owner's sales or acquisition goal is not the customer's task.
+message is the explicitly requested communication/topic or call to action
+(e.g. the request to write a post about the stated product).
 Do not infer a customer need, alternative, proof, economics or product truth.
 product_truth and existing_proof require direct user assertions about their own
 product/proof, not quoted third-party/site claims, hypotheses, hypothetical

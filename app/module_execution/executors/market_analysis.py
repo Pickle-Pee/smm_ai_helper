@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.marketing_orchestrator.quality_gates.contracts import (
     BlockingReason, ClaimType, Confidence, EvidenceRecord, EvidenceSourceClass,
 )
+from app.model_generation_policy import ModuleOutputBudget
 from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
 
@@ -122,6 +123,9 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         super().__init__(model_call=model_call, composer=composer)
         self._analyzer = analyzer
 
+    def output_budget_for(self, request) -> ModuleOutputBudget:
+        return ModuleOutputBudget.MARKET_ANALYSIS
+
     def wire_schema_for(self, request, validation_schema, evidence):
         schema = deepcopy(validation_schema)
         definitions = schema["$defs"]
@@ -132,6 +136,11 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         interpretations = deepcopy(statement)
         for variant in (interpretations, *interpretations["anyOf"]):
             variant["properties"]["kind"]["enum"] = ["HYPOTHESIS", "RECOMMENDATION"]
+            variant["properties"]["text"]["description"] = (
+                "Write a qualitative inference or action. For a reported cohort use a phrase like "
+                "'the reported period' and leave its exact duration, counts and units in a sourced observation. "
+                "Amounts and durations written out in words still require a verbatim source quote."
+            )
         definitions["MarketInterpretation"] = interpretations
         allowed = [{"$ref": "#/$defs/MarketInterpretation"}]
 

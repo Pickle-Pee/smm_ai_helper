@@ -563,6 +563,22 @@ def test_every_provider_slot_requires_literal_current_request_excerpt(key):
         assert asyncio.run(interpreter.interpret_request(text)).projection.facts == ()
 
 
+def test_positioning_projection_can_retain_customer_task_in_the_supplied_audience():
+    audience = "Руководители небольших складов, готовящие переход на адресное хранение"
+    customer_task = "готовящие переход на адресное хранение"
+    text = f"Цель бизнеса — получить заявки. Аудитория — {audience}."
+    wire = ProviderInterpretedRequest(intent=intent(IntentKind.POSITIONING),
+        projection=ProviderContextProjection(target_or_target_hypothesis=audience,
+                                             customer_job_or_need=customer_task))
+    model = AsyncMock(return_value=wire.model_dump_json())
+    interpreted = asyncio.run(MarketingIntentInterpreter(model).interpret_request(text))
+
+    assert {fact.key: fact.value for fact in interpreted.projection.facts} == {
+        "target_or_target_hypothesis": audience, "customer_job_or_need": customer_task,
+    }
+    assert "also copy that complete literal goal or task" in model.call_args.kwargs["instruction"]
+
+
 @pytest.mark.parametrize("projection", [{}, {key: None for key in CANONICAL_PROJECTION_FIELDS}])
 def test_null_and_absent_provider_facts_never_enter_authorized_context(projection):
     model = AsyncMock(return_value=json.dumps({"intent": intent().model_dump(mode="json"),

@@ -420,11 +420,13 @@ class GraphExecutionService:
                                 response_text=None, payload=None):
         # Lock run -> lease -> Job before reserving or storing private state.
         names = ("provider_call_id", "graph_attempt_id", "graph_attempt", "module_execution_id",
-                 "node_id", "model", "schema_fingerprint", "max_output_tokens", "retry_owner", "retry_decision")
+                 "node_id", "model", "schema_fingerprint", "max_output_tokens", "reasoning_effort",
+                 "retry_owner", "retry_decision")
         if finished:
             names += ("outcome", "outcome_unknown", "status", "request_id", "response_id", "incomplete_reason", "failure_reason",
                       "usage_state", "token_usage_state", "input_tokens", "output_tokens", "reasoning_tokens",
-                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state", "duration_ms", "http_status")
+                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state",
+                      "cached_tokens", "cached_tokens_usage_state", "duration_ms", "http_status")
         receipt = {name: fields[name] for name in names if name in fields}
         async with self.sessions() as session, session.begin():
             active = await self._active(session, item)

@@ -160,6 +160,8 @@ def test_sourced_market_quantity_requires_the_exact_statement(text, accepted):
     ("Рабочее определение рынка: B2B-заказ мелких партий по чертежам заказчика.", "HYPOTHESIS", True),
     ("Исследовать интерес к планированию встреч в сегменте B2C.", "HYPOTHESIS", True),
     ("Гипотеза: в B2B-сегменте есть 200 заказчиков.", "HYPOTHESIS", False),
+    ("По описанию прошлых восьми недель поступали запросы.", "HYPOTHESIS", False),
+    ("За указанный в отчёте период поступали запросы.", "HYPOTHESIS", True),
     ("B2B-продавцы сообщили об одинаковом росте.", "OBSERVATION", False),
 ])
 def test_market_labels_do_not_disguise_quantities_or_observations(text, kind, accepted):

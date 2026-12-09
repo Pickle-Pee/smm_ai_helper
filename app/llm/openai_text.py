@@ -154,6 +154,8 @@ def _response_metadata(data: Any, budget: int) -> dict[str, Any]:
                 "present" if isinstance(data["usage"], dict) else "invalid")),
     }
     usage = data.get("usage")
+    input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+    cached_cap = input_tokens if type(input_tokens) is int and 0 <= input_tokens < 2 ** 31 else -1
     output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
     reasoning_cap = output_tokens if type(output_tokens) is int and 0 <= output_tokens <= budget else budget
     fields["output_tokens_details_state"] = (
@@ -163,6 +165,7 @@ def _response_metadata(data: Any, budget: int) -> dict[str, Any]:
     )
     for name, container, cap in (
         ("input_tokens", usage, 2 ** 31 - 1),
+        ("cached_tokens", usage.get("input_tokens_details") if isinstance(usage, dict) else None, cached_cap),
         ("total_tokens", usage, 2 ** 31 - 1),
         ("output_tokens", usage, budget),
         ("reasoning_tokens", usage.get("output_tokens_details") if isinstance(usage, dict) else None, reasoning_cap),
@@ -208,6 +211,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
         **correlation_fields(),
         "model": safe_label(payload["model"]),
         "max_output_tokens": payload["max_output_tokens"],
+        "reasoning_effort": payload.get("reasoning", {}).get("effort"),
         "schema_fingerprint": hashlib.sha256(json.dumps(
             schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()).hexdigest() if schema is not None else None,
@@ -315,6 +319,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             fields[counter + "_usage_state"] = (
                 "unknown" if response is None else "reported_zero" if state == "reported" and fields[counter] == 0
                 else "reported" if state == "reported" else "missing" if state == "missing" else "unknown")
+        cached_state = fields.get("cached_tokens_state")
+        fields["cached_tokens_usage_state"] = (
+            "unknown" if response is None else "reported_zero" if cached_state == "reported" and fields["cached_tokens"] == 0
+            else "reported" if cached_state == "reported" else "missing" if cached_state == "missing" else "unknown")
         states = [fields[c + "_usage_state"] for c in ("input_tokens", "output_tokens", "reasoning_tokens")]
         fields["token_usage_state"] = (
             "unknown" if response is None else "reported_zero" if all(s == "reported_zero" for s in states)
@@ -384,6 +392,7 @@ async def chat(
     *,
     single_attempt: bool = False,
     output_budget: ModuleOutputBudget | None = None,
+    reasoning_effort: str | None = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """
     Responses API:
@@ -440,6 +449,11 @@ async def chat(
         payload["text"] = {"format": fmt}
         if not model.startswith("gpt-4"):
             payload["reasoning"] = {"effort": "low"}
+
+    if reasoning_effort is not None:
+        if model != "gpt-6-luna" or reasoning_effort not in {"low", "medium"}:
+            raise ValueError("Unsupported text model reasoning profile")
+        payload["reasoning"] = {"effort": reasoning_effort}
 
     # A governed workflow accounts for every POST, including nested capabilities.
     hooks = provider_hooks()

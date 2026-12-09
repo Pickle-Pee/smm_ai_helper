@@ -18,10 +18,10 @@ _instruction_composer = ExpertInstructionComposer()
 def _default_temperature_for_model(model: str) -> Optional[float]:
     """
     Политика температуры:
-    - по умолчанию НЕ отправляем temperature для gpt-5*, чтобы не ловить 400 и ретраи
-    - если где-то нужна температура — задаём явно в конкретном месте
+    По умолчанию оставляем настройки провайдера для моделей с reasoning.
+    Для остальных моделей конкретный вызов может задать температуру явно.
     """
-    if model.startswith("gpt-5"):
+    if model.startswith("gpt-5") or model == "gpt-6-luna":
         return None
     # если вдруг оставишь не-gpt-5 модель для light
     if model == settings.DEFAULT_TEXT_MODEL_LIGHT:
