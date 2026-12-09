@@ -67,7 +67,7 @@ class ChatMemoryService:
         if not messages or messages[-1]["role"] != "assistant":
             return None
         return next((msg["text"][:4096] for msg in reversed(messages) if msg["role"] == "user"
-            and not RequestedReplyFormat.is_format_only_followup(msg["text"])), None)
+            and not RequestedReplyFormat.is_bounded_prior_followup(msg["text"])), None)
 
     async def get_or_create_conversation(self, user_id: str) -> Conversation:
         conversation = await self.db_session.get(Conversation, user_id)

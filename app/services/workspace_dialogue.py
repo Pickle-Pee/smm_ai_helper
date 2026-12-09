@@ -58,7 +58,8 @@ def redact_provider_text(value):
 
 
 def references_dialogue(message, *, has_strategy):
-    return bool(_REFERENCES.search(message) or (has_strategy and _STRATEGY_EDIT.search(message)))
+    return bool(_REFERENCES.search(message) or RequestedReplyFormat.chooses_from_prior_options(message)
+                or (has_strategy and _STRATEGY_EDIT.search(message)))
 
 
 def dialogue_reply_format(message):

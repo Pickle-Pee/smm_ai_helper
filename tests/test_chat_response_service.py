@@ -40,6 +40,8 @@ def test_explicit_format_uses_current_request_and_one_generation_without_extras(
     if "одно действие" in message:
         action, *points = reply.splitlines()
         model_reply = {"action": action, "points": [point.removeprefix("- ") for point in points]}
+    elif message == "Ответь до 5 слов.":
+        model_reply = {"words": reply.split()}
     else:
         model_reply = {"reply": reply}
     model = AsyncMock(return_value=(json.dumps(model_reply), {}))
@@ -64,6 +66,41 @@ def test_explicit_format_uses_current_request_and_one_generation_without_extras(
     assert packet["strategy_scaffold"] is None
 
 
+def test_words_only_reply_uses_bounded_array_without_reformatting(monkeypatch):
+    provider = AsyncMock(return_value=(json.dumps({"words": ["Считайте", "долю", "целевых", "заявок."]}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    reply = asyncio.run(ChatResponseService().generate(
+        "Сформулируй, как измерить качество заявок агентства. Ответь не более чем 12 словами.", "", {}, []
+    ))
+    assert reply == {"reply": "Считайте долю целевых заявок.", "actions": [], "follow_up_question": None}
+    schema = provider.call_args.kwargs["response_format"]["schema"]
+    assert schema["required"] == ["words"]
+    assert schema["properties"]["words"] == {
+        "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 12,
+    }
+    provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("text,accepted", [
+    ("Явка волонтёров", True),
+    ("Явка волонтёров: пришедшие ÷ записавшиеся × 100%.", False),
+])
+def test_metric_name_only_excludes_derivations_and_actions(monkeypatch, text, accepted):
+    provider = AsyncMock(return_value=(json.dumps({"reply": text, "actions": [{"type": "suggestion", "text": "Other"}]}), {}))
+    qc = AsyncMock(side_effect=AssertionError("Name-only reply cannot enter QC"))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    monkeypatch.setattr(chat_response_module, "qc_shorten", qc)
+    reply = asyncio.run(ChatResponseService().generate(
+        "Назови одну метрику для учёта явки волонтёров. Ответь только названием метрики, без дополнительных пояснений.",
+        "", {}, [],
+    ))
+    assert (reply["reply"] == text) is accepted
+    assert reply["actions"] == [] and reply["follow_up_question"] is None
+    assert "only the requested name" in provider.call_args.kwargs["messages"][0]["content"]
+    qc.assert_not_awaited()
+    provider.assert_awaited_once()
+
+
 @pytest.mark.parametrize("message,reply", [
     ("Ответь до 2 слов.", "Здесь заведомо слишком много слов."),
     ("Ровно три пункта.", "- Первый.\n- Второй."),
@@ -80,7 +117,8 @@ def test_explicit_format_uses_current_request_and_one_generation_without_extras(
     ("Ответь одним предложением без таблицы, списка, заголовка и пояснений.", "# Напоминание\nОтправьте одно письмо."),
 ])
 def test_mismatched_response_is_neither_truncated_nor_regenerated(monkeypatch, message, reply):
-    model = AsyncMock(return_value=(json.dumps({"reply": reply}), {}))
+    raw = {"words": reply.split()} if "слов" in message else {"reply": reply}
+    model = AsyncMock(return_value=(json.dumps(raw), {}))
     monkeypatch.setattr(assistant_core, "openai_chat", model)
     response = asyncio.run(ChatResponseService().generate(message, "", {}, []))
     assert response["reply"].startswith("Не удалось подготовить ответ в заданном формате.")

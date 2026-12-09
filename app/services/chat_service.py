@@ -56,7 +56,7 @@ class ChatService:
         conversation = await self.chat_memory.get_or_create_conversation(memory_user_id)
         prior_messages = None
         previous_user_text = None
-        if RequestedReplyFormat.asks_to_reformat_prior_answer(text):
+        if RequestedReplyFormat.refers_to_prior_answer(text):
             prior_messages = await self.chat_memory.load_recent_messages(user_id=memory_user_id, limit=19)
             previous_user_text = ChatMemoryService.previous_answer_topic(prior_messages)
         await self.chat_memory.append_message(user_id=memory_user_id, role="user", text=text)

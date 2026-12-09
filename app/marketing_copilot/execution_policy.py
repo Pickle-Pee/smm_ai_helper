@@ -59,7 +59,7 @@ class ExecutionPolicy:
                 and RequestedReplyFormat.asks_about_a_concept(message)
             ) or (
                 intent.kind is IntentKind.CONVERSATION and has_prior_chat and not intent.deterministic_calculation_required
-                and RequestedReplyFormat.asks_to_reformat_prior_answer(message)
+                and RequestedReplyFormat.refers_to_prior_answer(message)
             ):
                 return conversation(ReasonCode.CONVERSATION_REQUEST)
         if intent.ambiguous:

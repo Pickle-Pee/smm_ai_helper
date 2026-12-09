@@ -194,7 +194,7 @@ class CopilotAPIService:
                 if (actor is not None and interpreted.intent.kind is IntentKind.CONVERSATION and interpreted.intent.ambiguous
                         and not (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls
                                  or payload.market_sources)
-                        and RequestedReplyFormat.asks_to_reformat_prior_answer(payload.message)):
+                        and RequestedReplyFormat.refers_to_prior_answer(payload.message)):
                     async with self.sessions() as session:
                         memory = ChatMemoryService(session)
                         scope = await memory.resolve_scope(f"tg:{actor}", payload.context_version, initialize=False)

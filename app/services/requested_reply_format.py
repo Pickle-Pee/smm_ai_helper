@@ -24,6 +24,10 @@ _TABLE_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:rows?|строк\w*)\b")
 _TABLE_DATA_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:data\s+rows?|строк\w*\s+данных)\b")
 _ONLY_LIST = re.compile(r"\b(?:только\s+(?:маркированн\w*\s+)?спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
 _DIRECT = re.compile(r"\b(?:кратко|коротко|краткое\s+резюме|короткое\s+резюме|без\s+(?:пояснений|уточнений)|briefly|brief\s+summary|short\s+summary|no\s+(?:explanations|follow-ups))\b")
+_NAME_ONLY = re.compile(
+    r"\b(?:только\s+названи\w*\s+(?:метрик\w*|показател\w*)|"
+    r"(?:only|just)\s+the\s+(?:name\s+of\s+the\s+metric|metric\s+name))\b"
+)
 _CONCEPT_QUESTION = re.compile(
     r"^(?:что\s+такое\b|what\s+(?:is|are)\b|"
     r"объясни(?:те)?,?\s+(?:что\s+такое|зачем|как\s+работа\w*)\b|"
@@ -48,6 +52,13 @@ _FORMAT_ONLY_FOLLOWUP = re.compile(
     r"(?:\s+по той же задаче\s*:\s*|\s*:\s*по той же задаче\s+)"
     r"(?:дай(?:те)?\s+)?один\s+совет\s+одним\s+предложением\s+до\s+[1-9][0-9]{0,2}\s+слов\.?"
 )
+_CHOOSE_PRIOR_OPTION = re.compile(
+    r"(?:а\s+)?(?:теперь[\s,]+)?(?:назови(?:те)?|выбери(?:те)?)\s+"
+    r"(?:самый\s+подходящий|лучший)\s+(?:вариант\s+)?из\s+"
+    r"(?:этих|предложенных|перечисленных)\s+вариантов[.!?]?"
+    r"(?:\s+ответь(?:те)?\s+одним\s+предложением(?:,\s*без\s+списка)?[.!?]?)?"
+)
+_WORD_TOKEN = re.compile(r"\b\w+(?:[-–]\w+)*\b")
 _PLAIN_PROSE = re.compile(r"\b(?:без\s+таблиц\w*,\s*списк\w*|without\s+tables?\s+(?:or|and)\s+lists?)\b")
 _LIST_ITEM = re.compile(r"^(?:[-•*]|\d{1,2}[.)])\s+\S")
 _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)")
@@ -73,6 +84,7 @@ class RequestedReplyFormat:
     plain_prose: bool = False
     table_columns: int | None = None
     table_rows: int | None = None
+    name_only: bool = False
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
@@ -88,6 +100,7 @@ class RequestedReplyFormat:
             plain_prose=bool(_PLAIN_PROSE.search(text)),
             table_columns=_quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS),
             table_rows=data_rows + 1 if data_rows is not None else _quantity(_TABLE_ROWS, sizes, _TABLE_NUMBERS),
+            name_only=bool(_NAME_ONLY.search(text)),
         )
         return shape if shape != cls() or _DIRECT.search(text) else None
 
@@ -108,11 +121,32 @@ class RequestedReplyFormat:
     def is_format_only_followup(text: str) -> bool:
         return bool(_FORMAT_ONLY_FOLLOWUP.fullmatch(text.strip().casefold()))
 
+    @staticmethod
+    def chooses_from_prior_options(text: str) -> bool:
+        return bool(_CHOOSE_PRIOR_OPTION.fullmatch(text.strip().casefold()))
+
+    @classmethod
+    def refers_to_prior_answer(cls, text: str) -> bool:
+        return cls.asks_to_reformat_prior_answer(text) or cls.chooses_from_prior_options(text)
+
+    @classmethod
+    def is_bounded_prior_followup(cls, text: str) -> bool:
+        return cls.is_format_only_followup(text) or cls.chooses_from_prior_options(text)
+
     @property
     def separates_action_and_points(self) -> bool:
         return self.one_action and self.items is not None and not (self.table_only or self.list_only)
 
+    @property
+    def uses_word_array(self) -> bool:
+        return (self.max_words is not None
+                and not (self.sentences or self.items or self.one_action or self.table_only or self.list_only
+                         or self.plain_prose or self.name_only))
+
     def response_properties(self) -> dict:
+        if self.uses_word_array:
+            return {"words": {"type": "array", "items": {"type": "string"},
+                              "minItems": 1, "maxItems": self.max_words}}
         if not self.separates_action_and_points:
             return {"reply": {"type": "string"}}
         return {
@@ -142,6 +176,13 @@ class RequestedReplyFormat:
         return "\n".join("| " + " | ".join(cell.strip() for cell in row) + " |" for row in rows)
 
     def render(self, response: dict) -> str:
+        if self.uses_word_array:
+            words = response.get("words")
+            if (not isinstance(words, list) or not 1 <= len(words) <= self.max_words
+                    or any(not isinstance(word, str) or not re.fullmatch(r"\S+", word)
+                           or len(_WORD_TOKEN.findall(word)) != 1 for word in words)):
+                return ""
+            return " ".join(words)
         if not self.separates_action_and_points:
             reply = response.get("reply")
             return reply if isinstance(reply, str) else ""
@@ -177,6 +218,12 @@ class RequestedReplyFormat:
                     parts.append("Write the action in one line before the list, with no other prose.")
         if self.max_words is not None:
             parts.append(f"Use at most {self.max_words} words in total.")
+            if self.uses_word_array and structured_action:
+                parts.append("Write the complete short answer as an array of words, in reading order. "
+                             "Each item has one word, with punctuation attached if needed. "
+                             "The server joins the items with spaces.")
+        if self.name_only:
+            parts.append("Give only the requested name on one line. Omit the formula, definition and commentary.")
         if self.table_only:
             parts.append("Return only one plain-text pipe-delimited table, including its header and rows.")
             if self.table_columns is not None:
@@ -202,7 +249,10 @@ class RequestedReplyFormat:
                 return False
             if any("|" in line or line.startswith("#") or _LIST_ITEM.match(line) for line in lines):
                 return False
-        if self.max_words is not None and len(re.findall(r"\b\w+(?:[-–]\w+)*\b", reply)) > self.max_words:
+        if self.name_only and (len(lines) != 1 or _LIST_ITEM.match(lines[0])
+                               or any(char in lines[0] for char in ":;=÷×|")):
+            return False
+        if self.max_words is not None and len(_WORD_TOKEN.findall(reply)) > self.max_words:
             return False
         if self.sentences is not None:
             plain = re.sub(r"https?://\S+|(?m:^\s*\d+[.)]\s+)", "", reply).strip()

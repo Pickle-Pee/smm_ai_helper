@@ -101,10 +101,10 @@ async def scope_guard(
     if not user_text or not user_text.strip():
         return True, None
 
-    if RequestedReplyFormat.asks_to_reformat_prior_answer(user_text):
-        # Permit scope inheritance only when the entire new turn is about shape.
-        if (previous_user_text and RequestedReplyFormat.is_format_only_followup(user_text)
-                and not RequestedReplyFormat.asks_to_reformat_prior_answer(previous_user_text)
+    if RequestedReplyFormat.refers_to_prior_answer(user_text):
+        # Permit scope inheritance only for a bounded continuation of the prior answer.
+        if (previous_user_text and RequestedReplyFormat.is_bounded_prior_followup(user_text)
+                and not RequestedReplyFormat.refers_to_prior_answer(previous_user_text)
                 and _looks_like_marketing(previous_user_text)
                 and not _looks_strongly_offtopic(previous_user_text)):
             return True, None
@@ -124,7 +124,7 @@ async def scope_guard(
     instruction = SCOPE_CLASSIFIER_PROMPT
     if previous_user_text is not None:
         inputs["previous_user_text"] = previous_user_text
-        instruction += ("\nУчитывай тему previous_user_text, если меняется только формат ответа. "
+        instruction += ("\nУчитывай тему previous_user_text, если уточняется предыдущий ответ без новой самостоятельной задачи. "
                         "Если текущий запрос добавляет новую задачу, проверь её тематику отдельно.\n")
     messages = [
         {"role": "system", "content": instruction},
