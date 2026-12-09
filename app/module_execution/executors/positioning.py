@@ -301,7 +301,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             aliases = {key: value for key, value in aliases.items() if value not in product_literals}
             if aliases:
                 data["positioning_source_assertions"] = {
-                    "usage": "For a quoted SOURCE assertion, select its key from the schema enum. "
+                    "usage": "For a SOURCE assertion listed here, select its key from the schema enum. "
                              "The key represents the entire mapped text and requires its actual citation.",
                     "values": aliases,
                 }
@@ -428,7 +428,10 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
                 raise StatementSemanticsError(SemanticRule.PRODUCT_CLAIM_REQUIRES_TRUTH)
         choice = None
         if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
-            choice = bound_offer_choices(strategy_evidence(local.values())).get(statement.output_name)
+            evidence = strategy_evidence(local.values())
+            choice = bound_offer_choices(evidence, direct_positioning=True).get(statement.output_name)
+            if statement.output_name == "positioning_statement" and choice and statement.text != choice["text"]:
+                choice = bound_offer_choices(evidence).get(statement.output_name)
         if (choice is None or statement.text != choice["text"]
                 or not set(choice["required_source_ids"]).issubset(statement.evidence_ids)):
             require_supported_numbers(statement.text, supported_text(statement, local, parents))
