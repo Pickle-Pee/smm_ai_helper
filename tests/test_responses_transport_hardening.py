@@ -143,7 +143,19 @@ def test_schema_400_never_drops_format(monkeypatch, caplog, param, code):
     with pytest.raises(httpx.HTTPStatusError):
         call(response_format=FORMAT)
     assert len(requests) == 1 and wire(requests)[0]["text"]["format"] == FORMAT
-    assert receipts(caplog)[0].outcome == "http_error"
+    finished, = receipts(caplog)
+    assert finished.outcome == "http_error"
+    assert finished.provider_error_code == code
+    assert finished.provider_error_parameter == param
+
+
+def test_http_400_logs_unknown_error_fields_without_provider_content(monkeypatch, caplog):
+    install(monkeypatch, httpx.Response(400, json={"error": {
+        "param": "PRIVATE_PARAM", "code": ["PRIVATE_CODE"], "message": "PRIVATE_SCHEMA"}}))
+    with pytest.raises(httpx.HTTPStatusError):
+        call(response_format=FORMAT)
+    finished, = receipts(caplog)
+    assert finished.provider_error_code == finished.provider_error_parameter == "other"
 
 
 @pytest.mark.parametrize("retries,expected", [(0, 1), (1, 2), (2, 3), (100, 3), (-1, 1)])

@@ -1,4 +1,5 @@
 """Bounded provider constraints; canonical CMO validation remains authoritative."""
+from collections import defaultdict
 from copy import deepcopy
 import json
 
@@ -13,6 +14,27 @@ from .support_schema import check_schema_bounds
 QUALITATIVE_PATTERN = QUALITATIVE_GENERATION_PATTERN
 _STRING_KEYS = {"type", "minLength", "maxLength", "title", "description", "pattern"}
 _OBJECT_KEYS = {"type", "properties", "required", "additionalProperties", "title"}
+
+
+def share_cmo_text_definitions(schema):
+    """Reuse identical patterned text schemas in the provider projection."""
+    repeated = defaultdict(list)
+    for node in nodes(schema):
+        if node.get("type") == "string" and "pattern" in node and node.keys() <= _STRING_KEYS:
+            repeated[json.dumps(node, sort_keys=True, ensure_ascii=False)].append(node)
+    definitions = schema.setdefault("$defs", {})
+    for leaves in repeated.values():
+        if len(leaves) < 2:
+            continue
+        name = f"shared_cmo_text_{len(definitions)}"
+        while name in definitions:
+            name += "_"
+        definitions[name] = leaves[0].copy()
+        for leaf in leaves:
+            leaf.clear()
+            leaf["$ref"] = f"#/$defs/{name}"
+    check_schema_bounds(schema)
+    return schema
 
 
 def _fail():

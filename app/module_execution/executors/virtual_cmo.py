@@ -29,7 +29,7 @@ from .claim_support import StrategyClaim, StoredNumericContext, strategy_claim
 from .downstream_fidelity import FIDELITY_INSTRUCTION
 from .provider_language import language_projection, with_output_language
 from .numeric_diagnostics import observe
-from .cmo_provider_contract import cmo_provider_schema
+from .cmo_provider_contract import cmo_provider_schema, share_cmo_text_definitions
 from .cmo_source_selection import owner_terms_catalog, source_selection_catalog
 from .cmo_support_wire import (
     WIRE_VERSION, support_selection_catalog, support_selection_wire_schema, decode_support_selection_wire,
@@ -275,7 +275,10 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
     def provider_schema_for(self, request, validation_schema):
         if self._support_selection_wire:
             # Provider-only narrowing to the request language; the wire schema stays authoritative.
-            return language_projection(deepcopy(validation_schema), request)
+            projected = language_projection(validation_schema, request)
+            if projected is validation_schema:
+                return deepcopy(validation_schema)
+            return share_cmo_text_definitions(projected)
         # Reuse the exact quotation selector without enabling catalog advice or
         # citation binding. The original local schema/gates remain authoritative.
         evidence = first_party_evidence(request, self.business_facts(request))

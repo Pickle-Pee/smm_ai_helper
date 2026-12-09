@@ -307,6 +307,19 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         if safe_provider_id(request_id, "request") is not None:
             fields["x_request_id"] = request_id
             fields["request_id"] = request_id
+        if response is not None and response.status_code == 400:
+            error = data.get("error") if isinstance(data, dict) else None
+            if isinstance(error, dict):
+                code, parameter = error.get("code"), error.get("param")
+                fields["provider_error_code"] = code if code in (
+                    "invalid_request_error", "invalid_json_schema", "invalid_value", "invalid_type",
+                    "missing_required_parameter", "unsupported_parameter", "unsupported_value",
+                    "context_length_exceeded", "string_above_max_length",
+                ) else "other"
+                fields["provider_error_parameter"] = parameter if parameter in (
+                    "model", "input", "service_tier", "max_output_tokens", "temperature",
+                    "reasoning", "reasoning.effort", "text", "text.format", "text.format.schema",
+                ) else "other"
         details = data.get("incomplete_details") if isinstance(data, dict) else None
         incomplete = details.get("reason") if isinstance(details, dict) else None
         fields["incomplete_reason"] = (incomplete if type(incomplete) is str and incomplete in
