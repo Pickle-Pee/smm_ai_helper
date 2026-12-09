@@ -1044,3 +1044,44 @@ class ProjectDocumentRevision(Base):
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     restored_from: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class OrganizationEntitlement(Base):
+    __tablename__ = "organization_entitlements"
+    __table_args__ = (
+        CheckConstraint("daily_requests IS NULL OR daily_requests >= 0", name="ck_entitlement_requests"),
+        CheckConstraint("daily_images IS NULL OR daily_images >= 0", name="ck_entitlement_images"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    daily_requests: Mapped[int | None]
+    daily_images: Mapped[int | None]
+
+
+class WorkspaceProviderUsage(Base):
+    __tablename__ = "workspace_provider_usage"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        Index("ix_workspace_usage_org_started", "org_id", "started_at"),
+        CheckConstraint("kind IN ('text','image')", name="ck_workspace_usage_kind"),
+    )
+
+    call_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    org_id: Mapped[uuid.UUID]
+    project_id: Mapped[uuid.UUID]
+    request_id: Mapped[uuid.UUID]
+    user_id: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(8))
+    requested_model: Mapped[str | None] = mapped_column(String(128))
+    actual_model: Mapped[str | None] = mapped_column(String(128))
+    run_id: Mapped[str | None] = mapped_column(String(128))
+    execution_id: Mapped[str | None] = mapped_column(String(128))
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cached_input_tokens: Mapped[int | None]
+    image_outputs: Mapped[int | None]
+    state: Mapped[str] = mapped_column(String(24), server_default="started")
+    http_status: Mapped[int | None]
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

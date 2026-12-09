@@ -66,6 +66,7 @@ class Features(DTO):
     email_login: bool = False
     brand_reimport: bool = False
     documents: bool = False
+    usage: bool = False
 
 
 class Me(Versioned):

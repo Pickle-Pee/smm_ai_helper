@@ -13,6 +13,7 @@ import httpx
 
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
+from app.llm import usage_observer
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
@@ -224,9 +225,13 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
     primary_error = None
     outcome = "transport_error"
     request_started = False
+    usage_started = False
     try:
         if hooks:
             # The durable reservation can outlive a Web brand grant.
+            await check_provider_admission()
+        usage_started = await usage_observer.started(fields["provider_call_id"], "text", fields["model"], fields)
+        if usage_started:
             await check_provider_admission()
         if live_staging_enabled():
             request = client.build_request("POST", url, headers=headers, json=payload)
@@ -320,6 +325,11 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
                                     request_id=request_id, payload=payload, telemetry=fields)
         else:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
+        if usage_started:
+            sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            uncertain = fields["outcome_unknown"] or (response is not None and response.status_code >= 500)
+            await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
+                                          sent=sent, outcome="unknown" if uncertain else outcome)
         if hooks:
             try:
                 # Connect/pool faults occur before any request can reach the

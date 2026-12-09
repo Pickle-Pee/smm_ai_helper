@@ -10,6 +10,7 @@ from app.config import settings
 from app.marketing_copilot.api_contracts import BusinessContext, ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
+from app.services import web_usage
 from app.services import web_workspace as threads
 from app.services import workspace_images as images
 from app.services import workspace_results as results
@@ -115,6 +116,10 @@ async def prepared(db, uid, thread_id, body, reader):
         WorkspaceMessage.author_id == uid, WorkspaceMessage.created_at >= datetime.now(timezone.utc) - timedelta(days=1)))
     if recent >= settings.WEB_WORKSPACE_DAILY_LIMIT:
         raise WebFailure(429, "quota_exceeded")
+    try:
+        await web_usage.admit_workspace_request(db, thread.org_id, image=body.image is not None)
+    except web_usage.UsageDenied as exc:
+        raise WebFailure(exc.status, exc.code) from None
     message = WorkspaceMessage(id=uuid4(), thread_id=thread.id, author_id=uid,
                                seq=await results.last_seq(db, thread_id) + 1, request_key=body.request_key,
                                revision=body.revision, input_json=submitted)

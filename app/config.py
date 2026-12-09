@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     WEB_WORKSPACE_STAGING_SPEND_LIMIT_MICROUSD: int | None = Field(default=None, gt=0, le=1_000_000_000)
     WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD: dict[str, Annotated[int, Field(gt=0, le=1_000_000_000)]] = Field(default_factory=dict)
     WEB_WORKSPACE_IMAGES_ENABLED: bool = False
+    WEB_USAGE_ENABLED: bool = False
     WEB_WORKSPACE_DAILY_LIMIT: int = 50
     WEB_TELEGRAM_LOGIN_ENABLED: bool = False
     WEB_EMAIL_AUTH_ENABLED: bool = False

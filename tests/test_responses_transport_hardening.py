@@ -260,3 +260,38 @@ def test_token_exhaustion_cannot_expand_capped_payload(monkeypatch, caplog, empt
     assert len(requests) == 1 and wire(requests)[0]["max_output_tokens"] == MAX_OUTPUT_TOKENS_CAP
     record, = receipts(caplog)
     assert record.input_tokens == 11 and record.billing_outcome == "unknown"
+
+
+def test_workspace_usage_observes_each_text_and_image_post(monkeypatch):
+    from app.llm import usage_observer
+    from app.llm.openai_images import generate_image
+
+    requests, _ = install(
+        monkeypatch,
+        httpx.Response(200, json=completed(model="served-text", usage={"input_tokens": 9})),
+        httpx.Response(200, json={"data": [{"b64_json": "aW1hZ2U="}]}),
+    )
+    started, finished = [], []
+
+    async def begin(call_id, kind, requested_model, correlation):
+        assert len(requests) == len(started)
+        started.append((call_id, kind, requested_model))
+
+    async def finish(call_id, http_status, data, sent, outcome):
+        assert len(requests) == len(finished) + 1
+        finished.append((call_id, http_status, data, sent, outcome))
+
+    async def run():
+        with usage_observer.observe_usage((begin, finish)):
+            assert await chat(MESSAGES, "requested-text") == ('{"ok":true}', {"input_tokens": 9})
+            assert await generate_image("test", "1024x1024", "gpt-image-1") == b"image"
+
+    asyncio.run(run())
+    assert [(kind, model) for _, kind, model in started] == [
+        ("text", "requested-text"), ("image", "gpt-image-1"),
+    ]
+    assert [kind for _, kind, _, _, _ in finished] == [200, 200]
+    assert [call_id for call_id, *_ in started] == [call_id for call_id, *_ in finished]
+    assert all(sent and outcome == "success" for _, _, _, sent, outcome in finished)
+    assert finished[0][2]["model"] == "served-text"
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == ["responses", "generations"]

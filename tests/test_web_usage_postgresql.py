@@ -1,0 +1,83 @@
+"""Authenticated, tenant-scoped consumption and entitlements in disposable PostgreSQL."""
+import asyncio
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+from app.config import settings
+from app.db import get_session
+from app.llm import usage_observer
+from app.main import app
+from app.models import OrganizationEntitlement
+from app.services import web_usage
+from tests.postgresql_support import mvp_database
+from tests.test_web_auth_postgresql import actors
+from tests.test_web_documents_postgresql import login
+from tests.test_web_session_http import client, configured
+
+
+def test_usage_counts_durable_calls_and_gates_new_work(mvp_database, actors, configured, monkeypatch):
+    async def database():
+        async with mvp_database() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, database)
+    monkeypatch.setattr(settings, "WEB_USAGE_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
+    monkeypatch.setattr(app.state, "copilot_api", SimpleNamespace(reader=None), raising=False)
+
+    async def run():
+        async with client() as owner, client() as foreign:
+            me = await login(owner, mvp_database, actors[0])
+            assert me["features"]["usage"]
+            await login(foreign, mvp_database, actors[1])
+            org_id = UUID(me["memberships"][0]["organization"]["id"])
+            project_id = UUID((await owner.get(f"/v2/orgs/{org_id}/projects")).json()["items"][0]["id"])
+            usage_url = f"/v2/orgs/{org_id}/usage"
+            assert (await foreign.get(usage_url)).status_code == 404
+            async with mvp_database() as db:
+                assert (await web_usage.summary(db, org_id)).totals.calls == 0
+            initial = await owner.get(usage_url)
+            assert initial.status_code == 200, initial.text
+            empty = initial.json()
+            assert empty["totals"]["calls"] == 0
+            assert empty["totals"]["input_tokens"] is None
+
+            scope = SimpleNamespace(org_id=org_id, project_id=project_id, message_id=uuid4(), owner_id=me["user"]["id"])
+            call_id, image_id, failed_id = [uuid4().hex for _ in range(3)]
+            hooks = web_usage.workspace_usage_hooks(mvp_database, scope)
+            with usage_observer.observe_usage(hooks):
+                await asyncio.gather(*(usage_observer.started(call_id, "text", "requested")
+                                       for _ in range(2)))
+                result = {"model": "actual-v1", "usage": {"input_tokens": 15, "output_tokens": 4,
+                          "input_tokens_details": {"cached_tokens": 7}}}
+                await usage_observer.finished(call_id, 200, result, sent=True, outcome="success")
+                await usage_observer.finished(call_id, 200, {"model": "duplicate-terminal"}, sent=True, outcome="success")
+                await usage_observer.started(image_id, "image", "image-model")
+                await usage_observer.finished(image_id, 200, {"data": [{"b64_json": "sample"}]}, sent=True, outcome="success")
+                await usage_observer.started(failed_id, "text", "requested")
+                await usage_observer.finished(failed_id, None, None, sent=False, outcome="unknown")
+                await usage_observer.started(uuid4().hex, "text", "requested")
+            counted = (await owner.get(usage_url)).json()
+            assert counted["totals"] == {
+                "requests": 0, "image_requests": 0, "calls": 3, "unresolved_calls": 1, "image_outputs": 1,
+                "input_tokens": 15, "output_tokens": 4, "cached_input_tokens": 7,
+                "projects_created": 1, "documents_created": 0, "responses_saved": 0,
+            }
+            assert {row["model"] for row in counted["models"]} == {None, "actual-v1"}
+            assert (await owner.get(usage_url)).json()["totals"] == counted["totals"]
+
+            thread = (await owner.post(f"/v2/projects/{project_id}/threads", json={"kind": "copilot"})).json()
+            submit_url = "/v2/threads/" + thread["id"] + "/messages"
+            async with mvp_database.begin() as db:
+                db.add(OrganizationEntitlement(org_id=org_id, daily_requests=0))
+            body = {"message": "Test", "revision": 1, "request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"}
+            assert (await owner.post(submit_url, json=body)).status_code == 429
+            async with mvp_database.begin() as db:
+                policy = await db.get(OrganizationEntitlement, org_id)
+                policy.enabled = False
+            assert (await owner.post(submit_url, json=body)).status_code == 403
+            assert (await owner.get(usage_url)).json()["allowance"]["access_enabled"] is False
+            monkeypatch.setattr(settings, "WEB_USAGE_ENABLED", False)
+            assert (await owner.get(usage_url)).status_code == 404
+
+    asyncio.run(run())

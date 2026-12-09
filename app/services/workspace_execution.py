@@ -1,4 +1,5 @@
 """Server-owned Web context for Copilot and persisted graph provenance."""
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from uuid import UUID
@@ -9,6 +10,8 @@ from sqlalchemy import select
 from app.config import settings
 from app.llm.provider_admission import provider_admission
 from app.llm.staging_policy import live_staging_enabled, payload_digest
+from app.llm.usage_observer import observe_usage
+from app.services.web_usage import workspace_usage_hooks
 from app.models import Membership, Organization, Project, ProjectBrand, WorkspaceMessage, WorkspaceThread
 from app.services.organizations import ROLE_LEVEL, active_query
 
@@ -153,7 +156,10 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None)
             raise WorkspaceAccessChanged()
 
 
+@contextmanager
 def workspace_provider(sessions, owner_id, scope, *, context=None):
     synthetic = live_staging_enabled()
     check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context)
-    return provider_admission(check, workspace=True, synthetic=synthetic)
+    hooks = workspace_usage_hooks(sessions, WorkspaceScope.model_validate(scope)) if settings.WEB_USAGE_ENABLED else None
+    with provider_admission(check, workspace=True, synthetic=synthetic), observe_usage(hooks):
+        yield
