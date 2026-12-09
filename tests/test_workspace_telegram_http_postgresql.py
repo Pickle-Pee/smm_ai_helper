@@ -16,8 +16,8 @@ from app.llm import usage_observer
 from app.main import app
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.production import build_production_copilot_api
-from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, EmailAuthProof, MarketingRun
-from app.models import OrganizationEntitlement, Project, ProjectBrand, User, WorkspaceProviderUsage
+from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, Conversation, EmailAuthProof, MarketingRun
+from app.models import Message, OrganizationEntitlement, Project, ProjectBrand, User, WorkspaceProviderUsage
 from app.services import account_linking as links, assistant_core, email_auth, qc_shortener, web_auth, web_billing
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
@@ -32,7 +32,9 @@ BROWSER_PROOF = "fixture verified browser"
 BOT_TOKEN = "private W3 fake bot HTTP token"
 
 
-def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(mvp_database, configured, monkeypatch):
+@pytest.mark.parametrize("origin", ["web", "telegram"])
+def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(mvp_database, configured, monkeypatch, origin):
+    monkeypatch.setattr(settings, "WEB_TELEGRAM_ORIGIN_BRIDGE_ENABLED", origin == "telegram")
     redis_url = os.getenv("REDIS_TEST_URL")
     if not redis_url:
         pytest.skip("REDIS_TEST_URL is required for the current transport test")
@@ -102,6 +104,14 @@ def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(m
             assert not await web_billing.has_member_beta(db, org_id, telegram_author)
             brand = await db.get(ProjectBrand, project_id)
             brand.product_description = "A verified scheduling product"
+            source_id = f"tg:{actor}:new:11"
+            if origin == "telegram":
+                db.add(Conversation(user_id=source_id))
+                await db.flush()
+                db.add_all([
+                    Message(user_id=source_id, role="user", text="Исходный Telegram-якорь"),
+                    Message(user_id=source_id, role="assistant", text="Исторический ответ Telegram"),
+                ])
         owners = (web_owner, telegram_author)
         try:
             challenge = await call(links.start_email, session.id, PASSWORD)
@@ -115,6 +125,42 @@ def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(m
                 browser.headers["X-CSRF-Token"] = csrf
                 bot_headers = {"Authorization": f"Bearer {BOT_TOKEN}", "X-Telegram-User-ID": str(actor)}
                 foreign_headers = {**bot_headers, "X-Telegram-User-ID": str(foreign_actor)}
+                if origin == "telegram":
+                    assert (await browser.get("/v2/me")).json()["features"]["telegram_origin_continuation"] is True
+                    source = f"/v2/projects/{project_id}/telegram-origin"
+                    eligibility = await browser.get(source, params={"source_public_id": "c:11"})
+                    assert eligibility.status_code == 200 and eligibility.json()["thread_id"] is None, eligibility.text
+                    assert (await browser.post(source, json={"source_public_id": "c:11", "confirm": False})).status_code == 422
+                    attach = await browser.post(source, json={"source_public_id": "c:11", "confirm": True})
+                    assert attach.status_code == 200 and attach.json()["origin_channel"] == "telegram", attach.text
+                    thread = attach.json()["id"]
+                    assert (await browser.get(source, params={"source_public_id": "c:11"})).json()["thread_id"] == thread
+                    thread_path = f"/v2/threads/{thread}"
+                    assert (await browser.get(thread_path)).json()["origin_channel"] == "telegram"
+                    prefix_path = f"{thread_path}/telegram-origin"
+                    prefix = await browser.get(prefix_path)
+                    assert prefix.json()["source_author"]["id"] == telegram_author != web_owner
+                    assert len(prefix.json()["items"]) == 2 and not attempts
+                    first = await browser.post(f"{thread_path}/messages", json={
+                        "request_key": "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192", "revision": 1,
+                        "message": "Продолжи нативный диалог из Web",
+                    })
+                    assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+                    assert "Исходный Telegram-якорь" in json.dumps(attempts[-1]["last_messages"], ensure_ascii=False)
+                    bot_path = f"/internal/identity/linked-web-threads/{thread}"
+                    bot_prefix = await bot.get(f"{bot_path}/telegram-origin", headers=bot_headers)
+                    assert bot_prefix.json() == prefix.json()
+                    continuation = await bot.post(f"{bot_path}/messages", headers=bot_headers,
+                                                  json={"telegram_message_id": 7501, "text": "Продолжи ход из Telegram"})
+                    assert continuation.status_code == 200 and continuation.json()["state"] == "completed", continuation.text
+                    history = json.dumps(attempts[-1]["last_messages"], ensure_ascii=False)
+                    assert "Продолжи нативный диалог из Web" in history and "Исходный Telegram-якорь" in history
+                    exact = (await browser.get(f"{thread_path}/messages")).json()["items"]
+                    assert len(exact) == 4 and exact[-2]["author"]["id"] == telegram_author
+                    assert (await browser.delete(f"{thread_path}/telegram-continuation")).status_code == 204
+                    assert (await browser.get(prefix_path)).status_code == 404
+                    assert (await bot.get(f"{bot_path}/telegram-origin", headers=bot_headers)).status_code == 404
+                    return
                 made = await browser.post(f"/v2/projects/{project_id}/threads", json={"kind": "copilot"})
                 assert made.status_code == 201, made.text
                 thread = made.json()["id"]
@@ -216,6 +262,9 @@ def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(m
                 await db.execute(delete(AccountLinkChallenge).where(AccountLinkChallenge.telegram_user_id.in_(owners)))
                 await db.execute(delete(MarketingRun).where(MarketingRun.user_id.in_(owners)))
                 await db.execute(delete(User).where(User.id.in_(owners)))
+                if origin == "telegram":
+                    await db.execute(delete(Message).where(Message.user_id == source_id))
+                    await db.execute(delete(Conversation).where(Conversation.user_id == source_id))
             await queue.client.aclose()
 
     asyncio.run(run())

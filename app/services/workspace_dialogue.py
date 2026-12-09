@@ -101,11 +101,16 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
     native = and_(source["delegation"].astext.is_(None), source["telegram_history_grant"].astext.is_(None))
     authors = and_(WorkspaceMessage.author_id == scope.owner_id, native)
     if telegram_grant is not None:
+        binding = getattr(telegram_grant, "origin_binding_id", None)
+
+        def same_grant(value):
+            return and_(value["grant_version"].astext == str(telegram_grant.grant_version),
+                        value["origin_binding_id"].astext == (str(binding) if binding else None))
+
         authors = or_(
             and_(WorkspaceMessage.author_id == telegram_grant.resource_owner_id,
-                 or_(native, source["telegram_history_grant"]["grant_version"].astext == str(telegram_grant.grant_version))),
-            and_(WorkspaceMessage.author_id == telegram_grant.author_id,
-                 source["delegation"]["grant_version"].astext == str(telegram_grant.grant_version)),
+                 or_(native, same_grant(source["telegram_history_grant"]))),
+            and_(WorkspaceMessage.author_id == telegram_grant.author_id, same_grant(source["delegation"])),
         )
     query = select(WorkspaceMessage, WorkspaceResultSnapshot).join(
         WorkspaceResultSnapshot, WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
@@ -140,6 +145,14 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
         selected = [candidate, *dialogue]
         if len(json.dumps(provider_history(selected), ensure_ascii=False).encode("utf-8")) <= MAX_CONTEXT_BYTES:
             dialogue = selected
+    if telegram_grant is not None and len(dialogue) < MAX_TURNS:
+        from app.services.workspace_telegram_origins import dialogue_prefix
+
+        older_turns = await dialogue_prefix(db, telegram_grant)
+        for turn in reversed(older_turns[-(MAX_TURNS - len(dialogue)):]):
+            selected = [turn, *dialogue]
+            if len(json.dumps(provider_history(selected), ensure_ascii=False).encode("utf-8")) <= MAX_CONTEXT_BYTES:
+                dialogue = selected
     return dialogue
 
 

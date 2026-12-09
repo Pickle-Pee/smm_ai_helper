@@ -60,6 +60,7 @@ class Thread(Versioned):
     org_id: UUID
     project_id: UUID
     kind: ThreadKind
+    origin_channel: Literal["web", "telegram"] = "web"
     title: Title
     created_by: UserRef
     created_at: AwareDatetime

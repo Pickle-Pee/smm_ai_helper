@@ -87,3 +87,35 @@ def test_continuation_dispatcher_preserves_native_event_id_and_checks_status(mon
             await close_dispatcher(dp, bot)
 
     asyncio.run(run())
+
+
+def test_source_dispatcher_reads_canonical_prefix_without_writing(monkeypatch):
+    for flag in ("WEB_API_ENABLED", "WEB_EMAIL_AUTH_ENABLED", "WEB_ACCOUNT_LINKING_ENABLED",
+                 "WEB_WORKSPACE_ENABLED", "WEB_SHARED_HISTORY_ENABLED", "WEB_SHARED_HISTORY_WRITES_ENABLED",
+                 "WEB_TELEGRAM_ORIGIN_BRIDGE_ENABLED"):
+        monkeypatch.setattr(settings, flag, True)
+    thread = uuid4()
+    request = AsyncMock(return_value={
+        "items": [{"role": "assistant", "text": "Ранее сохранённый ответ источника"}],
+        "previous_before_id": 45,
+    })
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend, "request", request)
+    monkeypatch.setattr(Bot, "__call__", sent)
+
+    async def run():
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        try:
+            await dp.feed_update(bot, update(1, f"/websource {thread}", chat_id=-1, chat_type="group"))
+            assert not request.await_args_list
+            await dp.feed_update(bot, update(2, f"/websource {thread} 51"))
+            request.assert_awaited_once_with(
+                "GET", f"/internal/identity/linked-web-threads/{thread}/telegram-origin?limit=4&before_id=51", 123,
+            )
+            output = sent.await_args.args[0]
+            assert output.protect_content and "Ранее сохранённый ответ источника" in output.text
+            assert f"/websource {thread} 45" in output.text
+        finally:
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(run())

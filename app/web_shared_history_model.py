@@ -28,3 +28,17 @@ class WorkspaceTelegramDelivery(Base):
     telegram_actor_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     telegram_message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     message_id: Mapped[UUID] = mapped_column(ForeignKey("workspace_messages.id", ondelete="CASCADE"), unique=True)
+
+
+class WorkspaceTelegramOrigin(Base):
+    """Stable pointer to accepted, source-owned Telegram messages."""
+
+    __tablename__ = "workspace_telegram_origins"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    thread_id: Mapped[UUID] = mapped_column(ForeignKey("workspace_threads.id", ondelete="CASCADE"), unique=True)
+    source_conversation_id: Mapped[str] = mapped_column(String(128), ForeignKey("conversations.user_id", ondelete="CASCADE"))
+    source_public_id: Mapped[str] = mapped_column(String(24))
+    source_author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    write_grant_version: Mapped[UUID]
+    accepted_through_id: Mapped[int]

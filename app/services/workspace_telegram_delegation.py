@@ -3,17 +3,17 @@
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlalchemy import String, cast, select
 
 from app.config import settings
-from app.models import Membership, Organization, Project, ProjectBrand, WorkspaceMessage, WorkspaceThread
+from app.models import Membership, Organization, Project, ProjectBrand, User, WorkspaceMessage, WorkspaceThread
 from app.services import organizations, telegram_brand_selection, web_shared_history
 from app.services.identity_service import IdentityService
 from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceScope
 from app.web_security import WebFailure
 from app.web_shared_history_dto import TelegramShareState
-from app.web_shared_history_model import WorkspaceTelegramShare
+from app.web_shared_history_model import WorkspaceTelegramOrigin, WorkspaceTelegramShare
 
 
 class TelegramDelegation(BaseModel):
@@ -29,6 +29,14 @@ class TelegramDelegation(BaseModel):
     org_id: UUID
     membership_version: int
     brand_version: int
+
+
+class TelegramOriginGrant(TelegramDelegation):
+    origin_binding_id: UUID
+
+
+Grant = TelegramOriginGrant | TelegramDelegation
+_GRANT_CODEC = TypeAdapter(Grant)
 
 
 def enabled() -> bool:
@@ -88,6 +96,11 @@ async def resolve(db, telegram_actor: int, thread_id: UUID, *, expected: Telegra
     current = TelegramDelegation(resource_owner_id=owner, author_id=author_id, telegram_actor_id=telegram_actor,
                                  grant_version=row.write_grant_version, thread_id=thread_id, project_id=row.project_id,
                                  org_id=row.org_id, membership_version=row.membership_version, brand_version=row.brand_version)
+    from app.services.workspace_telegram_origins import bind_current
+
+    source = await bind_current(db, current)
+    if source is not None:
+        current = TelegramOriginGrant(**current.model_dump(), origin_binding_id=source.id)
     if expected is not None and current != expected:
         raise WorkspaceAccessChanged()
     return current
@@ -96,7 +109,7 @@ async def resolve(db, telegram_actor: int, thread_id: UUID, *, expected: Telegra
 class TelegramWorkspaceScope(WorkspaceScope):
     """The existing Workspace scope identifies the author, with a separate delivery grant."""
 
-    delegation: TelegramDelegation
+    delegation: Grant
 
 
 def execution_scope(grant: TelegramDelegation, message) -> TelegramWorkspaceScope:
@@ -137,7 +150,7 @@ async def verify_execution(db, scope: TelegramWorkspaceScope, *, lock: bool):
 class LinkedHistoryWorkspaceScope(WorkspaceScope):
     """A Web-authored turn whose frozen prompt includes explicitly delegated Telegram history."""
 
-    telegram_history_grant: TelegramDelegation
+    telegram_history_grant: Grant
 
 
 async def web_history_grant(db, native_scope: WorkspaceScope):
@@ -151,10 +164,18 @@ async def web_history_grant(db, native_scope: WorkspaceScope):
                     recorded["grant_version"].astext == cast(WorkspaceTelegramShare.write_grant_version, String))
              .order_by(WorkspaceMessage.seq.desc()).limit(1))
     value = await db.scalar(query)
-    if value is None:
-        return None
     try:
-        grant = TelegramDelegation.model_validate(value)
+        if value is not None:
+            grant = _GRANT_CODEC.validate_python(value)
+        else:
+            actor = await db.scalar(select(User.telegram_id).join(
+                WorkspaceTelegramOrigin, WorkspaceTelegramOrigin.source_author_id == User.id,
+            ).where(WorkspaceTelegramOrigin.thread_id == native_scope.thread_id))
+            if actor is None:
+                return None
+            grant = await resolve(db, actor, native_scope.thread_id)
+            if not isinstance(grant, TelegramOriginGrant):
+                return None
         await check_web_history_grant(db, native_scope, grant)
     except (ValidationError, WorkspaceAccessChanged):
         return None

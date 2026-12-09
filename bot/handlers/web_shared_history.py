@@ -75,6 +75,8 @@ async def web_thread(message: types.Message, command: CommandObject):
         await message.answer("Диалог недоступен. Проверьте разрешение на просмотр в Brenvio.")
         return
     lines = [page["thread"]["title"]]
+    if page["thread"].get("source_channel") == "telegram":
+        lines.append(f"Исходная переписка — /websource {thread}")
     if not page["items"]:
         lines.append("Сохранённых сообщений нет.")
     for item in page["items"]:
@@ -137,3 +139,29 @@ async def web_status(message: types.Message, command: CommandObject):
         await message.answer("Сообщение недоступно. Проверьте разрешение на продолжение в Brenvio.")
         return
     await send_continuation_result(message, thread, result)
+
+
+async def web_source(message: types.Message, command: CommandObject):
+    if not settings.workspace_telegram_origin_enabled() or not private_actor_message(message):
+        return
+    try:
+        thread, before = selector(command)
+    except ValueError:
+        await message.answer("Откройте исходную переписку командой /websource <диалог>.")
+        return
+    params = {"limit": 4}
+    if before is not None:
+        params["before_id"] = before
+    try:
+        page = await backend.request("GET", f"{PATH}/{thread}/telegram-origin?{urlencode(params)}", message.from_user.id)
+    except backend.BackendError:
+        await message.answer("Исходная переписка недоступна. Проверьте подключение в Brenvio.")
+        return
+    lines = ["Исходный диалог Telegram"]
+    for item in page["items"]:
+        label = "Пользователь Telegram" if item["role"] == "user" else "Brenvio"
+        lines.append(f"{label}\n{item['text']}")
+    if page["previous_before_id"] is not None:
+        lines.append(f"Более ранние сообщения — /websource {thread} {page['previous_before_id']}")
+    for chunk in split_text("\n\n".join(lines)):
+        await message.answer(chunk, parse_mode=None, protect_content=True)
