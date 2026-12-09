@@ -36,6 +36,7 @@
       "mentor": true,
       "telegram_history": true,
       "telegram_thread_sharing": false,
+      "telegram_thread_continuation": false,
       "web_chat": false,
       "team_organizations": false,
       "email_login": false,

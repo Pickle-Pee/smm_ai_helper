@@ -44,6 +44,8 @@ async def project(db: AsyncSession, row: WebSession, reader: Memberships, *, log
                               web_chat=settings.WEB_WORKSPACE_ENABLED and workspace_dialogue_enabled(),
                               telegram_thread_sharing=(row.proof_method == "email"
                                                        and settings.workspace_telegram_sharing_enabled()),
+                              telegram_thread_continuation=(row.proof_method == "email"
+                                                            and settings.workspace_telegram_continuation_enabled()),
                               copilot_requests=settings.WEB_WORKSPACE_ENABLED,
                               mentor=settings.WEB_WORKSPACE_ENABLED),
     )

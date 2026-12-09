@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     WEB_DOCUMENTS_ENABLED: bool = False
     WEB_WORKSPACE_ENABLED: bool = False
     WEB_SHARED_HISTORY_ENABLED: bool = False
+    WEB_SHARED_HISTORY_WRITES_ENABLED: bool = False
     WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED: bool = False
     WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: bool = False
     WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()
@@ -91,6 +92,9 @@ class Settings(BaseSettings):
     def workspace_telegram_sharing_enabled(self) -> bool:
         return (self.WEB_API_ENABLED and self.WEB_EMAIL_AUTH_ENABLED and self.WEB_ACCOUNT_LINKING_ENABLED
                 and self.WEB_WORKSPACE_ENABLED and self.WEB_SHARED_HISTORY_ENABLED)
+
+    def workspace_telegram_continuation_enabled(self) -> bool:
+        return self.workspace_telegram_sharing_enabled() and self.WEB_SHARED_HISTORY_WRITES_ENABLED
 
     def telegram_onboarding_enabled_for(self, actor: int) -> bool:
         return self.TELEGRAM_ONBOARDING_ENABLED and (

@@ -14,9 +14,10 @@ from app.services import web_workspace as threads
 from app.services import workspace_images as images
 from app.services import workspace_results as results
 from app.llm.staging_policy import live_staging_enabled
-from app.services.workspace_dialogue import select_dialogue
+from app.services.workspace_dialogue import select_dialogue, workspace_dialogue_enabled
+from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, web_history_grant
 from app.services.workspace_execution import (
-    SYNTHETIC_PROVENANCE, WorkspaceAccessChanged, WorkspaceExecutionContext, WorkspaceScope,
+    SYNTHETIC_PROVENANCE, WorkspaceAccessChanged, WorkspaceExecutionContext, parse_scope,
     approved_synthetic_submission, build_execution_context, has_synthetic_record, synthetic_record,
 )
 from app.web_security import WebFailure
@@ -44,6 +45,8 @@ async def previous_context(db, scope):
         WorkspaceResultSnapshot, WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
     ).where(
         WorkspaceMessage.thread_id == scope.thread_id, WorkspaceMessage.author_id == scope.owner_id,
+        WorkspaceMessage.generation_context["scope"]["delegation"].astext.is_(None),
+        WorkspaceMessage.generation_context["scope"]["telegram_history_grant"].astext.is_(None),
         WorkspaceMessage.request_key != scope.request_key,
         WorkspaceResultSnapshot.kind.in_(("DIRECT_RESULT", "MODULE_RESULT", "RUN")),
         WorkspaceResultSnapshot.state.in_(("completed", "completed_with_limitations")),
@@ -85,7 +88,8 @@ async def prepared(db, uid, thread_id, body, reader):
     previous = await db.scalar(select(WorkspaceMessage).where(
         WorkspaceMessage.author_id == uid, WorkspaceMessage.request_key == body.request_key
     ).order_by(WorkspaceMessage.revision.desc()).limit(1))
-    if previous is not None and previous.thread_id != thread_id:
+    if previous is not None and (previous.thread_id != thread_id
+                                 or "delegation" in ((previous.generation_context or {}).get("scope") or {})):
         raise WebFailure(409, "request_conflict")
 
     if previous is not None and previous.revision >= body.revision:
@@ -127,9 +131,6 @@ async def prepared(db, uid, thread_id, body, reader):
     if not any(context.brand.get(name) for name in ("product_description", "product")):
         raise WebFailure(403, "feature_disabled")
     synthetic = live_staging_enabled()
-    if synthetic and (not approved_synthetic_submission(context.scope, submitted, context.brand)
-                      or (previous is not None and not has_synthetic_record(previous))):
-        raise WebFailure(403, "feature_disabled")
     if previous is not None:
         frozen = context_of(previous)
         if (context.scope.brand_version != frozen.scope.brand_version
@@ -137,11 +138,24 @@ async def prepared(db, uid, thread_id, body, reader):
             raise WebFailure(409, "revision_conflict")
     continuation = None
     dialogue = []
+    history_grant = None
     if body.image is None:
         continuation = (previous.generation_context.get("continuation") if previous else await previous_context(db, context.scope))
-        dialogue = (previous.generation_context.get("dialogue", []) if previous
-                    else await select_dialogue(db, context.scope))
-    saved_scope = context.scope.model_dump(mode="json")
+        if previous is not None:
+            dialogue = previous.generation_context.get("dialogue", [])
+            history_grant = getattr(frozen.scope, "telegram_history_grant", None)
+        elif workspace_dialogue_enabled():
+            grant = await web_history_grant(db, context.scope)
+            dialogue = await select_dialogue(db, context.scope, telegram_grant=grant)
+            if grant is not None and any(turn.get("linked_history") for turn in dialogue):
+                history_grant = grant
+    scope = context.scope
+    if history_grant is not None:
+        scope = LinkedHistoryWorkspaceScope(**scope.model_dump(), telegram_history_grant=history_grant)
+    if synthetic and (not approved_synthetic_submission(scope, submitted, context.brand)
+                      or (previous is not None and not has_synthetic_record(previous))):
+        raise WebFailure(403, "feature_disabled")
+    saved_scope = scope.model_dump(mode="json")
     generation_context = {"scope": saved_scope, "brand": context.brand,
                           **({"continuation": continuation} if continuation else {}),
                           **({"dialogue": dialogue} if dialogue else {})}
@@ -159,7 +173,7 @@ def context_of(message):
     if saved is None:
         raise WebFailure(409, "request_conflict")
     return WorkspaceExecutionContext(
-        WorkspaceScope.model_validate(saved["scope"]), saved["brand"], message.input_json,
+        parse_scope(saved["scope"]), saved["brand"], message.input_json,
         saved.get("continuation", {}).get("context", {}), tuple(saved.get("dialogue", ())),
     )
 
@@ -186,7 +200,8 @@ async def user_message(db, uid, message, outcome):
     return dto.UserMessage(id=message.id, thread_id=message.thread_id, seq=message.seq,
                            created_at=message.created_at, author=author, request_key=message.request_key,
                            revision=message.revision, is_latest_revision=not newer, text=message.input_json["message"],
-                           input=message.input_json, state=outcome.state, state_reason=outcome.reason)
+                           input=message.input_json, state=outcome.state, state_reason=outcome.reason,
+                           source_channel=results.source_channel(message))
 
 
 async def request_message(db, message_id):

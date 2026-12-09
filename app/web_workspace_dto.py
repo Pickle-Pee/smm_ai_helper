@@ -110,6 +110,7 @@ class UserMessage(StrictDTO):
     thread_id: UUID
     seq: int
     role: Literal["user"] = "user"
+    source_channel: Literal["web", "telegram"] = "web"
     created_at: AwareDatetime
     author: UserRef
     request_key: RequestKey
@@ -135,6 +136,7 @@ class AssistantMessage(StrictDTO):
     thread_id: UUID
     seq: int
     role: Literal["assistant"] = "assistant"
+    source_channel: Literal["web", "telegram"] = "web"
     created_at: AwareDatetime
     reply_to: UUID
     request_key: RequestKey

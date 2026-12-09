@@ -3,7 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from app.config import settings
 from app.llm.staging_policy import live_staging_enabled
@@ -91,18 +91,27 @@ def _accepted_text(snapshot):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-async def select_dialogue(db, scope):
+async def select_dialogue(db, scope, *, telegram_grant=None):
     """Freeze excerpts and immutable references while holding the thread lock."""
     from app.web_security import WebFailure
 
     if not workspace_dialogue_enabled():
         return []
     source = WorkspaceMessage.generation_context["scope"]
+    native = and_(source["delegation"].astext.is_(None), source["telegram_history_grant"].astext.is_(None))
+    authors = and_(WorkspaceMessage.author_id == scope.owner_id, native)
+    if telegram_grant is not None:
+        authors = or_(
+            and_(WorkspaceMessage.author_id == telegram_grant.resource_owner_id,
+                 or_(native, source["telegram_history_grant"]["grant_version"].astext == str(telegram_grant.grant_version))),
+            and_(WorkspaceMessage.author_id == telegram_grant.author_id,
+                 source["delegation"]["grant_version"].astext == str(telegram_grant.grant_version)),
+        )
     query = select(WorkspaceMessage, WorkspaceResultSnapshot).join(
         WorkspaceResultSnapshot, WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
     ).where(
         WorkspaceMessage.thread_id == scope.thread_id,
-        WorkspaceMessage.author_id == scope.owner_id,
+        authors,
         WorkspaceMessage.request_key != scope.request_key,
         source["project_id"].astext == str(scope.project_id),
         source["org_id"].astext == str(scope.org_id),
@@ -121,9 +130,11 @@ async def select_dialogue(db, scope):
             continue
         if not answer:
             continue
+        used_scope = request.generation_context["scope"]
         candidate = {
             "request_id": str(request.id), "snapshot_id": str(snapshot.id),
             "kind": snapshot.kind, "user": _excerpt(request.input_json["message"], 600),
+            **({"linked_history": True} if "delegation" in used_scope or "telegram_history_grant" in used_scope else {}),
             "assistant": _excerpt(answer, 4400 if snapshot.kind == "RUN" else 1400),
         }
         selected = [candidate, *dialogue]

@@ -1,6 +1,6 @@
 """Private Telegram reads of explicitly shared Web Workspace threads."""
 
-from sqlalchemy import exists, literal, select, union_all
+from sqlalchemy import case, exists, literal, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -91,7 +91,10 @@ async def set_share(db, principal, thread_id):
         raise WebFailure(409, "telegram_identity_required")
     stmt = insert(WorkspaceTelegramShare).values(thread_id=thread_id, owner_id=scope.owner_id, proof_key=scope.proof_key)
     await db.execute(stmt.on_conflict_do_update(index_elements=[WorkspaceTelegramShare.thread_id],
-                                               set_={"owner_id": scope.owner_id, "proof_key": scope.proof_key}))
+                                               set_={"owner_id": scope.owner_id, "proof_key": scope.proof_key,
+                                                     "write_grant_version": case(
+                                                         (WorkspaceTelegramShare.proof_key == scope.proof_key,
+                                                          WorkspaceTelegramShare.write_grant_version))}))
     return TelegramShareState(active=True)
 
 
@@ -170,12 +173,14 @@ async def bot_messages(db, actor, thread_id, limit, before):
     rows = (await db.execute(page.order_by(sequence.c.seq.desc()).limit(limit))).all()
     items = []
     for identifier, seq, assistant in reversed(rows):
-        if assistant:
-            snapshot = await db.get(WorkspaceResultSnapshot, identifier)
-            items.append(SharedMessage(seq=seq, role="assistant", text=saved_reply(snapshot), result_kind=snapshot.kind))
+        snapshot = await db.get(WorkspaceResultSnapshot, identifier) if assistant else None
+        message = await db.get(WorkspaceMessage, snapshot.request_id if snapshot is not None else identifier)
+        origin = workspace_results.source_channel(message)
+        if snapshot is not None:
+            items.append(SharedMessage(seq=seq, role="assistant", text=saved_reply(snapshot), result_kind=snapshot.kind,
+                                       source_channel=origin))
         else:
-            message = await db.get(WorkspaceMessage, identifier)
-            items.append(SharedMessage(seq=seq, role="user", text=message.input_json["message"][:4000]))
+            items.append(SharedMessage(seq=seq, role="user", text=message.input_json["message"][:4000], source_channel=origin))
     previous = (rows[-1].seq if rows and await db.scalar(select(exists().where(sequence.c.seq < rows[-1].seq)))
                 else None)
     return SharedMessagePage(thread=thread_view(thread), items=items, prev_before_seq=previous)

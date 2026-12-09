@@ -85,6 +85,7 @@ async def request(method, path, actor_id, *, payload=None):
     # Keep the HTTP wait bounded while allowing the backend's own limits to win.
     timeout = 75 if method.upper() == "POST" and (re.fullmatch(
         r"/copilot/runs/[0-9a-f]{64}/mentor/questions", path)
+        or re.fullmatch(r"/internal/identity/linked-web-threads/[0-9a-f-]{36}/messages", path)
         or path == "/projects/context/messages") else 10
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:

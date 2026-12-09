@@ -78,10 +78,62 @@ async def web_thread(message: types.Message, command: CommandObject):
     if not page["items"]:
         lines.append("Сохранённых сообщений нет.")
     for item in page["items"]:
-        label = "Вы" if item["role"] == "user" else "Brenvio"
+        label = "Brenvio"
+        if item["role"] == "user":
+            label = "Из Telegram" if item.get("source_channel") == "telegram" else "Из Web"
         text = item["text"] or "Откройте сохранённый результат в веб-кабинете."
         lines.append(f"{label}\n{text}")
     if page["prev_before_seq"] is not None:
         lines.append(f"Более ранние сообщения — /webthread {thread} {page['prev_before_seq']}")
+    if settings.workspace_telegram_continuation_enabled():
+        lines.append(f"При разрешённом продолжении — /webreply {thread} <сообщение>")
     for chunk in split_text("\n\n".join(lines)):
         await message.answer(chunk, parse_mode=None, protect_content=True)
+
+
+async def send_continuation_result(message, thread, result):
+    if result["text"]:
+        text = result["text"]
+    elif result["state"] in {"running", "pending"}:
+        text = f"Сообщение принято. Статус — /webstatus {thread} {result['message_id']}"
+    elif result["state"] == "needs_input":
+        text = "Для запроса нужны уточнения. Откройте диалог в Brenvio."
+    else:
+        text = "Ответ сейчас недоступен. Проверьте историю диалога в Brenvio."
+    for chunk in split_text(text):
+        await message.answer(chunk, parse_mode=None, protect_content=True)
+
+
+async def web_reply(message: types.Message, command: CommandObject):
+    if not settings.workspace_telegram_continuation_enabled() or not private_actor_message(message):
+        return
+    try:
+        raw_thread, text = (command.args or "").split(maxsplit=1)
+        thread = UUID(raw_thread)
+    except ValueError:
+        await message.answer("Введите /webreply <диалог> <сообщение>.")
+        return
+    try:
+        result = await backend.request("POST", f"{PATH}/{thread}/messages", message.from_user.id, payload={
+            "telegram_message_id": message.message_id, "text": text,
+        })
+    except backend.BackendError:
+        await message.answer(f"Ответ не подтверждён. Проверьте разрешение в Brenvio и историю /webthread {thread}.")
+        return
+    await send_continuation_result(message, thread, result)
+
+
+async def web_status(message: types.Message, command: CommandObject):
+    if not settings.workspace_telegram_continuation_enabled() or not private_actor_message(message):
+        return
+    try:
+        thread, identity = (UUID(value) for value in (command.args or "").split())
+    except ValueError:
+        await message.answer("Откройте статус командой /webstatus <диалог> <сообщение>.")
+        return
+    try:
+        result = await backend.request("GET", f"{PATH}/{thread}/messages/{identity}", message.from_user.id)
+    except backend.BackendError:
+        await message.answer("Сообщение недоступно. Проверьте разрешение на продолжение в Brenvio.")
+        return
+    await send_continuation_result(message, thread, result)
