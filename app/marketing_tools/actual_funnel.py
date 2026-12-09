@@ -41,12 +41,22 @@ _STAGE_LABELS = {
     "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие))\s+)?визит(?:а|ы|ов)?",
     "sales": r"продаж(?:а|и)?",
 }
-_ACTUAL_PERIOD = re.compile(
+_RELATIVE_PERIOD = (
     r"(?:прошл(?:ый|ую|ые|ом)\s+(?:[0-9]{1,2}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
-    r"период\s+факта\s+.+|за\s+[0-9]{1,2}\s+(?:прошлых\s+)?недел(?:и|ь))"
-    r"(?:\s+по\s+одному\s+платному\s+каналу)?", re.I,
+    r"за\s+[0-9]{1,2}\s+(?:прошлых\s+)?недел(?:и|ь))"
 )
-_NON_ACTUAL = re.compile(r"\b(?:план\w*|прогноз\w*|ожида\w*|будущ\w*|следующ\w*)\b", re.I)
+_SINGLE_CHANNEL = r"(?:\s+по\s+одному\s+платному\s+каналу)?"
+_MONTH_NAME = r"(?:январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)"
+_ISO_MONTH = r"[0-9]{4}-(?:0[1-9]|1[0-2])"
+_ISO_DATE = rf"{_ISO_MONTH}-(?:0[1-9]|[12][0-9]|3[01])"
+# A labelled period still has to identify one cohort. Free text can attach
+# different periods to different metrics even inside a single period label.
+_SINGLE_PERIOD = (
+    rf"(?:{_RELATIVE_PERIOD}|{_MONTH_NAME}(?:\s+[0-9]{{4}})?|{_ISO_MONTH}|{_ISO_DATE}|"
+    rf"с\s+{_ISO_DATE}\s+по\s+{_ISO_DATE}){_SINGLE_CHANNEL}"
+)
+_LABELLED_PERIOD = re.compile(_SINGLE_PERIOD, re.I)
+_ACTUAL_PERIOD = re.compile(rf"(?:{_RELATIVE_PERIOD}{_SINGLE_CHANNEL}|период\s+факта\s+{_SINGLE_PERIOD})", re.I)
 
 
 def metric_number(value):
@@ -58,17 +68,16 @@ def _values(text):
     period, colon, body = (text or "").strip().rstrip(".").partition(":")
     if not colon:
         return None, {}, None
-    if not _ACTUAL_PERIOD.fullmatch(period) or _NON_ACTUAL.search(period):
+    if not _ACTUAL_PERIOD.fullmatch(period):
         # A labelled factual period may also be supplied as "Факт, период: …; …".
-        match = re.fullmatch(r"факт,?\s+период", period, re.I)
-        if match is None:
+        if not re.fullmatch(r"факт,?\s+период", period, re.I):
             return None, {}, None
         period, separator, body = body.partition(";")
-        if not separator or not period.strip() or ":" in period or _NON_ACTUAL.search(period):
+        if not separator or not _LABELLED_PERIOD.fullmatch(period.strip()):
             return None, {}, None
     values = {}
     currency = None
-    for part in re.split(r"\s*;\s*|\s*,\s+из\s+них\s+|\s+и\s+", body.strip(), flags=re.I):
+    for part in re.split(r"\s*;\s*|\s*,\s+(?:из\s+них\s+)?|\s+и\s+", body.strip(), flags=re.I):
         parsed = False
         for field, label in _STAGE_LABELS.items():
             value_pattern = rf"({_AMOUNT})\s*(₽|RUB|руб\.?|USD|\$|EUR|€)" if field == "spend" else r"([0-9]{1,9})"
