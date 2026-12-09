@@ -1,6 +1,7 @@
 """The same saved Workspace rows become visible only to the explicitly linked actor."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -9,10 +10,11 @@ from sqlalchemy import delete, func, select
 from app.config import settings
 from app.db import get_session
 from app.main import app
+from app.marketing_copilot.api_contracts import Findings, Finding, Post, RoadmapSection, RunResponse, RunStatus, Strategy, StrategySection
 from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, EmailAuthProof, Project, User
 from app.models import WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.routers import web_shared_history as router
-from app.services import account_linking as links, email_auth, web_auth, workspace_results
+from app.services import account_linking as links, email_auth, web_auth, web_shared_history, web_telegram_archive, workspace_results
 from app.web_security import SESSION
 from app.web_workspace_dto import WebChatReply
 from tests.postgresql_support import mvp_database
@@ -23,6 +25,37 @@ PASSWORD = "fixture account password"
 BROWSER_PROOF = "fixture browser proof"
 BOT_TOKEN = "private fixture token"
 BOT_COLLECTION = "/internal/identity/linked-web-threads"
+
+
+def test_saved_strategy_preserves_research_calendar_funnel_and_post():
+    ordinary_section = StrategySection(text="Стратегия", items=["Базовое действие"])
+    strategy = Strategy(
+        **{key: ordinary_section for key in web_telegram_archive.STRATEGY_HEADINGS if key != "roadmap"},
+        roadmap=RoadmapSection(text="Календарь", items=[f"Неделя {week}. Действие" for week in range(1, 9)]),
+        funnel_report=["Стоимость записи — 600 ₽", "Стоимость визита — 800 ₽"],
+    )
+    run = RunResponse(
+        run_id="a" * 64, status=RunStatus.COMPLETED, strategy=strategy,
+        details=[
+            Findings(kind="market_analysis", findings=[
+                Finding(topic="Рынок", text="Наблюдение с источником", kind="OBSERVATION", confidence="MEDIUM"),
+            ]),
+            Post(headline="Образовательный пост", body="Текст публикации", cta="Оставьте заявку"),
+        ],
+    )
+    payload = run.model_dump(mode="json")
+    snapshot = SimpleNamespace(
+        kind="RUN", schema_version=run.schema_version, payload=payload,
+        payload_hash=workspace_results.canonical_hash(payload),
+    )
+
+    rendered = web_shared_history.saved_reply(snapshot)
+
+    assert "Неделя 8. Действие" in rendered
+    assert "Стоимость записи — 600 ₽" in rendered
+    assert "Стоимость визита — 800 ₽" in rendered
+    assert "Образовательный пост\n\nТекст публикации\n\nОставьте заявку" in rendered
+    assert "Наблюдение с источником" in rendered
 
 
 def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_database, configured, monkeypatch):

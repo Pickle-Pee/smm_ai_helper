@@ -116,8 +116,10 @@ async def brand(db, principal):
     )
 
 
-def findings_section(findings: Findings):
-    text = "\n\n".join(f"{row.topic}\n{row.text}" for row in findings.findings)
+def module_section(result: Findings | Post):
+    if isinstance(result, Post):
+        return "Публикация", "\n\n".join((result.headline, result.body, result.cta))
+    text = "\n\n".join(f"{row.topic}\n{row.text}" for row in result.findings)
     return "Выводы анализа", text
 
 
@@ -126,6 +128,8 @@ def graph_sections(run):
         for key, heading in STRATEGY_HEADINGS.items():
             part = getattr(run.strategy, key)
             yield heading, "\n\n".join([part.text, *part.items, *part.numeric_context])
+        if run.strategy.funnel_report:
+            yield "Расчёт по воронке", "\n".join(run.strategy.funnel_report)
     if run.experiments is not None:
         for index, experiment in enumerate(run.experiments.designs, start=1):
             yield f"Эксперимент {index}", "\n".join((
@@ -134,7 +138,7 @@ def graph_sections(run):
                 *experiment.minimum_required_inputs, *experiment.time_resource_constraints,
             ))
     for detail in run.details:
-        yield findings_section(detail)
+        yield module_section(detail)
     if run.limitations:
         yield "Ограничения", "\n".join(run.limitations)
 
@@ -149,9 +153,7 @@ def receipt_sections(source):
 
 def copilot_sections(stored):
     if isinstance(stored, ModuleResponse):
-        if isinstance(stored.result, Post):
-            return [("Публикация", "\n\n".join((stored.result.headline, stored.result.body, stored.result.cta)))]
-        return [findings_section(stored.result)]
+        return [module_section(stored.result)]
     if isinstance(stored, DirectResponse):
         calc = stored.calculation
         outputs = {"clicks": "Клики", "leads": "Лиды", "required_traffic": "Необходимый трафик", "required_budget": "Необходимый бюджет"}
