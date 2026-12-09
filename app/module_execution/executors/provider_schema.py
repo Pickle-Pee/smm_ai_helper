@@ -15,6 +15,10 @@ LISTS = ("anyOf", "oneOf", "allOf", "prefixItems")
 SINGLES = ("items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames")
 
 
+def has_enum_control_character(value: str) -> bool:
+    return any(ord(char) < 32 or ord(char) in {127, 0x2028, 0x2029} for char in value)
+
+
 def children(node, *, definitions=True):
     for key in MAPS:
         if not definitions and key in ("$defs", "definitions"):

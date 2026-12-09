@@ -43,8 +43,8 @@ def upstream(*results):
 
 
 class IntelligenceModel(FakeModel):
-    async def __call__(self, **kwargs):
-        raw = json.loads(await super().__call__(**kwargs))
+    def result(self, **kwargs):
+        raw = super().result(**kwargs)
         data = json.loads(kwargs["text"])
         # The inherited fake invokes mutate too early for structured additions.
         for statement in raw["outputs"]:
@@ -66,7 +66,7 @@ class IntelligenceModel(FakeModel):
             }]
         if getattr(self, "change", None):
             self.change(raw, data)
-        return json.dumps(raw)
+        return raw
 
 
 def run(req, change=None, model=None, site=None):
@@ -191,6 +191,35 @@ def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay(
     assert fields["MarketInterpretation"]["properties"]["kind"]["enum"] == ["HYPOTHESIS", "RECOMMENDATION"]
 
 
+def test_market_wire_requires_each_output_key_once_and_restores_canonical_result():
+    from jsonschema import Draft202012Validator, ValidationError
+
+    names = ("category_structure", "alternatives", "research_gaps.")
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=names)
+    model = IntelligenceModel()
+
+    def select(raw, data):
+        evidence_id, = data["external_market_observation_choices"]
+        raw["outputs"][1].update(kind="OBSERVATION",
+                                 text=data["external_market_observation_choices"][evidence_id][0],
+                                 evidence_ids=[evidence_id], parent_claim_ids=[])
+
+    result = run(req, select, model=model)
+    assert tuple(claim.declared_output_name for claim in result.normalized_result.claims) == names
+    call, = model.calls
+    schema = Draft202012Validator(call["response_schema"])
+    assert schema.schema["properties"]["outputs"]["required"] == list(names)
+    canonical = result_to_json(result)["payload"]
+    wire = {**canonical, "outputs": {statement["output_name"]: {
+        key: value for key, value in statement.items() if key != "output_name"
+    } for statement in canonical["outputs"]}}
+    schema.validate(wire)
+    # A provider cannot spend a second slot on alternatives at the expense of research_gaps.
+    wire["outputs"].pop("research_gaps.")
+    with pytest.raises(ValidationError, match="research_gaps"):
+        schema.validate(wire)
+
+
 def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
     req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
     model = IntelligenceModel()
@@ -209,6 +238,41 @@ def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
     assert "Reported category revenue is 100 million dollars." in allowed
     assert "Local businesses describe scheduling delays. Reported category revenue is 100 million dollars." in allowed
     assert fields["MarketObservation"]["properties"]["text"] == {"$ref": "#/$defs/MarketObservationQuote"}
+
+
+@pytest.mark.parametrize("multiline", [False, True])
+def test_market_observation_choices_bind_verbatim_option_to_matching_external_source(multiline):
+    supply = "A supplier fabricates brackets from customer drawings."
+    alternative = "A second supplier publishes its sheet metal fabrication process."
+    supplied = [
+        {"source_reference": "Supplier offer", "source_class": "EXTERNAL_PRIMARY",
+         "excerpt": f"{supply}\nQuotes depend on the drawings." if multiline else supply},
+        {"source_reference": "Industry analysis", "source_class": "EXTERNAL_SECONDARY",
+         "excerpt": alternative},
+    ]
+    req = request(ModuleId.MARKET_ANALYSIS, facts=(
+        fact("product_or_category", "Made-to-order brackets"),
+        fact("research", "Internal customer feedback"),
+        fact("market_sources", supplied),
+    ), outputs=("alternatives",))
+
+    def select(raw, data):
+        primary, secondary = [item["evidence_id"] for item in data["local_evidence"]
+                              if item["input_key"] == "market_sources"]
+        choices = data["external_market_observation_choices"]
+        assert set(choices) == {primary, secondary}
+        aliases = data.get("market_observation_quotes", {})
+        assert [aliases.get(value, value) for value in choices[primary]] == (
+            [f"{supply}\nQuotes depend on the drawings.", "Quotes depend on the drawings."]
+            if multiline else [supply]
+        )
+        assert [aliases.get(value, value) for value in choices[secondary]] == [alternative]
+        raw["outputs"][0].update(kind="OBSERVATION", text=choices[primary][0],
+                                 evidence_ids=[primary], parent_claim_ids=[])
+
+    result = run(req, select)
+    finding, = result.normalized_result.claims
+    assert finding.value == supplied[0]["excerpt"]
 
 
 def test_source_url_requires_capability_and_fake_safe_fetch():
