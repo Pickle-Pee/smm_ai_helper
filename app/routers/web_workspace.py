@@ -11,8 +11,10 @@ from app.db import get_session
 from app.services import web_workspace as threads
 from app.services import workspace_requests as requests
 from app.services import workspace_images as images
+from app.services import workspace_telegram_origins as telegram_origins
 from app.services.web_workspace_mentor import project_mentor
 from app.web_security import WebFailure, WebPrincipal, require_web_session
+from app.web_shared_history_dto import TelegramOrigin, TelegramOriginEligibility, TelegramOriginInput
 
 router = APIRouter(prefix="/v2", tags=["workspace"])
 DB = Annotated[AsyncSession, Depends(get_session)]
@@ -157,3 +159,21 @@ async def mentor_history(message_id: UUID, request: Request, db: DB, principal: 
 async def ask_mentor(message_id: UUID, body: dto.WorkspaceMentorQuestion, request: Request,
                      db: DB, principal: Principal) -> dto.MentorAnswerResult:
     return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "question", question=body)
+
+
+@router.get("/projects/{project_id}/telegram-origin")
+async def telegram_origin_preview(project_id: UUID, db: DB, principal: Principal,
+                                  source_public_id: str = Query(max_length=24)) -> TelegramOriginEligibility:
+    result = await telegram_origins.preview(db, principal, project_id, source_public_id)
+    await db.commit()
+    return result
+
+
+@router.post("/projects/{project_id}/telegram-origin")
+async def attach_telegram_origin(project_id: UUID, body: TelegramOriginInput, db: DB,
+                                 principal: Principal) -> TelegramOrigin:
+    if body.confirm is not True:
+        raise WebFailure(422, "invalid_request")
+    result = await telegram_origins.attach(db, principal, project_id, body.source_public_id)
+    await db.commit()
+    return result

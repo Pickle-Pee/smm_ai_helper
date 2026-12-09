@@ -284,6 +284,9 @@
           "usage": {
             "type": "boolean"
           },
+          "telegram_origin_continuation": {
+            "type": "boolean"
+          },
           "web_chat": {
             "type": "boolean"
           },

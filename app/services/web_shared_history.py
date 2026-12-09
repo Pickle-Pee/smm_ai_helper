@@ -9,7 +9,7 @@ from app.models import Membership, Organization, Project, User, WorkspaceMessage
 from app.services import organizations, telegram_brand_selection, web_telegram_archive, workspace_results
 from app.web_security import WebFailure
 from app.web_shared_history_dto import SharedMessage, SharedMessagePage, SharedThread, SharedThreadPage, TelegramShareState
-from app.web_shared_history_model import WorkspaceTelegramShare
+from app.web_shared_history_model import WorkspaceTelegramOrigin, WorkspaceTelegramShare
 from app.web_workspace_dto import WebChatReply
 
 
@@ -118,8 +118,10 @@ def shared_threads(scope):
     )
 
 
-def thread_view(thread):
-    return SharedThread(id=thread.id, title=(thread.title or "Новый диалог")[:160])
+async def thread_view(db, thread):
+    origin = await db.scalar(select(WorkspaceTelegramOrigin.id).where(WorkspaceTelegramOrigin.thread_id == thread.id))
+    return SharedThread(id=thread.id, title=(thread.title or "Новый диалог")[:160],
+                        source_channel="telegram" if origin is not None else "web")
 
 
 async def bot_threads(db, actor, project_id, limit, offset):
@@ -129,7 +131,7 @@ async def bot_threads(db, actor, project_id, limit, offset):
     query = shared_threads(scope).where(WorkspaceThread.project_id == project_id)
     rows = (await db.scalars(query.order_by(WorkspaceThread.updated_at.desc(), WorkspaceThread.id)
                             .offset(offset).limit(limit + 1))).all()
-    return SharedThreadPage(items=[thread_view(thread) for thread in rows[:limit]],
+    return SharedThreadPage(items=[await thread_view(db, thread) for thread in rows[:limit]],
                             next_offset=offset + limit if len(rows) > limit and offset + limit <= 10000 else None)
 
 
@@ -183,4 +185,4 @@ async def bot_messages(db, actor, thread_id, limit, before):
             items.append(SharedMessage(seq=seq, role="user", text=message.input_json["message"][:4000], source_channel=origin))
     previous = (rows[-1].seq if rows and await db.scalar(select(exists().where(sequence.c.seq < rows[-1].seq)))
                 else None)
-    return SharedMessagePage(thread=thread_view(thread), items=items, prev_before_seq=previous)
+    return SharedMessagePage(thread=await thread_view(db, thread), items=items, prev_before_seq=previous)

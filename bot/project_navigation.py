@@ -32,6 +32,7 @@ router.message.register(web_shared_history.web_threads, Command("webthreads"))
 router.message.register(web_shared_history.web_thread, Command("webthread"))
 router.message.register(web_shared_history.web_reply, Command("webreply"))
 router.message.register(web_shared_history.web_status, Command("webstatus"))
+router.message.register(web_shared_history.web_source, Command("websource"))
 context_router = Router(name="durable_project_context")
 NEW = "➕ Новый запрос"
 HISTORY = "📂 Проекты и история"

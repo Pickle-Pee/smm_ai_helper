@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from app.web_session_dto import DTO, Versioned
 from app.web_workspace_dto import RequestState
@@ -16,7 +16,7 @@ class TelegramShareState(Versioned):
 class SharedThread(DTO):
     id: UUID
     title: str
-    source_channel: Literal["web"] = "web"
+    source_channel: Literal["web", "telegram"] = "web"
 
 
 class SharedThreadPage(DTO):
@@ -47,3 +47,37 @@ class TelegramMessageState(DTO):
     message_id: UUID
     state: RequestState
     text: str | None
+
+
+class TelegramOrigin(Versioned):
+    id: UUID
+    origin_channel: Literal["telegram"] = "telegram"
+
+
+class TelegramOriginAuthor(DTO):
+    id: int
+    display_name: str | None
+
+
+class TelegramOriginMessage(DTO):
+    id: int
+    role: Literal["user", "assistant"]
+    text: str
+
+
+class TelegramOriginPage(Versioned):
+    thread_id: UUID
+    source_public_id: str
+    source_author: TelegramOriginAuthor
+    items: list[TelegramOriginMessage]
+    previous_before_id: int | None
+
+
+class TelegramOriginInput(DTO):
+    source_public_id: str = Field(max_length=24)
+    confirm: StrictBool
+
+
+class TelegramOriginEligibility(Versioned):
+    eligible: Literal[True] = True
+    thread_id: UUID | None

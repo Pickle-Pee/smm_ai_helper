@@ -73,17 +73,22 @@ async def _authorize_source_brand(db, principal, actor, kind, source):
             raise WebFailure(404, "not_found")
 
 
-async def conversation(db, principal, public_id):
-    actor = await linked_actor(db, principal)
+async def authorized_conversation(db, actor, public_id, *, allow_legacy=True):
     history = ProjectHistoryService(None)
     try:
         kind, _ = parse_public_id(public_id)
-        if kind not in {"legacy", "conversation"}:
+        if kind != "conversation" and not (kind == "legacy" and allow_legacy):
             raise WebFailure(404, "not_found")
         _, source = await history.authorize(db, actor, public_id, lock=True)
     except CopilotAPIError as exc:
         raise WebFailure(exc.status, exc.code) from None
-    rows = await history.conversation_messages(db, source, limit=51)
+    return source
+
+
+async def conversation(db, principal, public_id):
+    actor = await linked_actor(db, principal)
+    source = await authorized_conversation(db, actor, public_id)
+    rows = await ProjectHistoryService.conversation_messages(db, source, limit=51)
     messages = [
         ArchiveMessage(role=row.role, text=row.text[:4000])
         for row in reversed(rows[:50]) if row.role in {"user", "assistant"}

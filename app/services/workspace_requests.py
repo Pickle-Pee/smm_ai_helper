@@ -22,6 +22,7 @@ from app.services.workspace_execution import (
     approved_synthetic_submission, build_execution_context, has_synthetic_record, synthetic_record,
 )
 from app.web_security import WebFailure
+from app.web_shared_history_model import WorkspaceTelegramOrigin
 from app.workflows.schemas import StartImageRequest
 
 
@@ -274,6 +275,8 @@ async def thread_view(db, uid, thread, author, access, reader=None, *, materiali
                                    state=outcome.state, started_at=message.created_at)
     row = (thread, author, await results.last_seq(db, thread.id))
     base = threads.summary(row, uid)
+    if await db.scalar(select(WorkspaceTelegramOrigin.id).where(WorkspaceTelegramOrigin.thread_id == thread.id)):
+        base.origin_channel = "telegram"
     manage = can_manage_thread(uid, thread, access)
     permissions = dto.ThreadPermissions(
         can_submit=pointer is None and access.role in {"owner", "editor"} and access.status != "archived",

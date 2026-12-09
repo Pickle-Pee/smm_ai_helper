@@ -13,10 +13,11 @@ from app.security import require_actor
 from app.services import web_shared_history as service
 from app.services import workspace_requests, workspace_telegram_delegation as delegation
 from app.services import workspace_telegram_messages as telegram_messages
+from app.services import workspace_telegram_origins as telegram_origins
 from app.services.workspace_execution import WorkspaceAccessChanged
 from app.web_security import CACHE_CONTROL, WebFailure, WebPrincipal, require_web_session
 from app.web_shared_history_dto import SharedMessagePage, SharedThreadPage, TelegramMessageInput
-from app.web_shared_history_dto import TelegramMessageState, TelegramShareState
+from app.web_shared_history_dto import TelegramMessageState, TelegramOriginPage, TelegramShareState
 
 
 router = APIRouter(prefix="/v2/threads", tags=["shared-history"])
@@ -148,3 +149,18 @@ async def get_shared_message(thread_id: UUID, message_id: UUID, request: Request
     api = getattr(request.app.state, "copilot_api", None)
     reader = api.reader if api is not None else None
     return await bot_read(response, db, telegram_messages.delivery_result, actor, thread_id, message_id, reader)
+
+
+@router.get("/{thread_id}/telegram-origin")
+async def web_origin_history(thread_id: UUID, db: DB, principal: Principal, limit: int = Query(20, ge=1, le=50),
+                             before_id: int | None = Query(None, ge=1, lt=2**31)) -> TelegramOriginPage:
+    result = await telegram_origins.read_web(db, principal, thread_id, limit, before_id)
+    await db.commit()
+    return result
+
+
+@bot_router.get("/{thread_id}/telegram-origin")
+async def bot_origin_history(thread_id: UUID, response: Response, db: DB, actor: BotActor,
+                             limit: int = Query(20, ge=1, le=50),
+                             before_id: int | None = Query(None, ge=1, lt=2**31)) -> TelegramOriginPage:
+    return await bot_read(response, db, telegram_origins.read_bot, actor, thread_id, limit, before_id)
