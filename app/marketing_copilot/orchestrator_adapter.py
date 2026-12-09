@@ -5,6 +5,7 @@ from app.marketing_orchestrator.strategy import (
     explicit_audience_message_count, explicitly_requests_lead_definition, parse_calendar_weeks,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel
+from app.marketing_tools.strategy_resources import strategy_resource_limits
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
 
@@ -55,13 +56,16 @@ class OrchestratorAdapter:
         funnel_report = ()
         if decision.scenario_key == "strategy_builder_v1" and intent.funnel_metrics:
             funnel_report = tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
+        strategy = decision.scenario_key == "strategy_builder_v1"
+        weeks = explicit_calendar_weeks(intent) if strategy else None
+        limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel) if strategy else ()
         interpretation = RequestInterpretation(
             requested_output=intent.requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
             ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
-            calendar_weeks=explicit_calendar_weeks(intent) if decision.scenario_key == "strategy_builder_v1" else None,
+            calendar_weeks=weeks, resource_limits=limits,
             funnel_report=funnel_report,
             forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
             audience_message_count=(explicit_audience_message_count(message)

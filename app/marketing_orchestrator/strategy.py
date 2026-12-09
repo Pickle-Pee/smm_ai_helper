@@ -112,10 +112,11 @@ def normalize_competitors(values):
 EXPERIMENTS_DISABLED = "experiments_disabled"
 CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
 FUNNEL_REPORT = "strategy_actual_funnel_report"
+RESOURCE_LIMITS = "strategy_resource_limits"
 LEAD_DEFINITION = "strategy_qualified_lead_definition"
 LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
 AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
-_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
+_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
     "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
@@ -202,6 +203,16 @@ def strategy_funnel_report(packet):
     return values[0]
 
 
+def strategy_resource_report(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == RESOURCE_LIMITS]
+    if not values:
+        return ()
+    if len(values) != 1 or type(values[0]) is not tuple or not 1 <= len(values[0]) <= 4 or any(
+            type(line) is not str or not 1 <= len(line) <= 800 for line in values[0]):
+        raise ValueError("invalid strategy resource report")
+    return values[0]
+
+
 def strategy_topology(nodes, edges, limitations=()):
     """Validate both source and compiled graphs; returns research node identities.
 
@@ -241,6 +252,10 @@ def strategy_topology(nodes, edges, limitations=()):
             raise ValueError("qualified lead definition requires Virtual CMO decision triggers")
         if strategy_funnel_report(node.context_packet) and node.module_id is not ModuleId.VIRTUAL_CMO:
             raise ValueError("funnel report requires a Virtual CMO result")
+        if strategy_resource_report(node.context_packet) and (
+            node.module_id is not ModuleId.VIRTUAL_CMO or "resource_priorities" not in node.expected_outputs
+        ):
+            raise ValueError("resource limits require a Virtual CMO result")
         if requested_audience_message_count(node.context_packet) and node.module_id is not ModuleId.CREATOR:
             raise ValueError("audience messages require a Creator result")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
@@ -283,6 +298,10 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     if module is ModuleId.VIRTUAL_CMO and interpretation.funnel_report:
         additions.append(AuthorizedContextFact("strategy.funnel.actual", FUNNEL_REPORT, interpretation.funnel_report,
             source="server calculation over explicit historical request inputs", module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and interpretation.resource_limits:
+        additions.append(AuthorizedContextFact("strategy.resource.limits", RESOURCE_LIMITS, interpretation.resource_limits,
+            source="server arithmetic over explicit limits and the user-reported historical funnel",
+            module_relevance=frozenset({module})))
     if module is ModuleId.CREATOR:
         if not any(key(f) == "asset_format" for f in facts):
             additions.append(AuthorizedContextFact("strategy.creator.format", "asset_format", "text_post",

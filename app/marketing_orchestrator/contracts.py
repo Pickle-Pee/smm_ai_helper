@@ -170,6 +170,7 @@ class RequestInterpretation:
     qualified_lead_definition_requested: bool = False
     audience_message_count: int | None = None
     forward_requested_deliverables: bool = False
+    resource_limits: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
@@ -198,6 +199,10 @@ class RequestInterpretation:
             _strings(self.constraints, "constraints"),
         )
         object.__setattr__(self, "funnel_report", _strings(self.funnel_report, "funnel_report"))
+        object.__setattr__(self, "resource_limits", _strings(self.resource_limits, "resource_limits"))
+        if self.resource_limits and (self.scenario_key != "strategy_builder_v1" or len(self.resource_limits) > 4
+                                     or any(len(line) > 800 for line in self.resource_limits)):
+            raise _error("resource_limits", "requires a bounded strategy report")
         if self.funnel_report and (self.scenario_key != "strategy_builder_v1" or len(self.funnel_report) > 10):
             raise _error("funnel_report", "requires a bounded strategy report")
         if (self.requested_module is None) == (self.scenario_key is None):

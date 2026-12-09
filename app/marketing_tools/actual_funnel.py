@@ -155,10 +155,24 @@ def _values(text):
     return period.strip(), values, currency
 
 
+def _inconsistent_stages(values):
+    stages = [values[key] for cohort in _COHORT_STAGES for key in cohort if key in values]
+    return any(previous < following for previous, following in zip(stages, stages[1:]))
+
+
+def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:
+    """Return a cost and currency only for an internally consistent historical cohort."""
+    period, values, currency = _values(text)
+    if not period or not currency or not values.get("bookings") or not values.get("spend"):
+        return None
+    if _inconsistent_stages(values):
+        return None
+    return values["spend"] / values["bookings"], currency
+
+
 def analyze_actual_funnel(text, requested):
     period, values, currency = _values(text)
-    stages = [values[key] for cohort in _COHORT_STAGES for key in cohort if key in values]
-    inconsistent = any(previous < following for previous, following in zip(stages, stages[1:]))
+    inconsistent = _inconsistent_stages(values)
     known = "; ".join(f"{_FIELDS[field]} — {metric_number(value)}" + (f" {currency}" if field == "spend" else "")
                       for field, value in values.items())
     report = [f"Фактические данные · {period}: {known}."] if known else []

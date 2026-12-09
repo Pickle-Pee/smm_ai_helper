@@ -87,7 +87,8 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
         if ready_post:
             message += " Напиши короткий образовательный пост."
         if actuals:
-            message = f"{DENTISTRY_MESSAGE}\nБюджет: 60 000 ₽ на месяц.\nИсходные метрики: {DENTISTRY_ACTUALS}"
+            message = (f"{DENTISTRY_MESSAGE}\nБюджет: 60 000 ₽ на месяц.\n"
+                       f"Ограничения: Есть 20 дополнительных окон.\nИсходные метрики: {DENTISTRY_ACTUALS}")
         reported_funnel = DENTISTRY_ACTUALS if actuals else None
         metrics = (FunnelMetric.COST_PER_BOOKING, FunnelMetric.COST_PER_VISIT) if actuals else ()
         if audience_copy:
@@ -151,7 +152,12 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
             if actuals:
                 assert "Стоимость записи — 600 ₽" in rendered
                 assert "Стоимость состоявшегося визита — 800 ₽" in rendered
-                assert "60000 ₽" not in rendered
+                assert "12000 ₽" in public.strategy.resource_priorities.text
+                assert "48000 ₽" in public.strategy.resource_priorities.text
+                assert "600 ₽" in public.strategy.resource_priorities.text
+                assert all("12000 ₽" not in item and "48000 ₽" not in item for item in public.strategy.funnel_report)
+                assert "12000 ₽" in rendered
+                assert public == await GraphRunReader(mvp_database, graph).get(actor, run_id)
             elif audience_copy:
                 assert "Конверсия запроса в оценку стоимости — 50%" in rendered
                 assert "Конверсия оценки стоимости в оплаченный заказ — 50%" in rendered

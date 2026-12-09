@@ -6,7 +6,7 @@ import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
-    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, requested_calendar_weeks, requested_lead_definition,
+    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS, requested_calendar_weeks, requested_lead_definition,
 )
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
@@ -180,7 +180,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     def model_input_for(self, request, data, evidence, parents):
         data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
-                                         if fact["label"] not in {FUNNEL_REPORT, LEAD_DEFINITION}]
+                                         if fact["label"] not in {FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS}]
         if requested_lead_definition(request.context_packet):
             frames = [". ".join(label + "<observable criterion>" for label in labels) + "."
                       for labels in _LEAD_DEFINITION_LABELS]
@@ -291,7 +291,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     @staticmethod
     def business_facts(request):
-        return tuple(f for f in scoped_facts(request) if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION})
+        return tuple(f for f in scoped_facts(request)
+                     if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS})
 
     def build_result(self, request, output, evidence, parents):
         from .downstream_fidelity import (

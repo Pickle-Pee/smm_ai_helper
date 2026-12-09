@@ -73,7 +73,7 @@ def sources(result):
     return unique[:64]
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=()):
+def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=()):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
@@ -100,7 +100,14 @@ def module_presentation(result, *, calendar_weeks=None, funnel_report=()):
             if name == "roadmap" and calendar_weeks is not None:
                 items = [f"Неделя {week}. {action}" for week, action in enumerate(items, 1)]
             section = dto.RoadmapSection if name == "roadmap" else dto.StrategySection
-            sections[name] = section(text=statement.text, items=items,
+            summary = statement.text
+            if name == "resource_priorities" and resource_report:
+                combined = "\n\n".join((summary, *resource_report))
+                if len(combined) <= 4000:
+                    summary = combined
+                else:
+                    limits = list(dict.fromkeys((*resource_report, *limits)))[:64]
+            sections[name] = section(text=summary, items=items,
                 numeric_context=[quote_label(statement, item) for item in statement.numeric_context])
         return dto.Strategy(**sections, funnel_report=list(funnel_report), limitations=limits)
     if result.module_id is ModuleId.EXPERIMENTS:
