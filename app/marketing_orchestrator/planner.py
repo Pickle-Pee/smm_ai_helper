@@ -298,7 +298,8 @@ class MarketingOrchestratorPlanner:
             objective = (f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
                          if module is ModuleId.CREATOR else self._objective_for(module, interpretation))
             if module is ModuleId.VIRTUAL_CMO and (
-                    interpretation.calendar_weeks is not None or interpretation.ready_post_requested or interpretation.funnel_report):
+                    interpretation.calendar_weeks is not None or interpretation.ready_post_requested
+                    or interpretation.funnel_report or interpretation.qualified_lead_definition_requested):
                 objective += "\nRequested strategy deliverables: " + interpretation.requested_output
             nodes.append(PlanNode(node_id, module, objective, inputs,
                 descriptor.outputs, descriptor.quality_gate,
@@ -460,7 +461,7 @@ class MarketingOrchestratorPlanner:
     ) -> str:
         meaning = _stable_value(interpretation)
         # New deliverables affect graph identity through the resulting nodes and context.
-        for field in ("ready_post_requested", "calendar_weeks", "funnel_report"):
+        for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,

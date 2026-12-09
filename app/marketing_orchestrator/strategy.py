@@ -112,10 +112,34 @@ def normalize_competitors(values):
 EXPERIMENTS_DISABLED = "experiments_disabled"
 CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
 FUNNEL_REPORT = "strategy_actual_funnel_report"
+LEAD_DEFINITION = "strategy_qualified_lead_definition"
+LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
+_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
     "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
 ) for index, name in enumerate(names.split(), 1)}
+
+
+_LEAD_DEFINITION_REQUEST = re.compile(
+    r"(?:^|[.!?;\n]\s*|\b(?:и|and)\s+)(?:"
+    r"определи(?:те)?,?\s+(?:квалифицированн(?:ую\s+заявку|ый\s+лид)|"
+    r"что\s+считать\s+квалифицированн(?:ой\s+заявкой|ым\s+лидом))"
+    r"|(?:определи|сформулируй|укажи|предложи)(?:те)?\s+критерии\s+квалификации\s+(?:заяв\w+|лид\w+)"
+    r"|define\s+(?:what\s+counts\s+as\s+)?(?:a\s+)?qualified\s+(?:lead|inquiry))\b",
+    re.IGNORECASE,
+)
+
+
+def explicitly_requests_lead_definition(message: str) -> bool:
+    return bool(_LEAD_DEFINITION_REQUEST.search(message))
+
+
+def requested_lead_definition(packet) -> bool:
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == LEAD_DEFINITION]
+    if values and (len(values) != 1 or values[0] is not True):
+        raise ValueError("invalid qualified lead definition requirement")
+    return bool(values)
 
 
 def parse_calendar_weeks(phrase):
@@ -184,6 +208,9 @@ def strategy_topology(nodes, edges, limitations=()):
         calendar = requested_calendar_weeks(node.context_packet)
         if calendar is not None and (node.module_id is not ModuleId.VIRTUAL_CMO or "roadmap" not in node.expected_outputs):
             raise ValueError("calendar requirement needs a Virtual CMO roadmap")
+        if requested_lead_definition(node.context_packet) and (
+                node.module_id is not ModuleId.VIRTUAL_CMO or "decision_triggers." not in node.expected_outputs):
+            raise ValueError("qualified lead definition requires Virtual CMO decision triggers")
         if strategy_funnel_report(node.context_packet) and node.module_id is not ModuleId.VIRTUAL_CMO:
             raise ValueError("funnel report requires a Virtual CMO result")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
@@ -208,7 +235,7 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     packet = planner._context_packet(context, module, SCENARIO, (), interpretation.constraints)
     def select(facts):
         return tuple(f for f in facts if f.sensitivity is not Sensitivity.SECRET and nonempty(f.value)
-                     and key(f) not in {CALENDAR_WEEKS, FUNNEL_REPORT}
+                     and key(f) not in _STRATEGY_DELIVERABLE_KEYS
                      and (key(f) not in SOURCE_KEYS or (module is ModuleId.MARKET_ANALYSIS and key(f) in MARKET_KEYS)))
     packet = replace(packet, known_facts=select(packet.known_facts),
                      relevant_project_context=select(packet.relevant_project_context), evidence=(), upstream_findings=())
@@ -217,6 +244,9 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     if module is ModuleId.VIRTUAL_CMO and interpretation.calendar_weeks is not None:
         additions.append(AuthorizedContextFact("strategy.roadmap.weeks", CALENDAR_WEEKS, interpretation.calendar_weeks,
             source="explicit calendar horizon in the request", module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and interpretation.qualified_lead_definition_requested:
+        additions.append(AuthorizedContextFact("strategy.lead.definition", LEAD_DEFINITION, True,
+            source="explicit qualified lead definition in current request", module_relevance=frozenset({module})))
     if competitor is not None:
         additions.append(AuthorizedContextFact("strategy.competitor.source", "competitor_url", competitor,
             source="explicit scoped competitor_urls; unverified fetch target", module_relevance=frozenset({module})))

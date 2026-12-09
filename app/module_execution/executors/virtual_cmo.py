@@ -2,9 +2,12 @@
 from dataclasses import replace
 from copy import deepcopy
 import logging
+import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
-from app.marketing_orchestrator.strategy import CALENDAR_WEEKS, FUNNEL_REPORT, requested_calendar_weeks
+from app.marketing_orchestrator.strategy import (
+    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, requested_calendar_weeks, requested_lead_definition,
+)
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -19,7 +22,7 @@ from .numeric_grounding import (
     validate_numeric_context, context_attribution, numeric_quote_catalog,
     bind_numeric_context_citations,
 )
-from .claim_support import StrategyClaim, StoredNumericContext
+from .claim_support import StrategyClaim, StoredNumericContext, strategy_claim
 from .downstream_fidelity import FIDELITY_INSTRUCTION
 from .provider_language import language_projection, with_output_language
 from .numeric_diagnostics import observe
@@ -31,6 +34,36 @@ from .cmo_support_wire import (
 
 
 log = logging.getLogger(__name__)
+_LEAD_DEFINITION_LABELS = (
+    ("Предлагаемое определение. Кто — ", "Задача — ", "Подтверждение — "),
+    ("Proposed qualification. Who — ", "Need — ", "Confirmation — "),
+)
+_PLACEHOLDER = re.compile(
+    r"^(?:не\s+(?:ясно|определ\w+|извест\w+|указан\w+)|нет\s+(?:данных|информаци\w+)|"
+    r"(?:нужно|требуется)\s+уточн\w+|уточнить|определить|unknown|unclear|unspecified|tbd|"
+    r"no\s+(?:data|information)|to\s+be\s+(?:confirmed|defined)|define\s+later)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_definition(summary):
+    for heading, need, confirmation in _LEAD_DEFINITION_LABELS:
+        _, separator, definition = summary.rpartition(heading)
+        parts = definition.rstrip(".").split(". ")
+        if not separator or len(parts) != 3 or not parts[1].startswith(need) or not parts[2].startswith(confirmation):
+            continue
+        values = (parts[0], parts[1][len(need):], parts[2][len(confirmation):])
+        if all(re.search(r"[^\W\d_]", value) and not _PLACEHOLDER.match(value.strip()) for value in values):
+            return True
+    return False
+
+
+def qualified_lead_definition_delivered(result):
+    for claim in result.claims:
+        if claim.declared_output_name == "decision_triggers.":
+            strategy = strategy_claim(claim.value)
+            return strategy is not None and _has_definition(strategy.summary)
+    return False
 
 
 class VirtualCMOExecutor(IntelligenceExecutor):
@@ -147,7 +180,19 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     def model_input_for(self, request, data, evidence, parents):
         data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
-                                         if fact["label"] != FUNNEL_REPORT]
+                                         if fact["label"] not in {FUNNEL_REPORT, LEAD_DEFINITION}]
+        if requested_lead_definition(request.context_packet):
+            frames = [". ".join(label + "<observable criterion>" for label in labels) + "."
+                      for labels in _LEAD_DEFINITION_LABELS]
+            data["lead_definition_requirement"] = (
+                "Keep the decision trigger summary and items. Append the provided frame to the end of the "
+                "text field of the decision trigger output, using the frame for the answer language. Write concrete "
+                "checks against the supplied audience and scope of the offer. Say what the lead must "
+                "confirm in the inquiry or initial conversation. Propose a working definition for this "
+                "campaign; do not claim these are existing business rules or promise future work on "
+                "the definition. Keep all existing quantitative and evidence rules."
+            )
+            data["lead_definition_frames"] = frames
         horizon = requested_calendar_weeks(request.context_packet)
         if horizon is not None:
             data = {**data, "requested_calendar_weeks": horizon,
@@ -246,7 +291,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     @staticmethod
     def business_facts(request):
-        return tuple(f for f in scoped_facts(request) if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT})
+        return tuple(f for f in scoped_facts(request) if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION})
 
     def build_result(self, request, output, evidence, parents):
         from .downstream_fidelity import (

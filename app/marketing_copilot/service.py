@@ -133,7 +133,7 @@ class MarketingCopilotService:
             duration = explicit_calendar_weeks(intent)
             if duration is not None and not 1 <= duration <= 12:
                 return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
-        interpretation, scoped = self.adapter.adapt(decision, context)
+        interpretation, scoped = self.adapter.adapt(decision, context, message=request.message)
         try:
             plan = self.planner.plan(interpretation, scoped)
         except InvalidInterpretationError:

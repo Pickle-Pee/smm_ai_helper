@@ -1,6 +1,7 @@
 """Deterministic public projections of fully accepted results; no model calls."""
 from urllib.parse import urlsplit, urlunsplit
 
+from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
@@ -116,6 +117,7 @@ COVERAGE_MESSAGES = {
     "only_one_competitor_analyzed": "Only one competitor was analyzed.",
     "economics_unavailable": "Economics are unavailable; profitability and affordability remain unknown.",
     "experiments_disabled": "Experiments are temporarily disabled.",
+    LEAD_DEFINITION_MISSING: "The requested qualified lead definition is missing.",
 }
 
 

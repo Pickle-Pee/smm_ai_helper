@@ -75,7 +75,7 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
         if horizon:
             message += f" на {horizon} при 3 часах в неделю."
         if ready_post:
-            message += " Напиши короткий образовательный пост и определи квалифицированную заявку."
+            message += " Напиши короткий образовательный пост."
         if actuals:
             message = f"{DENTISTRY_MESSAGE}\nБюджет: 60 000 ₽ на месяц.\nИсходные метрики: {DENTISTRY_ACTUALS}"
         copilot = build_marketing_copilot_service(
