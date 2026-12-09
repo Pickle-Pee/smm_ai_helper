@@ -26,8 +26,12 @@ MAX_INPUT_TOKEN_ESTIMATE = 50_000
 # Keep the ordinary request bounds and use a separate reviewed price for this envelope.
 MAX_COMPILED_WIRE_BYTES = 160_000
 MAX_COMPILED_INPUT_TOKEN_ESTIMATE = 162_000
+MAX_VIRTUAL_CMO_WIRE_BYTES = 200_000
+MAX_VIRTUAL_CMO_INPUT_TOKEN_ESTIMATE = 202_000
+# GPT-6 Luna Standard, 202k uncached input and 16k output plus 10% regional premium.
+MIN_VIRTUAL_CMO_EXPANDED_MICROUSD = 32_000
 MAX_OUTPUT_TOKENS = 16_000
-_TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text"}
+_TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text", "service_tier"}
 _IMAGE_FIELDS = {"model", "prompt", "size", "quality", "response_format"}
 log = logging.getLogger(__name__)
 
@@ -130,6 +134,14 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
             if scoped_module and (compiled_module or output_budget is ModuleOutputBudget.POSITIONING_VERIFICATION):
                 wire_limit = MAX_COMPILED_WIRE_BYTES
                 input_limit = MAX_COMPILED_INPUT_TOKEN_ESTIMATE
+        if "service_tier" in payload:
+            if not (compiled_module and output_budget is ModuleOutputBudget.VIRTUAL_CMO
+                    and payload.get("model") == "gpt-6-luna" and payload["service_tier"] == "default"):
+                raise StagingProviderDenied("Staging service tier rejected")
+            reserved = settings.WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD.get("gpt-6-luna", 0)
+            if reserved >= MIN_VIRTUAL_CMO_EXPANDED_MICROUSD:
+                wire_limit = MAX_VIRTUAL_CMO_WIRE_BYTES
+                input_limit = MAX_VIRTUAL_CMO_INPUT_TOKEN_ESTIMATE
         if "reasoning" in payload and payload["reasoning"] != {"effort": "low"}:
             if not (compiled_module and output_budget is ModuleOutputBudget.MARKET_ANALYSIS
                     and payload.get("model") == "gpt-6-luna"

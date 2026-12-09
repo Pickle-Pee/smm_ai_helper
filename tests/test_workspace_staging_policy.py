@@ -387,3 +387,36 @@ def test_staging_bounds_the_independent_positioning_verifier_like_a_compiled_mod
         with pytest.raises(policy.StagingProviderDenied, match="byte limit"):
             policy.validate_staging_payload(endpoint, payload, policy.MAX_COMPILED_WIRE_BYTES + 1,
                                             output_budget=budget)
+
+
+def test_staging_full_strategy_packet_requires_standard_pricing_and_a_matching_reservation(reviewed, monkeypatch):
+    from app.model_generation_policy import ModuleOutputBudget
+
+    model = "gpt-6-luna"
+    monkeypatch.setattr(settings, "DEFAULT_TEXT_MODEL_HARD", model)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {model})
+    payload = {
+        **reviewed, "model": model, "max_output_tokens": 16_000,
+        "input": [{"role": "system", "content": "<!-- EXPERT_CORE:1.0.0 -->"},
+                  {"role": "user", "content": "Synthetic approved graph. " + "x" * 196_000}],
+        "text": {"format": {"type": "json_schema", "name": "module_output", "strict": True,
+                             "schema": {"type": "object", "properties": {}, "additionalProperties": False}}},
+        "service_tier": "default",
+    }
+    endpoint = f"{policy.OFFICIAL_BASE}/responses"
+    body = httpx.Request("POST", endpoint, json=payload).content
+    cmo = ModuleOutputBudget.VIRTUAL_CMO
+    with provider_admission(allowed_scope, workspace=True, synthetic=True):
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 30_000})
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, len(body), output_budget=cmo)
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {model: 32_000})
+        for tier in ("priority", "auto"):
+            with pytest.raises(policy.StagingProviderDenied):
+                policy.validate_staging_payload(endpoint, {**payload, "service_tier": tier}, len(body),
+                                                output_budget=cmo)
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, len(body), output_budget=ModuleOutputBudget.MARKET_ANALYSIS)
+        assert policy.validate_staging_payload(endpoint, payload, len(body), output_budget=cmo) == "text"
+        with pytest.raises(policy.StagingProviderDenied):
+            policy.validate_staging_payload(endpoint, payload, 200_001, output_budget=cmo)
