@@ -5,7 +5,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
-from app.marketing_copilot.api_contracts import RunResponse
 from app.models import Membership, Organization, Project, User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import organizations, telegram_brand_selection, web_telegram_archive, workspace_results
 from app.web_security import WebFailure
@@ -149,7 +148,7 @@ def saved_reply(snapshot):
         return None
     if isinstance(decoded, WebChatReply):
         return decoded.reply[:4000]
-    if isinstance(decoded, RunResponse):
+    if snapshot.kind == "RUN":
         sections = list(web_telegram_archive.graph_sections(decoded))
     else:
         sections = web_telegram_archive.copilot_sections(decoded)
