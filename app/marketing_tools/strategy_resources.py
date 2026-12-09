@@ -19,7 +19,7 @@ _VISIT_COUNTS = {"одного": 1, "двух": 2, "трех": 3, "трёх": 3,
 
 @dataclass(frozen=True)
 class StrategyResources:
-    budget: tuple[Decimal, str] | None = None
+    budget: tuple[Decimal, str | None] | None = None
     weekly_hours: Decimal | None = None
     booking_capacity: int | None = None
     weekly_visits: int | None = None
@@ -60,7 +60,8 @@ def _booking_cap(budget, windows, actual_funnel):
 
 def strategy_schedule_terms(resources, actual_funnel, requirements, *, fixed_split, pilot_channels):
     spend, currency = None, None
-    if resources.budget and not fixed_split and {"channel_pilot", "budget_allocation"}.intersection(requirements):
+    if (resources.budget and resources.budget[1] is not None and not fixed_split
+            and {"channel_pilot", "budget_allocation"}.intersection(requirements)):
         ceiling, currency = resources.budget
         benchmark = (_booking_cap(resources.budget, resources.booking_capacity, actual_funnel)
                      if resources.booking_capacity is not None else None)
@@ -118,7 +119,7 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
     budget, windows = resources.budget, resources.booking_capacity
     if budget is not None:
         amount, currency = budget
-        line = f"Общий лимит — {metric_number(amount)} {currency}."
+        line = f"Общий лимит — {metric_number(amount)} {currency}." if currency else "Платный бюджет отсутствует."
         if windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None:
             cap, historical_cost = pilot
             cap = cap.quantize(Decimal("0.01"), rounding=ROUND_DOWN)

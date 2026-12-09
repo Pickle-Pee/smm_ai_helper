@@ -28,6 +28,7 @@ _QUESTIONS = {
     "pilot_channels": "Укажите, сколько каналов нужно выбрать для пилота.",
 }
 _RANGE_BEFORE = re.compile(r"(?:[0-9]\s*[–—−-]\s*|[-−])$")
+_BUDGET_PERIOD = re.compile(r"\s+(?:на|for|over)\s+([^;,.!?]{2,36})[.!?]?\s*$", re.IGNORECASE)
 
 
 class ResourceQuote(_StrictContract):
@@ -73,10 +74,37 @@ class StrategyEvidence(_StrictContract):
     ambiguities: tuple[ResourceField, ...] = Field(default=(), max_length=7)
     deliverables: tuple[StrategyDeliverable, ...] = Field(default=(), max_length=8)
     fixed_allocations: tuple[ResourceText, ...] = Field(default=(), max_length=5)
+    withhold_proposed_split: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def grounded(self, message):
+        """Mask invalid provider excerpts before persistence, retaining affected input slots."""
+        fields = {}
+        ambiguities = set(self.ambiguities)
+        for field in _FIELDS:
+            supplied = getattr(self, field)
+            kept = tuple(candidate for candidate in supplied if _grounded_quote(message, candidate))
+            if len(kept) != len(supplied):
+                ambiguities.add(field)
+            fields[field] = kept
+        deliverables = []
+        for item in self.deliverables:
+            if not any(_literal_matches(message, item.source)):
+                continue
+            if item.count is not None and (item.kind != "channel_pilot"
+                    or not any(_literal_matches(item.source, item.count))):
+                if item.kind == "channel_pilot":
+                    ambiguities.add("pilot_channels")
+                item = item.model_copy(update={"count": None})
+            deliverables.append(item)
+        fixed = tuple(clause for clause in self.fixed_allocations if any(_literal_matches(message, clause)))
+        return self.model_copy(update={**fields, "deliverables": tuple(deliverables),
+            "ambiguities": tuple(field for field in _QUESTIONS if field in ambiguities), "fixed_allocations": fixed,
+            "withhold_proposed_split": self.withhold_proposed_split or len(fixed) != len(self.fixed_allocations)})
 
     def resolve(self, message, actual_funnel) -> ResolvedStrategyEvidence:
         values = {}
         missing = set(self.ambiguities)
+        budget_periods = set()
         history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
         for field in _FIELDS:
             candidates = getattr(self, field)
@@ -86,12 +114,15 @@ class StrategyEvidence(_StrictContract):
                 quantities = list(_literal_matches(candidate.source, candidate.quantity))
                 if not excerpts or not quantities or candidate.quantity != candidate.quantity.strip():
                     raise CopilotContractError("Strategy resources must be literal request excerpts")
-                if not any(
-                    not _RANGE_BEFORE.search(candidate.source[:quantity.start()])
-                    and all(not (excerpt.start() + quantity.start() < end and excerpt.start() + quantity.end() > start)
-                            for start, end in history_ranges)
-                    for excerpt in excerpts for quantity in quantities
-                ):
+                current_quantities = [quantity for quantity in quantities if any(
+                    all(not (excerpt.start() + quantity.start() < end and excerpt.start() + quantity.end() > start)
+                        for start, end in history_ranges) for excerpt in excerpts
+                )]
+                if not current_quantities:
+                    continue
+                current_quantities = [quantity for quantity in current_quantities
+                                      if not _RANGE_BEFORE.search(candidate.source[:quantity.start()])]
+                if not current_quantities:
                     missing.add(field)
                     continue
                 parsed = parse_resource_quantity(field, candidate.quantity)
@@ -99,6 +130,11 @@ class StrategyEvidence(_StrictContract):
                     missing.add(field)
                 else:
                     resolved.add(parsed)
+                    if field == "budget" and any(item.kind == "channel_pilot" for item in self.deliverables):
+                        for quantity in current_quantities:
+                            period = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
+                            if period and (weeks := parse_resource_quantity("pilot_weeks", period[1])) is not None:
+                                budget_periods.add(weeks)
             if len(resolved) > 1:
                 missing.add(field)
             if len(resolved) == 1 and field not in missing:
@@ -115,8 +151,17 @@ class StrategyEvidence(_StrictContract):
         if any(not list(_literal_matches(message, clause)) for clause in self.fixed_allocations):
             raise CopilotContractError("Fixed allocations must be literal request excerpts")
         deliverables = {(item.kind, item.source): item for item in self.deliverables}
+        if "budget" in values and budget_periods and "pilot_weeks" not in missing:
+            if "pilot_weeks" in values:
+                budget_periods.add(values["pilot_weeks"])
+            if len(budget_periods) == 1:
+                values["pilot_weeks"] = budget_periods.pop()
+            else:
+                values.pop("pilot_weeks", None)
+                missing.add("pilot_weeks")
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
-                                        tuple(field for field in _QUESTIONS if field in missing), bool(self.fixed_allocations))
+                                        tuple(field for field in _QUESTIONS if field in missing),
+                                        bool(self.fixed_allocations) or self.withhold_proposed_split)
 
 
 def _literal_matches(text, excerpt):
@@ -125,3 +170,9 @@ def _literal_matches(text, excerpt):
     start = r"(?<!\w)" if excerpt[0].isalnum() else ""
     end = r"(?!\w)" if excerpt[-1].isalnum() else ""
     return re.finditer(start + re.escape(excerpt) + end, text)
+
+
+def _grounded_quote(message, candidate):
+    return (candidate.quantity == candidate.quantity.strip()
+            and any(_literal_matches(message, candidate.source))
+            and any(_literal_matches(candidate.source, candidate.quantity)))

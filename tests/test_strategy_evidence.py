@@ -91,7 +91,7 @@ def test_conflicting_values_are_not_replaced_with_history_or_other_possible_valu
     assert not result.report(HISTORY)
     source = "24 000 ₽ расходов и 40 записей"
     result = StrategyEvidence(budget=quote(source, "24 000 ₽")).resolve(HISTORY, HISTORY)
-    assert result.missing == ("budget",)
+    assert not result.missing
     assert not result.report(HISTORY)
 
 
@@ -101,6 +101,32 @@ def test_untrusted_or_truncated_quantity_never_enters_a_plan():
         StrategyEvidence(budget=quote(source, "250 EUR")).resolve(source, None)
     with pytest.raises(CopilotContractError):
         StrategyEvidence(budget=quote("Выделено 300 EUR.", "300 EUR")).resolve(source, None)
+    grounded = StrategyEvidence(budget=quote(source, "250 EUR")).grounded(source)
+    assert grounded.budget == ()
+    assert grounded.resolve(source, None).missing == ("budget",)
+
+
+def test_unfunded_paid_promotion_is_zero_without_asserting_a_currency():
+    source = "Платного бюджета нет. На контент есть три часа каждую неделю."
+    evidence = StrategyEvidence(budget=quote(source, "Платного бюджета нет"),
+        weekly_hours=quote(source, "три часа каждую неделю"))
+    result = evidence.resolve(source, None)
+    assert not result.missing
+    assert result.resources.budget == (Decimal(0), None)
+    assert result.report(None)[0] == "Платный бюджет отсутствует."
+    assert result.schedule(None, ("channel_pilot",)).spending_limit is None
+
+
+def test_pilot_period_in_current_budget_wins_over_historical_pilot_excerpt():
+    history = "Пилот за 6 недель: 12 запросов, 6 оценок стоимости, 3 оплаченных заказа."
+    budget = "На ближайший пилот выделено 20000 ₽ на восемь недель."
+    channels = "Выбери два канала продвижения для пилота."
+    evidence = StrategyEvidence(budget=quote(budget, "20000 ₽"), pilot_weeks=quote(history, "6 недель"),
+        deliverables=(StrategyDeliverable(kind="channel_pilot", source=channels, count="два канала"),))
+    result = evidence.resolve("\n".join((history, budget, channels)), history)
+    assert not result.missing
+    assert result.resources.pilot_weeks == 8
+    assert result.schedule(history, ("channel_pilot",)).pilot_weeks == 8
 
 
 def test_interpreter_uses_one_call_and_preserves_legacy_persisted_contract():

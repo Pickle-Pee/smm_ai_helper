@@ -124,8 +124,13 @@ Extract current operating limits for this requested plan in any order or phrasin
 total available spending with currency (budget), available hours per week (weekly_hours),
 free appointment capacity (booking_capacity), maximum visits per week (weekly_visits),
 the requested week-by-week calendar length (calendar_weeks), and the explicitly stated
-pilot length in weeks (pilot_weeks). A budget period is a pilot period only when both
-refer to the same campaign. Preserve zero. Never use a past result, a desired result,
+pilot length in weeks (pilot_weeks). Include each stated limit even when the user does
+not explicitly ask to calculate it. A budget period is a pilot period only when both
+refer to the same campaign. For "20 000 ₽ на 8 недель", copy the full budget clause
+as source and quote "20 000 ₽" and "8 недель" in their respective slots. An explicit
+statement of no paid budget (such as "Платного бюджета нет") is zero spend. Copy
+that complete expression into budget without guessing currency or marking it ambiguous.
+Never use a past result, a desired result,
 a hypothetical alternative or a proposed allocation as an available resource.
 Each value is a source and quantity pair. Source is a verbatim contiguous clause or
 sentence from the current input showing the role and scope of the value. Quantity is
@@ -140,11 +145,16 @@ In deliverables, cite literal clauses explicitly requesting budget allocation,
 scheduled work by week, role-specific acquisition, a concrete channel pilot, or
 success or stop criteria using the corresponding schema kind. Select a requirement
 only when the user asks for it. Never add proposal amounts or channel choices here.
+When the user asks how to reach separate audiences or professional roles with distinct
+channels, messages or next actions, use role_acquisition even when the word "lead"
+is absent. Extract available appointment or service slots from current statements
+such as "В расписании осталось двадцать свободных окон" even next to other limits.
 For channel_pilot, copy the contiguous channel count with its noun into count if
 explicitly given (for example, "два канала"). For other requirements return null.
 In fixed_allocations include only current clauses explicitly imposing per-channel or
 per-action amounts, proportions, restrictions or reserved spend. Leave it empty when
 the user asks for a proposed split and has delegated the allocation.
+Return withhold_proposed_split=false. The server may apply that flag after checking your quotes.
 """
 
 
@@ -175,7 +185,8 @@ class MarketingIntentInterpreter:
             instruction += _WORKSPACE_CONTINUATION_INSTRUCTION
         result = await self._interpret(text, ProviderInterpretedRequest, instruction)
         return validate_interpreted_request(InterpretedRequest(
-            intent=result.intent, projection=result.projection.to_internal(text), strategy=result.strategy,
+            intent=result.intent, projection=result.projection.to_internal(text),
+            strategy=result.strategy.grounded(text) if result.strategy is not None else None,
         ), text)
 
     async def _interpret(self, text, contract, instruction):

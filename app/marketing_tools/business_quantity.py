@@ -49,6 +49,12 @@ _UNITS = {
 }
 
 
+_NO_PAID_BUDGET = re.compile(
+    r"(?:платного бюджета нет|нет платного бюджета|бюджета на платн(?:ое продвижение|ую рекламу) нет"
+    r"|без (?:платной рекламы|платного бюджета)|(?:no|zero) (?:paid|advertising|ad) budget)"
+)
+
+
 def _normalized(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё", "е").split())
 
@@ -79,6 +85,8 @@ def _number(text):
 def parse_resource_quantity(field, quote):
     text = re.sub(rf"^{_QUALIFIER}", "", _normalized(quote)).strip()
     if field == "budget":
+        if _NO_PAID_BUDGET.fullmatch(text.rstrip(".")):
+            return Decimal(0), None
         currencies = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, reverse=True))
         match = re.fullmatch(rf"(.+?)\s*({currencies})\.?", text)
         if match:
