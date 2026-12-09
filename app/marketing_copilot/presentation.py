@@ -73,14 +73,27 @@ def sources(result):
     return unique[:64]
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=()):
+def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(),
+                        operating_requirements=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
         return dto.Post(**wire.post.model_dump(), limitations=limits)
     if result.module_id is ModuleId.VIRTUAL_CMO:
+        from app.marketing_tools.strategy_resources import labelled_plan_items, proposed_allocations, proposed_weekly_time
+
         stored = {c.declared_output_name: strategy_claim(c.value) for c in result.normalized_result.claims}
+        weekly_time = None
+        if operating_schedule is not None:
+            weekly_time = proposed_weekly_time(operating_schedule)
+            if operating_schedule.pilot_weeks is not None:
+                resource_report = (*resource_report, f"Длительность пилота — {operating_schedule.pilot_weeks} нед.")
+            if operating_schedule.spending_limit is not None:
+                output_name = "strategic_bets" if "channel_pilot" in operating_requirements else "resource_priorities"
+                spend_items = next((statement.items for statement in wire.outputs
+                                    if statement.output_name == output_name), ())
+                resource_report = (*resource_report, *proposed_allocations(operating_schedule, labelled_plan_items(spend_items)))
         labels = {
             "site_claim": "На сайте заявлено (не подтверждено владельцем)",
             "supplied_context": "Предоставленный контекст (не независимо проверенный факт)",
@@ -99,6 +112,11 @@ def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resour
             items = statement.items
             if name == "roadmap" and calendar_weeks is not None:
                 items = [f"Неделя {week}. {action}" for week, action in enumerate(items, 1)]
+                if weekly_time:
+                    items = [
+                        f"Неделя {week}. {weekly_time}" if operating_schedule.weekly_hours == "0" else f"{item}\n{weekly_time}"
+                        for week, item in enumerate(items, 1)
+                    ]
             section = dto.RoadmapSection if name == "roadmap" else dto.StrategySection
             summary = statement.text
             if name == "resource_priorities" and resource_report:

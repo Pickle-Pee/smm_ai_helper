@@ -1,0 +1,151 @@
+"""Reproduce the resource parser's blind spots with independent current-plan requests."""
+import asyncio
+import json
+from decimal import Decimal
+
+import pytest
+
+from app.marketing_copilot.context_projection import InterpretedRequest
+from app.marketing_copilot.contracts import CopilotContractError, IntentKind, MarketingIntent
+from app.marketing_copilot.interpreter import MarketingIntentInterpreter
+from app.marketing_copilot.strategy_evidence import ResourceQuote, StrategyDeliverable, StrategyEvidence
+from app.marketing_tools.strategy_resources import StrategyResources, proposed_allocations, proposed_weekly_time
+
+
+HISTORY = "Прошлый месяц по одному платному каналу: 24 000 ₽ расходов и 40 записей, из них 30 состоявшихся визитов."
+
+
+def quote(source, quantity):
+    return (ResourceQuote(source=source, quantity=quantity),)
+
+
+PARAPHRASES = [
+    ("На предстоящий месяц можем выделить шестьдесят тысяч рублей.",
+     "шестьдесят тысяч рублей", "budget", (Decimal("60000"), "₽")),
+    ("Потолок на продвижение — 60\u202f000 RUB.", "60\u202f000 RUB", "budget", (Decimal("60000"), "₽")),
+    ("We can use EUR 600.50 for this promotion.", "EUR 600.50", "budget", (Decimal("600.50"), "EUR")),
+    ("Set aside no more than US$ 1,200.50.", "US$ 1,200.50", "budget", (Decimal("1200.50"), "USD")),
+    ("В этот раз до 60 тыс. руб. на рекламу.", "до 60 тыс. руб.", "budget", (Decimal("60000"), "₽")),
+    ("Работать над каналом могу три часа каждую неделю.", "три часа каждую неделю", "weekly_hours", Decimal("3")),
+    ("Подготовку ограничим 2,5 ч/нед.", "2,5 ч/нед.", "weekly_hours", Decimal("2.5")),
+    ("I have 3h/week for this project.", "3h/week", "weekly_hours", Decimal("3")),
+    ("В расписании после переноса будет двадцать свободных окон.", "двадцать свободных окон", "booking_capacity", 20),
+    ("There are twenty-one free appointment slots.", "twenty-one free appointment slots", "booking_capacity", 21),
+    ("В неделю потянем не более двух выездов в неделю.", "не более двух выездов в неделю", "weekly_visits", 2),
+    ("Keep it to two on-site visits each week.", "two on-site visits each week", "weekly_visits", 2),
+    ("Оформи календарь действий на восемь недель.", "восемь недель", "calendar_weeks", 8),
+    ("Run the pilot for six weeks.", "six weeks", "pilot_weeks", 6),
+    ("На платное продвижение утверждено 0 ₽.", "0 ₽", "budget", (Decimal("0"), "₽")),
+]
+
+
+@pytest.mark.parametrize(("source", "quantity", "field", "expected"), PARAPHRASES)
+@pytest.mark.parametrize("position", ("before", "after"))
+def test_resource_paraphrases_ignore_paragraph_order(source, quantity, field, expected, position):
+    request = "Подготовь план для студии керамики. Сравнение прошлого периода:"
+    paragraphs = (source, request, HISTORY) if position == "before" else (request, HISTORY, source)
+    evidence = StrategyEvidence(**{field: quote(source, quantity)})
+    result = evidence.resolve("\n\n".join(paragraphs), HISTORY)
+    assert not result.missing
+    assert result.resources == StrategyResources(**{field: expected})
+
+
+def test_multiple_current_resources_keep_history_and_forecast_separate():
+    budget = "На следующий цикл выделено шестьдесят тысяч рублей."
+    time = "Работаем три часа каждую неделю."
+    windows = "Осталось двадцать свободных окон."
+    duration = "Разложи работу на восемь недель."
+    evidence = StrategyEvidence(
+        budget=quote(budget, "шестьдесят тысяч рублей"), weekly_hours=quote(time, "три часа каждую неделю"),
+        booking_capacity=quote(windows, "двадцать свободных окон"), calendar_weeks=quote(duration, "восемь недель"),
+    )
+    result = evidence.resolve("\n".join((HISTORY, time, duration, windows, budget)), HISTORY)
+    report = " ".join(result.report(HISTORY))
+    for expected in ("60000 ₽", "12000 ₽", "48000 ₽", "600 ₽", "24 ч", "Свободные окна — 20"):
+        assert expected in report
+    assert "не прогнозирует" in report
+    assert "12000" not in " ".join(result.report(HISTORY.replace("₽", "USD")))
+
+
+@pytest.mark.parametrize(("source", "quantity", "field"), [
+    ("Выделено 400 долларов либо 500.", "400 долларов либо 500", "budget"),
+    ("Бюджет на запуск 60 тысяч.", "60 тысяч", "budget"),
+    ("Хватит 3–5 часов в неделю.", "5 часов в неделю", "weekly_hours"),
+    ("Хватит от трёх до пяти часов в неделю.", "от трёх до пяти часов в неделю", "weekly_hours"),
+    ("Лимит -5 часов в неделю указан ошибочно.", "5 часов в неделю", "weekly_hours"),
+    ("Прошу календарь на 14 недель.", "14 недель", "calendar_weeks"),
+])
+def test_unresolved_limit_requests_concrete_clarification(source, quantity, field):
+    result = StrategyEvidence(**{field: quote(source, quantity)}).resolve(source, None)
+    assert result.missing == (field,)
+    assert len(result.questions) == 1
+    assert getattr(result.resources, field) is None
+
+
+def test_conflicting_values_are_not_replaced_with_history_or_other_possible_values():
+    current = "На этот пилот выделено 60000 ₽."
+    other = "Для того же пилота подтверждено 35000 ₽."
+    evidence = StrategyEvidence(budget=(*quote(current, "60000 ₽"), *quote(other, "35000 ₽")))
+    result = evidence.resolve("\n".join((current, HISTORY, other)), HISTORY)
+    assert result.missing == ("budget",)
+    assert not result.report(HISTORY)
+    source = "24 000 ₽ расходов и 40 записей"
+    result = StrategyEvidence(budget=quote(source, "24 000 ₽")).resolve(HISTORY, HISTORY)
+    assert result.missing == ("budget",)
+    assert not result.report(HISTORY)
+
+
+def test_untrusted_or_truncated_quantity_never_enters_a_plan():
+    source = "Выделено 1250 EUR."
+    with pytest.raises(CopilotContractError):
+        StrategyEvidence(budget=quote(source, "250 EUR")).resolve(source, None)
+    with pytest.raises(CopilotContractError):
+        StrategyEvidence(budget=quote("Выделено 300 EUR.", "300 EUR")).resolve(source, None)
+
+
+def test_interpreter_uses_one_call_and_preserves_legacy_persisted_contract():
+    source = "Выбери каналы и предложи бюджет теста. Лимит составляет 1200 EUR."
+    intent = MarketingIntent(kind=IntentKind.MARKETING_STRATEGY, requested_output="Channel pilot",
+        decision_goal="Select channels", business_goal="Get requests", subject="Studio",
+        external_evidence_required=False, deterministic_calculation_required=False,
+        provided_urls=(), source_references=(), constraints=(), confidence=0.9, ambiguous=False)
+    calls = []
+
+    async def model_call(**kwargs):
+        calls.append(kwargs)
+        return json.dumps({
+            "intent": intent.model_dump(mode="json"), "projection": {},
+            "strategy": {"budget": [{"source": "Лимит составляет 1200 EUR.", "quantity": "1200 EUR"}],
+                         "deliverables": [{"kind": "channel_pilot", "source": "Выбери каналы"}]},
+        })
+
+    parsed = asyncio.run(MarketingIntentInterpreter(model_call).interpret_request(source))
+    assert len(calls) == 1 and calls[0]["text"] == source
+    assert "strategy" in calls[0]["response_schema"]["properties"]
+    assert parsed.strategy.resolve(source, None).resources.budget == (Decimal("1200"), "EUR")
+    legacy = InterpretedRequest.model_validate_json(json.dumps({"intent": intent.model_dump(mode="json"), "projection": {"facts": []}}))
+    assert legacy.strategy is None
+    assert "strategy" not in legacy.model_dump(mode="json")
+
+
+def test_proposed_spend_and_weekly_split_fit_confirmed_limits_with_exact_rounding():
+    amount = "На продвижение утверждено EUR 301.01."
+    time = "Работаем 2,35 часа в неделю."
+    channels = "Выбери два канала привлечения."
+    evidence = StrategyEvidence(
+        budget=quote(amount, "EUR 301.01"), weekly_hours=quote(time, "2,35 часа в неделю"),
+        deliverables=(StrategyDeliverable(kind="channel_pilot", source=channels, count="два канала"),),
+    )
+    requirements = ("channel_pilot", "weekly_schedule")
+    resolution = evidence.resolve(" ".join((amount, time, channels)), None)
+    schedule = resolution.schedule(None, requirements)
+    assert schedule.spending_limit == "150.5"
+    assert schedule.pilot_channels == 2
+    result, = proposed_allocations(schedule, ("Рассылка", "Партнёрский эфир"))
+    assert "75.25 EUR" in result and result.count("75.25 EUR") == 2
+    assert "1.76 ч" in proposed_weekly_time(schedule) and "0.59 ч" in proposed_weekly_time(schedule)
+    assert not proposed_allocations(schedule, ("Один канал",))
+    owner_split = "В рассылку разрешено вложить только 20%."
+    evidence = evidence.model_copy(update={"fixed_allocations": (owner_split,)})
+    schedule = evidence.resolve(" ".join((amount, time, channels, owner_split)), None).schedule(None, requirements)
+    assert not proposed_allocations(schedule, ("Рассылка", "Партнёрский эфир"))

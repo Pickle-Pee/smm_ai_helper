@@ -468,7 +468,8 @@ class MarketingOrchestratorPlanner:
         meaning = _stable_value(interpretation)
         # New deliverables affect graph identity through the resulting nodes and context.
         for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
-                      "audience_message_count", "forward_requested_deliverables", "resource_limits"):
+                      "audience_message_count", "forward_requested_deliverables", "resource_limits",
+                      "strategy_requirements", "strategy_schedule"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,

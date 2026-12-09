@@ -1,4 +1,6 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
+from dataclasses import astuple
+
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
 from app.module_registry import ModuleId
 from app.marketing_orchestrator.strategy import (
@@ -8,6 +10,7 @@ from app.marketing_tools.actual_funnel import analyze_actual_funnel
 from app.marketing_tools.strategy_resources import strategy_resource_limits
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
+from .strategy_evidence import ResolvedStrategyEvidence
 
 
 def explicit_calendar_weeks(intent):
@@ -18,7 +21,8 @@ def explicit_calendar_weeks(intent):
 
 class OrchestratorAdapter:
     def adapt(self, decision: ExecutionDecision, context: PlanningContext, *,
-              message: str = "") -> tuple[RequestInterpretation, PlanningContext]:
+              message: str = "", strategy_evidence: ResolvedStrategyEvidence | None = None
+              ) -> tuple[RequestInterpretation, PlanningContext]:
         if type(decision) is not ExecutionDecision or type(context) is not PlanningContext:
             raise CopilotContractError("Adapter requires ExecutionDecision and resolved PlanningContext")
         decision = ExecutionDecision.model_validate(decision)
@@ -58,14 +62,32 @@ class OrchestratorAdapter:
             funnel_report = tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
         strategy = decision.scenario_key == "strategy_builder_v1"
         weeks = explicit_calendar_weeks(intent) if strategy else None
-        limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel) if strategy else ()
+        limits = ()
+        requirements = ()
+        schedule = ()
+        requested_output = intent.requested_output
+        if strategy and strategy_evidence is not None:
+            weeks = strategy_evidence.resources.calendar_weeks or weeks
+            limits = strategy_evidence.report(intent.actual_funnel)
+            requirements = tuple(dict.fromkeys(deliverable.kind for deliverable in strategy_evidence.deliverables))
+            excerpts = tuple(dict.fromkeys(item.source for item in strategy_evidence.deliverables))
+            if excerpts:
+                requested_output += "\nExplicit user deliverables:\n" + "\n".join(excerpts)
+            if limits:
+                requirements = ("resources", *requirements)
+            schedule_terms = astuple(strategy_evidence.schedule(intent.actual_funnel, requirements))
+            if any(value is not None for value in schedule_terms):
+                schedule = schedule_terms
+        elif strategy:
+            limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel)
         interpretation = RequestInterpretation(
-            requested_output=intent.requested_output, decision_goal=intent.decision_goal,
+            requested_output=requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
             ready_post_requested=intent.ready_post_requested and decision.scenario_key == "strategy_builder_v1",
-            calendar_weeks=weeks, resource_limits=limits,
+            calendar_weeks=weeks, resource_limits=limits, strategy_requirements=requirements,
+            strategy_schedule=schedule,
             funnel_report=funnel_report,
             forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
             audience_message_count=(explicit_audience_message_count(message)

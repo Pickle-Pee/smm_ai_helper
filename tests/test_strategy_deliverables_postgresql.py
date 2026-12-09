@@ -1,5 +1,6 @@
 """Strategy deliverables remain required through compilation, persistence and Telegram."""
 import asyncio
+import json
 import uuid
 from sqlalchemy import delete, select
 import pytest
@@ -33,6 +34,83 @@ DENTISTRY_ACTUALS = ("Прошлый месяц по одному платном
                      "24 000 ₽ расходов и 40 записей, из них 30 состоявшихся визитов.")
 DENTISTRY_MESSAGE = ("Построй план продвижения на месяц с бюджетом и метриками записи и состоявшегося визита. "
                      "Посчитай их прошлую стоимость и предложи критерий остановки теста.")
+
+
+def test_grounded_pilot_preserves_scope_allocations_and_reads_without_another_call(mvp_database):
+    async def exercise():
+        channel_request = "Выбери два канала продвижения для пилота."
+        calendar_request = "Разложи работу по календарю на две недели."
+        statement = "Мой бюджет на запуск — EUR 300, а времени есть три часа каждую неделю."
+        period = "На пилот выделяю две недели."
+        text = "\n".join((statement, channel_request, period, calendar_request))
+        provider_calls = []
+        interpreter = intent_model(IntentKind.MARKETING_STRATEGY, requested_output=text)
+
+        async def interpret(**kwargs):
+            provider_calls.append("intent")
+            raw = json.loads(await interpreter(**kwargs))
+            raw["strategy"] = {
+                "budget": [{"source": statement, "quantity": "EUR 300"}],
+                "weekly_hours": [{"source": statement, "quantity": "три часа каждую неделю"}],
+                "calendar_weeks": [{"source": calendar_request, "quantity": "две недели"}],
+                "pilot_weeks": [{"source": period, "quantity": "две недели"}],
+                "deliverables": [
+                    {"kind": "channel_pilot", "source": channel_request, "count": "два канала"},
+                    {"kind": "weekly_schedule", "source": calendar_request},
+                ],
+            }
+            return json.dumps(raw)
+
+        model = StrategyModel(use_parents=True)
+
+        def operating_output(raw, data):
+            provider_calls.append("module")
+            for output in raw["outputs"]:
+                if output["output_name"] == "strategic_bets":
+                    assert data["requested_pilot_channel_count"] == 2
+                    assert data["specified_pilot_weeks"] == 2
+                    assert any("300 EUR" in limit for limit in data["operating_limits"])
+                    output["items"] = [
+                        "Партнёрская рассылка: подготовить приглашение для подписчиков партнёра",
+                        "Поисковая реклама: предложить аудит тем, кто уже ищет решение",
+                    ]
+                if output["output_name"] == "roadmap":
+                    output["items"] = WEEKS[:2]
+
+        model.change = operating_output
+        executors = strategy_executors(model)
+        graph = GraphExecutionService(mvp_database, executors=executors)
+        async with mvp_database() as session, session.begin():
+            user = User(telegram_id=int(uuid.uuid4().hex[:12], 16))
+            session.add(user)
+            await session.flush()
+            owner, actor = user.id, user.telegram_id
+        copilot = build_marketing_copilot_service(
+            intent_model=interpret, executor_registry=executors, graph_service=graph, registry_version="1.3.0",
+            experiments_enabled=False,
+        )
+        response = await copilot.execute(CopilotRequest(actor_id=owner, request_id=uuid.uuid4().hex, message=text,
+            current_request=tuple(ContextEntry(f.label, f) for f in strategy_context().known_facts)))
+        assert response.kind is ResultKind.WORKFLOW_STARTED
+        run_id = response.workflow.run_id
+        try:
+            await drain(graph, mvp_database, run_id)
+            before_reads = tuple(provider_calls)
+            public = await GraphRunReader(mvp_database, graph).get(actor, run_id)
+            assert public.status is RunStatus.COMPLETED
+            assert public == await GraphRunReader(mvp_database, graph).get(actor, run_id)
+            assert tuple(provider_calls) == before_reads and provider_calls.count("intent") == 1
+            resources = public.strategy.resource_priorities.text
+            assert "Длительность пилота — 2 нед." in resources
+            assert "Партнёрская рассылка — 75 EUR, Поисковая реклама — 75 EUR" in resources
+            assert all("2.25 ч" in week and "0.75 ч" in week for week in public.strategy.roadmap.items)
+            telegram = " ".join(render_run(RunResponse.model_validate_json(public.model_dump_json())))
+            assert "Поисковая реклама — 75 EUR" in telegram
+            assert all("75 EUR" not in line for line in public.strategy.funnel_report)
+        finally:
+            await cleanup(mvp_database, run_id, owner)
+
+    asyncio.run(exercise())
 
 
 WEEKS = [

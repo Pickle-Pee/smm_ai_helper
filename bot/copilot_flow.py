@@ -247,8 +247,9 @@ async def execute(message, actor, state, pending, *, processing_text=None):
         else:
             pending["phase"] = "rewrite"
             await save(state, pending, renew=True)
-            groups = ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
-                      for group in response.alternatives]
+            groups = (response.actions if response.code == "strategy_resources_unclear" else
+                      ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
+                       for group in response.alternatives])
             text = "Чтобы продолжить, пришлите уточнённый запрос:\n" + "\nИЛИ\n".join(groups)
             if any(k in {"budget", "traffic", "cpl", "cpc"} for group in response.alternatives for k in group):
                 text += "\nНапример: Рассчитай лиды при бюджете 10000 и CPL 500"

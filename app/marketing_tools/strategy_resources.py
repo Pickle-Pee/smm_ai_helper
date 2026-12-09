@@ -1,5 +1,6 @@
 """Compute strategy resource limits only from explicit current-request values."""
-from decimal import Decimal
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_DOWN
 import re
 
 from .actual_funnel import historical_cost_per_booking, metric_number
@@ -16,6 +17,136 @@ _VISIT_CAP = re.compile(r"\bне более\s+([1-9][0-9]?|одного|двух
 _VISIT_COUNTS = {"одного": 1, "двух": 2, "трех": 3, "трёх": 3, "четырех": 4, "четырёх": 4, "пяти": 5}
 
 
+@dataclass(frozen=True)
+class StrategyResources:
+    budget: tuple[Decimal, str] | None = None
+    weekly_hours: Decimal | None = None
+    booking_capacity: int | None = None
+    weekly_visits: int | None = None
+    calendar_weeks: int | None = None
+    pilot_weeks: int | None = None
+
+
+@dataclass(frozen=True)
+class StrategyScheduleTerms:
+    spending_limit: str | None = None
+    currency: str | None = None
+    weekly_hours: str | None = None
+    pilot_weeks: int | None = None
+    pilot_channels: int | None = None
+
+    def __post_init__(self):
+        if (self.spending_limit is None) != (self.currency is None):
+            raise ValueError("A spending limit requires its currency")
+        for value, maximum in ((self.spending_limit, 999999999), (self.weekly_hours, 168)):
+            if value is not None and (type(value) is not str
+                    or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value) or Decimal(value) > maximum):
+                raise ValueError("Invalid strategy schedule limit")
+        if self.currency is not None and self.currency not in {"₽", "USD", "EUR"}:
+            raise ValueError("Unrecognized strategy currency")
+        if self.pilot_weeks is not None and (type(self.pilot_weeks) is not int or not 1 <= self.pilot_weeks <= 52):
+            raise ValueError("Invalid strategy pilot duration")
+        if self.pilot_channels is not None and (type(self.pilot_channels) is not int or not 1 <= self.pilot_channels <= 99):
+            raise ValueError("Invalid strategy pilot channel count")
+
+
+def _booking_cap(budget, windows, actual_funnel):
+    history = historical_cost_per_booking(actual_funnel)
+    if history is None or history[1] != budget[1]:
+        return None
+    historical_cost = history[0]
+    return min(budget[0], historical_cost * windows), historical_cost
+
+
+def strategy_schedule_terms(resources, actual_funnel, requirements, *, fixed_split, pilot_channels):
+    spend, currency = None, None
+    if resources.budget and not fixed_split and {"channel_pilot", "budget_allocation"}.intersection(requirements):
+        ceiling, currency = resources.budget
+        benchmark = (_booking_cap(resources.budget, resources.booking_capacity, actual_funnel)
+                     if resources.booking_capacity is not None else None)
+        # A proposed pilot reserves part of the unallocated budget until there is evidence.
+        spend = benchmark[0] if benchmark is not None else ceiling / 2
+        spend = metric_number(spend.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+    hours = resources.weekly_hours
+    return StrategyScheduleTerms(
+        spending_limit=spend, currency=currency,
+        weekly_hours=metric_number(hours) if hours is not None and "weekly_schedule" in requirements else None,
+        pilot_weeks=resources.pilot_weeks if "channel_pilot" in requirements else None,
+        pilot_channels=pilot_channels,
+    )
+
+
+def labelled_plan_items(items):
+    """Names are chosen by the expert and must identify distinct spend uses."""
+    names = []
+    for item in items:
+        name, separator, detail = item.partition(":")
+        name = name.strip()
+        if not separator or not 1 <= len(name) <= 64 or len(detail.strip()) < 12:
+            return ()
+        names.append(name)
+    if len({name.casefold() for name in names}) != len(names):
+        return ()
+    return tuple(names)
+
+
+def proposed_allocations(terms, names):
+    if terms.spending_limit is None or not names or terms.pilot_channels not in (None, len(names)):
+        return ()
+    amount = Decimal(terms.spending_limit)
+    unit, remainder = divmod(int(amount * 100), len(names))
+    splits = (f"{name} — {metric_number(Decimal(unit + int(index < remainder)) / 100)} {terms.currency}"
+              for index, name in enumerate(names))
+    return (f"Предложение для первого теста · до {metric_number(amount)} {terms.currency}. "
+            + ", ".join(splits) + ". Расходы за пределами теста остаются в резерве.",)
+
+
+def proposed_weekly_time(terms):
+    if terms.weekly_hours is None:
+        return None
+    total = Decimal(terms.weekly_hours)
+    if not total:
+        return "Лимит этой недели — 0 ч. Действие отложено до появления времени."
+    work = (total * Decimal("0.75")).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    return (f"Предлагаемое время · до {metric_number(work)} ч на работу и "
+            f"{metric_number(total - work)} ч на проверку результата.")
+
+
+def operating_resource_report(resources: StrategyResources, actual_funnel: str | None) -> tuple[str, ...]:
+    """Project validated current limits and an explicitly labelled historical pilot benchmark."""
+    report = []
+    budget, windows = resources.budget, resources.booking_capacity
+    if budget is not None:
+        amount, currency = budget
+        line = f"Общий лимит — {metric_number(amount)} {currency}."
+        if windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None:
+            cap, historical_cost = pilot
+            cap = cap.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            line += (f" Предлагаемый стартовый потолок — {metric_number(cap)} {currency}, "
+                     f"резерв — {metric_number(amount - cap)} {currency}. "
+                     f"Ориентир — {windows} свободных окон × историческая цена записи "
+                     f"{metric_number(historical_cost)} {currency}. Остановка при заполнении окон "
+                     "или достижении потолка. Историческая цена не прогнозирует расход.")
+        report.append(line)
+    if windows is not None:
+        report.append(f"Свободные окна — {windows}. Остановить набор, когда все свободные окна заняты.")
+    if resources.weekly_hours is not None:
+        hours = resources.weekly_hours
+        horizon = resources.calendar_weeks or resources.pilot_weeks
+        line = f"Лимит работ — {metric_number(hours)} ч в неделю."
+        if horizon is not None:
+            line += f" Всего не более {metric_number(hours * horizon)} ч за {horizon} нед."
+        report.append(line)
+    if resources.weekly_visits is not None:
+        visits = resources.weekly_visits
+        horizon = resources.pilot_weeks
+        line = f"До {visits} выездов в неделю."
+        if horizon is not None:
+            line += f" Верхняя граница — {visits * horizon} выездов за {horizon} нед."
+        report.append(line + " Выезд и оплаченный заказ учитываются отдельно.")
+    return tuple(report)
+
+
 def _one(values):
     unique = set(values)
     return next(iter(unique)) if len(unique) == 1 else None
@@ -27,7 +158,7 @@ def _rubles(amount):
 
 def strategy_resource_limits(message: str, *, calendar_weeks: int | None = None,
                              actual_funnel: str | None = None) -> tuple[str, ...]:
-    """Separate arithmetic on owner limits from historical data and growth forecasts."""
+    """Reconstruct resource reports for legacy interpretations with the original wording."""
     # The first paragraph is the deliverable. Background limits do not by
     # themselves request a budget, appointment or travel plan.
     request = message.lstrip().partition("\n")[0].casefold()
@@ -41,12 +172,10 @@ def strategy_resource_limits(message: str, *, calendar_weeks: int | None = None,
     windows = _one(map(int, _BOOKING_CAP.findall(message)))
     if budget and windows and "бюджет" in request and "останов" in request:
         amount, _ = budget
-        historic = historical_cost_per_booking(actual_funnel)
         report.append(f"Общий лимит — {_rubles(amount)}. Свободные окна — {windows}. "
                       "Остановить набор, когда все свободные окна заняты.")
-        if historic is not None and historic[1] == "₽":
-            cost, _ = historic
-            cap = min(amount, cost * windows)
+        if (pilot := _booking_cap((amount, "₽"), windows, actual_funnel)) is not None:
+            cap, cost = pilot
             reserve = f"Оставить {_rubles(amount - cap)} в резерве. " if amount > cap else ""
             report.append(f"Для проверки предложен начальный потолок {_rubles(cap)}. Ориентир — число "
                           f"свободных окон × историческая цена записи {_rubles(cost)}. {reserve}"

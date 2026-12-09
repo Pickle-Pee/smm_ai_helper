@@ -132,11 +132,18 @@ class MarketingCopilotService:
                 return needs("invalid_calculation_range", (("valid_numeric_parameters",),))
             return result(ResultKind.DIRECT_RESULT, direct_result=output)
 
+        strategy_evidence = None
         if decision.scenario_key == STRATEGY_SCENARIO:
+            if interpreted.strategy is not None:
+                strategy_evidence = interpreted.strategy.resolve(request.message, intent.actual_funnel)
+                if strategy_evidence.missing:
+                    fields = tuple(f"strategy_{field}" for field in strategy_evidence.missing)
+                    return needs("strategy_resources_unclear", (fields,), strategy_evidence.questions)
             duration = explicit_calendar_weeks(intent)
             if duration is not None and not 1 <= duration <= 12:
                 return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
-        interpretation, scoped = self.adapter.adapt(decision, context, message=request.message)
+        interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
+                                                     strategy_evidence=strategy_evidence)
         try:
             plan = self.planner.plan(interpretation, scoped)
         except InvalidInterpretationError:

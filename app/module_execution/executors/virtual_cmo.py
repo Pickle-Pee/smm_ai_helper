@@ -6,8 +6,11 @@ import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
-    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS, requested_calendar_weeks, requested_lead_definition,
+    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE, RESOURCE_LIMITS,
+    requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
+    strategy_resource_report,
 )
+from app.marketing_tools.strategy_resources import labelled_plan_items
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -180,7 +183,25 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     def model_input_for(self, request, data, evidence, parents):
         data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
-                                         if fact["label"] not in {FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS}]
+                                         if fact["label"] not in {
+                                             FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
+                                             RESOURCE_LIMITS,
+                                         }]
+        requirements = strategy_operating_requirements(request.context_packet)
+        if requirements:
+            directions = {
+                "resources": "Fit the work and stop conditions inside the supplied operating limits. They are planning constraints, not evidence for a new factual claim.",
+                "budget_allocation": "In resource priorities choose where to spend first, what to reserve, and what measurable checkpoint releases the reserve. Start each spending item with its short use name followed by a colon, then explain the action. The server handles amounts.",
+                "weekly_schedule": "In the roadmap specify one concrete work block, its output, and a checkpoint in each week. Prioritize work that fits the available hours. Leave out lower-priority work.",
+                "role_acquisition": "Map each requested role to its channel, message and offer, initial qualifying question, named next action and how to carry it out. Use real distinctions between roles and concrete actions.",
+                "channel_pilot": "Choose the requested number of specific channels in strategic bets, one item per channel. Start each item with the channel name followed by a colon, then give a reason, an initial action and its audience. Do not list alternatives instead of choosing.",
+                "success_and_stop": "In decision triggers give observable signals for continuing, stopping, and changing the work. State when to check each signal without inventing numerical targets.",
+            }
+            data["operating_limits"] = strategy_resource_report(request.context_packet)
+            data["operating_deliverables"] = [directions[key] for key in requirements]
+            if (schedule := strategy_operating_schedule(request.context_packet)) is not None:
+                data["requested_pilot_channel_count"] = schedule.pilot_channels
+                data["specified_pilot_weeks"] = schedule.pilot_weeks
         if requested_lead_definition(request.context_packet):
             frames = [". ".join(label + "<observable criterion>" for label in labels) + "."
                       for labels in _LEAD_DEFINITION_LABELS]
@@ -292,7 +313,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
     @staticmethod
     def business_facts(request):
         return tuple(f for f in scoped_facts(request)
-                     if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, RESOURCE_LIMITS})
+                     if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+                                        OPERATING_SCHEDULE, RESOURCE_LIMITS})
 
     def build_result(self, request, output, evidence, parents):
         from .downstream_fidelity import (
@@ -301,12 +323,24 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
 
         local = {item.record.evidence_id: item for item in evidence}
         horizon = requested_calendar_weeks(request.context_packet)
+        operating = strategy_operating_requirements(request.context_packet)
+        schedule = strategy_operating_schedule(request.context_packet)
         for statement in output.outputs:
             if statement.output_name == "roadmap" and horizon is not None:
                 if len(statement.items) != horizon or len({item.strip().casefold() for item in statement.items}) != horizon:
                     raise ValueError("Roadmap must contain one distinct action per requested week")
             elif len(statement.items) > 3:
                 raise ValueError("Unexpected extended strategic action list")
+            if statement.output_name == "strategic_bets" and "channel_pilot" in operating:
+                target = schedule.pilot_channels if schedule is not None else None
+                if target is None or target <= 3:
+                    names = labelled_plan_items(statement.items)
+                    if not names or target not in (None, len(names)):
+                        raise ValueError("The pilot must choose distinct named channels and give an action for each")
+            if (statement.output_name == "resource_priorities" and "budget_allocation" in operating
+                    and "channel_pilot" not in operating and schedule is not None and schedule.spending_limit is not None
+                    and not labelled_plan_items(statement.items)):
+                raise ValueError("The proposed budget requires distinct named spending uses")
             owner, demo = selected_sources(statement, local)
             comparisons = comparison_quotes(request, statement)
             for text in (statement.text, *statement.items):

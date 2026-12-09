@@ -4,8 +4,9 @@ from dataclasses import replace
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+from app.marketing_tools.strategy_resources import StrategyScheduleTerms
 from app.module_registry import ModuleId
-from .contracts import AuthorizedContextFact, PlanningInputKey, Sensitivity
+from .contracts import AuthorizedContextFact, PlanningInputKey, Sensitivity, STRATEGY_REQUIREMENT_KEYS
 
 SCENARIO = "strategy_builder_v1"
 REQUIRED_KEYS = (
@@ -113,10 +114,13 @@ EXPERIMENTS_DISABLED = "experiments_disabled"
 CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
 FUNNEL_REPORT = "strategy_actual_funnel_report"
 RESOURCE_LIMITS = "strategy_resource_limits"
+OPERATING_REQUIREMENTS = "strategy_operating_requirements"
+OPERATING_SCHEDULE = "strategy_operating_schedule"
 LEAD_DEFINITION = "strategy_qualified_lead_definition"
 LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
 AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
-_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
+_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, OPERATING_REQUIREMENTS,
+                              OPERATING_SCHEDULE, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
     "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
@@ -213,6 +217,27 @@ def strategy_resource_report(packet):
     return values[0]
 
 
+def strategy_operating_requirements(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context)
+              if key(f) == OPERATING_REQUIREMENTS]
+    if not values:
+        return ()
+    if (len(values) != 1 or type(values[0]) is not tuple or not values[0]
+            or any(type(tag) is not str or tag not in STRATEGY_REQUIREMENT_KEYS for tag in values[0])
+            or len(values[0]) != len(set(values[0]))):
+        raise ValueError("invalid strategy operating requirements")
+    return values[0]
+
+
+def strategy_operating_schedule(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == OPERATING_SCHEDULE]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not tuple or len(values[0]) != 5:
+        raise ValueError("invalid strategy operating schedule")
+    return StrategyScheduleTerms(*values[0])
+
+
 def strategy_topology(nodes, edges, limitations=()):
     """Validate both source and compiled graphs; returns research node identities.
 
@@ -256,6 +281,12 @@ def strategy_topology(nodes, edges, limitations=()):
             node.module_id is not ModuleId.VIRTUAL_CMO or "resource_priorities" not in node.expected_outputs
         ):
             raise ValueError("resource limits require a Virtual CMO result")
+        if strategy_operating_requirements(node.context_packet) and node.module_id is not ModuleId.VIRTUAL_CMO:
+            raise ValueError("operating requirements require a Virtual CMO result")
+        if strategy_operating_schedule(node.context_packet) is not None and (
+            node.module_id is not ModuleId.VIRTUAL_CMO or not strategy_operating_requirements(node.context_packet)
+        ):
+            raise ValueError("an operating schedule requires scoped strategy requirements")
         if requested_audience_message_count(node.context_packet) and node.module_id is not ModuleId.CREATOR:
             raise ValueError("audience messages require a Creator result")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
@@ -301,6 +332,14 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
     if module is ModuleId.VIRTUAL_CMO and interpretation.resource_limits:
         additions.append(AuthorizedContextFact("strategy.resource.limits", RESOURCE_LIMITS, interpretation.resource_limits,
             source="server arithmetic over explicit limits and the user-reported historical funnel",
+            module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and interpretation.strategy_requirements:
+        additions.append(AuthorizedContextFact("strategy.operating.requirements", OPERATING_REQUIREMENTS,
+            interpretation.strategy_requirements, source="explicit deliverable clauses in the current request",
+            module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and interpretation.strategy_schedule:
+        additions.append(AuthorizedContextFact("strategy.operating.schedule", OPERATING_SCHEDULE,
+            interpretation.strategy_schedule, source="server planning limits over explicit current request inputs",
             module_relevance=frozenset({module})))
     if module is ModuleId.CREATOR:
         if not any(key(f) == "asset_format" for f in facts):

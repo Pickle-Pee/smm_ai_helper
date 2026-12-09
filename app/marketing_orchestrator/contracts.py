@@ -152,6 +152,11 @@ class PlanningStopCondition(str, Enum):
     INVALID_PLAN = "INVALID_PLAN"
 
 
+STRATEGY_REQUIREMENT_KEYS = frozenset({
+    "resources", "budget_allocation", "weekly_schedule", "role_acquisition", "channel_pilot", "success_and_stop",
+})
+
+
 @dataclass(frozen=True, slots=True)
 class RequestInterpretation:
     requested_output: str
@@ -171,6 +176,8 @@ class RequestInterpretation:
     audience_message_count: int | None = None
     forward_requested_deliverables: bool = False
     resource_limits: tuple[str, ...] = ()
+    strategy_requirements: tuple[str, ...] = ()
+    strategy_schedule: tuple[str | int | None, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
@@ -200,6 +207,23 @@ class RequestInterpretation:
         )
         object.__setattr__(self, "funnel_report", _strings(self.funnel_report, "funnel_report"))
         object.__setattr__(self, "resource_limits", _strings(self.resource_limits, "resource_limits"))
+        requirements = _strings(self.strategy_requirements, "strategy_requirements")
+        object.__setattr__(self, "strategy_requirements", requirements)
+        if requirements and (self.scenario_key != "strategy_builder_v1"
+                             or not set(requirements) <= STRATEGY_REQUIREMENT_KEYS
+                             or len(requirements) != len(set(requirements))):
+            raise _error("strategy_requirements", "requires distinct supported strategy deliverables")
+        if type(self.strategy_schedule) is not tuple:
+            raise _error("strategy_schedule", "requires a tuple of operating limits")
+        if self.strategy_schedule:
+            from app.marketing_tools.strategy_resources import StrategyScheduleTerms
+
+            if self.scenario_key != "strategy_builder_v1" or not requirements or len(self.strategy_schedule) != 5:
+                raise _error("strategy_schedule", "requires a strategy with operating requirements")
+            try:
+                StrategyScheduleTerms(*self.strategy_schedule)
+            except (TypeError, ValueError) as exc:
+                raise _error("strategy_schedule", "invalid operating plan bounds") from exc
         if self.resource_limits and (self.scenario_key != "strategy_builder_v1" or len(self.resource_limits) > 4
                                      or any(len(line) > 800 for line in self.resource_limits)):
             raise _error("resource_limits", "requires a bounded strategy report")

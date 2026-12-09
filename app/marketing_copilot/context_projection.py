@@ -7,6 +7,7 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from .contracts import CopilotContractError, MarketingIntent, _StrictContract, _nonblank
 from .context_resolver import ContextEntry
 from .http_context import entry
+from .strategy_evidence import StrategyEvidence
 
 log = logging.getLogger(__name__)
 
@@ -41,9 +42,10 @@ class NaturalLanguageContextProjection(_StrictContract):
 
 
 class InterpretedRequest(_StrictContract):
-    """Two data products from one provider call; neither carries authority."""
+    """Data products from one provider call; none carries authority."""
     intent: MarketingIntent
     projection: NaturalLanguageContextProjection
+    strategy: StrategyEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProviderContextProjection(_StrictContract):
@@ -79,6 +81,7 @@ class ProviderInterpretedRequest(_StrictContract):
     """Ephemeral provider response, never a public API or persisted DTO."""
     intent: MarketingIntent
     projection: ProviderContextProjection
+    strategy: StrategyEvidence | None = None
 
 
 def validate_interpreted_request(interpreted: InterpretedRequest, text: str) -> InterpretedRequest:
@@ -92,6 +95,8 @@ def validate_interpreted_request(interpreted: InterpretedRequest, text: str) -> 
         raise CopilotContractError("Calendar horizon must be a literal request excerpt")
     if any(ref not in text for ref in (*interpreted.intent.provided_urls, *interpreted.intent.source_references)):
         raise CopilotContractError("Intent references must be supplied in the request")
+    if interpreted.strategy is not None:
+        interpreted.strategy.resolve(text, actual_funnel)
     return interpreted
 
 
