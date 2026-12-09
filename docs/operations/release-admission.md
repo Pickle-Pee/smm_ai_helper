@@ -3,7 +3,9 @@
 This procedure applies when the running backend and bot both support release
 draining. Use one Uvicorn process per backend container. Inventory every
 backend instance, the Telegram poller, worker lanes, and direct database
-writers before the window.
+writers before the window. Acquire the shared backend and Web release lock
+before checking release identity or changing state. Keep it through the
+verification and resume decision.
 
 Mount an operator-owned directory read-only in every backend. Set
 `RELEASE_BARRIER_STATE_FILE` to a file in that directory. Set
@@ -40,7 +42,8 @@ directory so file replacement is visible to running containers.
    maintenance.
 5. Apply [Worker Drain Control](worker-drain-control.md). Require the
    paused epoch, zero outstanding attempts and zero active leases in both
-   lanes. Keep pending and deferred jobs in PostgreSQL. Hold ingress and
+   lanes. Keep pending and deferred jobs in PostgreSQL only when the target
+   can execute their persisted plans with the same guarantees. Hold ingress and
    worker admission closed through migration and image replacement.
 6. Check the new backend, persistent state, exact images and schema.
    Confirm the new backend still reports `closed`. Confirm worker status
@@ -60,3 +63,23 @@ The first transition from an older bot that cancels its accepted update tasks
 needs independent evidence that the old poller and delivery loop are
 quiescent before it is stopped. Installing this code only in the incoming
 image cannot supply that evidence.
+
+## Rollback to a worker that predates required lead definitions
+
+The paused and drained status allows unclaimed and deferred jobs. An older
+worker can deserialize a queued strategy that requires a qualified-lead
+definition and still finish it without the definition or its limitation. An
+immutable Web result can then retain the incomplete strategy.
+
+1. Establish the ingress barrier for all job producers. Keep compatible
+   workers running to finish retained work while ingress stays closed.
+2. Run `psql -X -v ON_ERROR_STOP=1 -f scripts/check_qualified_lead_rollback.sql`
+   against the worker database using a read-only role. Require both
+   `candidate_required_graphs` and `missing_active_plan` to be zero.
+3. Pause worker admission and record the epoch. Require zero attempts, active
+   leases, pending jobs and deferred jobs in both lanes. Repeat the query.
+4. Start the fallback with admission still paused. Repeat the checks against
+   the same database and epoch before resuming the fallback or opening ingress.
+   Verify delivery state separately. If any count stays nonzero or worker
+   compatibility remains unproven, keep the fallback workers stopped or
+   paused. Recover with a compatible worker before opening admission.
