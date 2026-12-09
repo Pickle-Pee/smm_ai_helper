@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.marketing_tools.actual_funnel import FunnelMetric
+from app.marketing_tools.actual_funnel import MAX_FUNNEL_METRICS, FunnelMetric
 from app.module_registry import ModuleId
 
 
@@ -89,7 +89,8 @@ class MarketingIntent(_StrictContract):
     deterministic_calculation_required: bool
     ready_post_requested: bool = Field(default=False, exclude_if=lambda value: not value)
     calendar_horizon: Text | None = Field(default=None, exclude_if=lambda value: value is None)
-    funnel_metrics: tuple[FunnelMetric, ...] = Field(default=(), max_length=8, exclude_if=lambda value: not value)
+    funnel_metrics: tuple[FunnelMetric, ...] = Field(default=(), max_length=MAX_FUNNEL_METRICS,
+                                                   exclude_if=lambda value: not value)
     actual_funnel: Text | None = Field(default=None, exclude_if=lambda value: value is None)
     provided_urls: tuple[UrlReference, ...] = Field(max_length=16)
     source_references: tuple[Reference, ...] = Field(max_length=16)

@@ -4,7 +4,9 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from .contracts import CopilotContractError, MarketingIntent
+from app.marketing_tools.actual_funnel import preserve_qualification_history
+
+from .contracts import CopilotContractError, IntentKind, MarketingIntent
 from .context_projection import InterpretedRequest, ProviderInterpretedRequest, validate_interpreted_request
 
 
@@ -35,6 +37,10 @@ For an explicitly requested funnel with past inquiry, cost estimate and paid ord
 counts from one cohort, select inquiry_to_estimate, estimate_to_paid_order and
 inquiry_to_paid_order as applicable. A cost estimate is not an appointment
 booking, and an inquiry is not an estimate.
+For a supplied historical qualification cohort, select lead_to_qualified_lead or
+inquiry_to_qualified_inquiry using the stated stage, and qualified_inquiry_to_order
+only when orders are explicitly linked to the qualified inquiries. A qualified lead
+is a different stage from a booking, a cost estimate or a sale.
 Copy the single complete factual report including the period into actual_funnel as a verbatim
 contiguous excerpt, excluding the label "Исходные метрики" and any future budget or target.
 Use null when historical inputs are absent or different cohorts are reported. Do not select
@@ -188,8 +194,14 @@ class MarketingIntentInterpreter:
         if has_workspace_history:
             instruction += _WORKSPACE_CONTINUATION_INSTRUCTION
         result = await self._interpret(text, ProviderInterpretedRequest, instruction)
+        intent = result.intent
+        if intent.kind is IntentKind.MARKETING_STRATEGY:
+            actual_funnel, metrics = preserve_qualification_history(text, intent.actual_funnel, intent.funnel_metrics)
+            intent = MarketingIntent.model_validate({
+                **intent.model_dump(), "actual_funnel": actual_funnel, "funnel_metrics": metrics,
+            })
         return validate_interpreted_request(InterpretedRequest(
-            intent=result.intent, projection=result.projection.to_internal(text),
+            intent=intent, projection=result.projection.to_internal(text),
             strategy=result.strategy.grounded(text) if result.strategy is not None else None,
         ), text)
 

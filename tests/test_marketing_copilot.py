@@ -644,6 +644,28 @@ def test_production_strategy_stray_calculation_flag_reaches_planner_without_inve
         "business_goal", "product_truth"}
 
 
+def test_qualification_baseline_reaches_strategy_plan_when_provider_omits_it():
+    message = (
+        "Предложи органический план на 8 недель, напиши пост и определи квалифицированную заявку.\n"
+        "На контент есть 3 часа специалиста в неделю.\n"
+        "Исходные метрики: Прошлые 8 недель: 10 входящих заявок, из них 3 соответствовали критериям. "
+        "Источник заявок не размечен."
+    )
+    semantic = intent(IntentKind.MARKETING_STRATEGY, ready_post_requested=True, calendar_horizon="8 недель",
+                      requested_output="Органический план на 8 недель и готовый пост")
+    wire = ProviderInterpretedRequest(intent=semantic, projection=ProviderContextProjection())
+    model = AsyncMock(return_value=wire.model_dump_json())
+    interpreted = asyncio.run(MarketingIntentInterpreter(model).interpret_request(message))
+    context = ContextResolver().resolve()
+    decision = ExecutionPolicy().decide(interpreted.intent, context)
+    adapted, _ = OrchestratorAdapter().adapt(decision, context, message=message)
+    assert adapted.calendar_weeks == 8
+    assert adapted.ready_post_requested
+    assert adapted.qualified_lead_definition_requested
+    assert any("30% (3 ÷ 10 × 100%)" in line for line in adapted.funnel_report)
+    model.assert_awaited_once()
+
+
 def test_production_strategy_wire_contract_cannot_repeat_semantic_keys(monkeypatch):
     from app.marketing_copilot import provider_adapters as adapters
     from app.marketing_copilot.http_context import entry as http_entry

@@ -1,0 +1,95 @@
+{
+  "evidence": [
+    {
+      "evidence_id": "evd_7adc29b597e6ba7fd09485e831653bcea590b6a3247293f1",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.asset_format",
+      "observed_at": null,
+      "value": "text_post",
+      "confidence": "MEDIUM",
+      "input_key": "asset_format"
+    },
+    {
+      "evidence_id": "evd_dc7f90e3fbe73e2bbfdb1e7e426d48908a9779df2126e06a",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.business_goal",
+      "observed_at": null,
+      "value": "За 8 недель получить 12 квалифицированных запросов на расчёт.",
+      "confidence": "MEDIUM",
+      "input_key": "business_goal"
+    },
+    {
+      "evidence_id": "evd_44c66e7c6b32610b689372c831210c98f705cf177113f654",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.economics",
+      "observed_at": null,
+      "value": "150 000 ₽ на 8 недель. За прошлые 8 недель: 20 входящих запросов, 8 квалифицированных, 2 заказа из этих 8. Заказы от 50 единиц. Расчёт с чертежом занимает до 3 рабочих дней. Срок производства зависит от спецификации. Материалы конкурентов не предоставлены.",
+      "confidence": "MEDIUM",
+      "input_key": "economics"
+    },
+    {
+      "evidence_id": "evd_c10af0ce72b8a26f4bac15e8c4b6a5c0b77ae642aa704145",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.geography",
+      "observed_at": null,
+      "value": "Уральский федеральный округ.",
+      "confidence": "MEDIUM",
+      "input_key": "geography"
+    },
+    {
+      "evidence_id": "evd_c1d906f81577f511d3faf7a290130fa02504323113e41eb8",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.product",
+      "observed_at": null,
+      "value": "Мелкие партии окрашенных металлических креплений по чертежам заказчика.",
+      "confidence": "MEDIUM",
+      "input_key": "product"
+    },
+    {
+      "evidence_id": "evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.product_truth",
+      "observed_at": null,
+      "value": "Мелкие партии окрашенных металлических креплений по чертежам заказчика.",
+      "confidence": "MEDIUM",
+      "input_key": "product_truth"
+    },
+    {
+      "evidence_id": "evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=http.request.target_or_target_hypothesis",
+      "observed_at": null,
+      "value": "Закупщики и технологи приборостроительных предприятий.",
+      "confidence": "MEDIUM",
+      "input_key": "target_or_target_hypothesis"
+    },
+    {
+      "evidence_id": "evd_7aef23b0f4789e4ca4cb44663d09f6ce3f34d138ed1f4696",
+      "source_class": "FIRST_PARTY",
+      "provenance": "User-supplied context; not independently verified; source=CURRENT_REQUEST:Authenticated request business input; not independently verified; fact_id=strategy.market.product",
+      "observed_at": null,
+      "value": "Мелкие партии окрашенных металлических креплений по чертежам заказчика.",
+      "confidence": "MEDIUM",
+      "input_key": "product_or_category"
+    },
+    {
+      "evidence_id": "evd_25ef60a99630915688d15f81faf7d75561482a1ac3ee5459",
+      "source_class": "EXTERNAL_PRIMARY",
+      "provenance": "Observed source page (its assertions are not independently verified): https://www.protolabs.com/services/sheet-metal-fabrication/production",
+      "observed_at": null,
+      "value": "Sheet Metal Low Volume Production Service",
+      "confidence": "MEDIUM",
+      "input_key": "market_sources"
+    },
+    {
+      "evidence_id": "evd_088d2239c532128b6ec0005f02d95724c20d4436de817166",
+      "source_class": "EXTERNAL_PRIMARY",
+      "provenance": "Observed source page (its assertions are not independently verified): https://www.radfordim.com/capability-sheet-metal-brackets.html",
+      "observed_at": null,
+      "value": "Aluminum angle brackets show up everywhere once you start looking.",
+      "confidence": "MEDIUM",
+      "input_key": "market_sources"
+    }
+  ],
+  "raw_output": "{\n  \"assumptions\": [\n    \"Рассматривается рынок изготовления металлических креплений по чертежам заказчика для заказов, соответствующих производственным ограничениям компании.\",\n    \"Зарубежные страницы используются только как примеры опубликованных предложений, а не как подтверждение спроса, доступности или размера рынка в Уральском федеральном округе.\"\n  ],\n  \"limitations\": [\n    \"Нет локальных данных о спросе, конкурентных предложениях, поисковом поведении, доступности поставщиков и экономике по сегментам.\",\n    \"Исторические обращения и заказы описывают опыт компании, но не доказывают размер или структуру всего рынка.\",\n    \"Публичные страницы производителей не подтверждают наличие аналогичных услуг или условий в Уральском федеральном округе.\"\n  ],\n  \"outputs\": {\n    \"market_definition\": {\n      \"text\": \"Рабочее определение: изготовление небольших партий окрашенных металлических креплений по чертежам заказчика; локальные границы рынка и подходящие типы заказчиков требуют проверки.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_c10af0ce72b8a26f4bac15e8c4b6a5c0b77ae642aa704145\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"category_structure\": {\n      \"text\": \"Изготовление листовых металлических деталей и креплений по чертежам можно рассматривать как рабочую категорию; опубликованное предложение поставщика включает малосерийное производство листового металла. Q019\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_25ef60a99630915688d15f81faf7d75561482a1ac3ee5459\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"market_size_if_supported\": {\n      \"text\": \"Данных недостаточно для оценки размера рынка; нужны локальные данные о числе подходящих заказчиков, частоте потребности и объёме закупок.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"UNKNOWN\",\n      \"evidence_ids\": [\n        \"evd_c10af0ce72b8a26f4bac15e8c4b6a5c0b77ae642aa704145\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"demand_drivers\": {\n      \"text\": \"Рабочая гипотеза: потенциальный спрос возникает, когда предприятию нужны крепления по собственной конструкции, а стандартная деталь не подходит. Проверить это по обращениям и интервью с заказчиками.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_088d2239c532128b6ec0005f02d95724c20d4436de817166\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"demand_barriers\": {\n      \"text\": \"Возможные барьеры — необходимость подготовить чертёж и спецификацию, неопределённость соответствия детали требованиям и срока производства. Их влияние на выбор поставщика не подтверждено.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_44c66e7c6b32610b689372c831210c98f705cf177113f654\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"segments\": {\n      \"text\": \"Приоритетная для проверки гипотеза сегмента — приборостроительные предприятия, где закупщики и технологи участвуют в выборе и подготовке запроса на изготовление деталей по чертежу. Подтверждения спроса этого сегмента нет.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\",\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"segment_attractiveness\": {\n      \"text\": \"Приборостроение — разумная начальная гипотеза для проверки из-за заявленной целевой аудитории, но привлекательность сегмента неизвестна без данных о частоте запросов, соответствии заказов возможностям производства и конверсии в заказ.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\",\n        \"evd_44c66e7c6b32610b689372c831210c98f705cf177113f654\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"JTBD\": {\n      \"text\": \"Рабочая гипотеза задачи заказчика: получить изготовленные по чертежу крепления, подходящие для сборки или применения в его изделии, и оценить возможность производства до размещения заказа.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"CEP\": {\n      \"text\": \"Проверяемые ситуации входа в категорию: разработка или изменение изделия, подготовка партии к сборке и поиск замены неподходящему стандартному креплению. Это гипотезы, а не подтверждённые клиентские сценарии.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"alternatives\": {\n      \"text\": \"На публичной странице зарубежного производителя представлены изготовление листовых кронштейнов по чертежам и варианты их обработки; это пример опубликованного альтернативного предложения, не подтверждение его доступности в Уральском федеральном округе. Q019\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"MEDIUM\",\n      \"evidence_ids\": [\n        \"evd_25ef60a99630915688d15f81faf7d75561482a1ac3ee5459\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"audience_findings\": {\n      \"text\": \"Закупщики и технологи приборостроительных предприятий заданы как целевая аудитория, но материалы не подтверждают их реальные критерии выбора, возражения или путь к запросу расчёта.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"market_opportunities\": {\n      \"text\": \"Проверить позиционирование вокруг изготовления окрашенных креплений по чертежам для небольших партий. Для лидогенерации предложить целевой аудитории отправить чертёж и спецификацию на расчёт, а в заявке собирать данные, нужные для квалификации. Сначала проверить на выбранных целевых предприятиях: наличие спроса и соответствие запросов производственным возможностям не установлены.\",\n      \"kind\": \"RECOMMENDATION\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_e02235c0fb6804a6508201e6f3abf716c80f86e76bd88089\",\n        \"evd_594825fe3159aaaf5e13674012fc3fa4b1c15f7e64f11da7\",\n        \"evd_44c66e7c6b32610b689372c831210c98f705cf177113f654\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"white_spaces\": {\n      \"text\": \"Непроверенная возможность — ясно описать процесс оценки чертежа, состав данных для расчёта и границы производственных сроков. Это может снизить неопределённость при обращении, но преимущество перед локальными поставщиками не доказано.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"LOW\",\n      \"evidence_ids\": [\n        \"evd_44c66e7c6b32610b689372c831210c98f705cf177113f654\"\n      ],\n      \"parent_claim_ids\": []\n    },\n    \"research_gaps.\": {\n      \"text\": \"Не хватает локального конкурентного обзора, интервью с закупщиками и технологами, причин неквалифицированных обращений и отказов, а также данных о поисковых запросах и каналах, приводящих к квалифицированным запросам.\",\n      \"kind\": \"HYPOTHESIS\",\n      \"confidence\": \"UNKNOWN\",\n      \"evidence_ids\": [\n        \"evd_44c66e7c6b32610b689372c831210c98f705cf177113f654\"\n      ],\n      \"parent_claim_ids\": []\n    }\n  }\n}"
+}

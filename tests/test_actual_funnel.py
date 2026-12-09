@@ -1,6 +1,6 @@
 import pytest
 
-from app.marketing_tools.actual_funnel import FunnelMetric, analyze_actual_funnel
+from app.marketing_tools.actual_funnel import FunnelMetric, analyze_actual_funnel, preserve_qualification_history
 
 
 def test_original_dentistry_report_uses_actual_spend_and_separate_stages():
@@ -149,3 +149,34 @@ def test_pilot_calculates_only_the_requested_transitions_of_one_estimate_cohort(
 def test_pilot_rejects_mixed_inconsistent_or_unbound_following_stages(pilot):
     report = analyze_actual_funnel(pilot, (FunnelMetric.INQUIRY_TO_ESTIMATE, FunnelMetric.ESTIMATE_TO_PAID_ORDER))
     assert all(" × 100%" not in line for line in report)
+
+
+@pytest.mark.parametrize(("history", "expected"), [
+    ("Прошлые 8 недель: 10 входящих заявок, из них 3 соответствовали критериям. Источник заявок не размечен.",
+     ("30% (3 ÷ 10 × 100%)",)),
+    ("Прошлый месяц: 20 входящих лидов и 5 квалифицированных лидов.", ("25% (5 ÷ 20 × 100%)",)),
+    ("За прошлые 8 недель: 20 входящих запросов, 8 квалифицированных, 2 заказа из этих 8.",
+     ("40% (8 ÷ 20 × 100%)", "25% (2 ÷ 8 × 100%)")),
+])
+def test_qualified_cohort_survives_omitted_intent(history, expected):
+    message = "План на 8 недель. Цель: 8 квалифицированных заявок.\nИсходные метрики: " + history
+    cohort, metrics = preserve_qualification_history(message, None, ())
+    assert cohort in message
+    report = analyze_actual_funnel(cohort, metrics)
+    assert len(report) == len(expected) + 2
+    assert all(value in line for value, line in zip(expected, report[1:-1]))
+    assert "не прогнозирует" in report[-1]
+
+
+@pytest.mark.parametrize("history", [
+    "Следующие 8 недель: 10 заявок и 3 квалифицированные заявки.",
+    "Прошлый месяц: 3 квалифицированные заявки.",
+    "Прошлый месяц: 2 заявки и 3 квалифицированные заявки.",
+    "Прошлый месяц: 10 заявок.\nПрошлый квартал: 3 квалифицированные заявки.",
+    "Прошлый месяц: 10 заявок и 3 квалифицированные заявки.\n"
+    "Прошлый квартал: 20 заявок и 6 квалифицированных заявок.",
+    "За прошлые 8 недель: 20 входящих запросов, 8 квалифицированных, 2 заказа из этих 9.",
+    "За прошлые 8 недель: 2 заказа, 20 входящих запросов, 8 квалифицированных.",
+])
+def test_qualification_requires_one_consistent_observed_cohort(history):
+    assert preserve_qualification_history(history, None, ()) == (None, ())

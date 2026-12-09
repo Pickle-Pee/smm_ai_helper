@@ -4,6 +4,8 @@ from decimal import Decimal
 from enum import Enum
 import re
 
+MAX_FUNNEL_METRICS = 8
+
 
 class FunnelMetric(str, Enum):
     COST_PER_LEAD = "cost_per_lead"
@@ -20,11 +22,15 @@ class FunnelMetric(str, Enum):
     INQUIRY_TO_ESTIMATE = "inquiry_to_estimate"
     ESTIMATE_TO_PAID_ORDER = "estimate_to_paid_order"
     INQUIRY_TO_PAID_ORDER = "inquiry_to_paid_order"
+    LEAD_TO_QUALIFIED_LEAD = "lead_to_qualified_lead"
+    INQUIRY_TO_QUALIFIED_INQUIRY = "inquiry_to_qualified_inquiry"
+    QUALIFIED_INQUIRY_TO_ORDER = "qualified_inquiry_to_order"
 
 
 _FIELDS = {
     "spend": "расход",
     "leads": "заявки",
+    "qualified_leads": "квалифицированные заявки",
     "bookings": "записи",
     "visits": "фактические визиты",
     "registrations": "регистрации",
@@ -32,6 +38,8 @@ _FIELDS = {
     "purchases": "покупки",
     "sales": "продажи",
     "inquiries": "запросы",
+    "qualified_inquiries": "квалифицированные запросы",
+    "orders": "заказы",
     "estimates": "оценки стоимости",
     "paid_orders": "оплаченные заказы",
 }
@@ -50,29 +58,39 @@ _FORMULAS = {
     FunnelMetric.INQUIRY_TO_ESTIMATE: ("Конверсия запроса в оценку стоимости", "estimates", "inquiries"),
     FunnelMetric.ESTIMATE_TO_PAID_ORDER: ("Конверсия оценки стоимости в оплаченный заказ", "paid_orders", "estimates"),
     FunnelMetric.INQUIRY_TO_PAID_ORDER: ("Конверсия запроса в оплаченный заказ", "paid_orders", "inquiries"),
+    FunnelMetric.LEAD_TO_QUALIFIED_LEAD: ("Доля квалифицированных заявок", "qualified_leads", "leads"),
+    FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY: ("Доля квалифицированных запросов", "qualified_inquiries", "inquiries"),
+    FunnelMetric.QUALIFIED_INQUIRY_TO_ORDER: ("Доля заказов среди квалифицированных запросов", "orders", "qualified_inquiries"),
 }
+_QUALIFICATION_METRICS = (
+    FunnelMetric.LEAD_TO_QUALIFIED_LEAD,
+    FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY,
+    FunnelMetric.QUALIFIED_INQUIRY_TO_ORDER,
+)
 _VISIT_STAGES = ("leads", "bookings", "visits", "sales")
 _WEBINAR_STAGES = ("registrations", "attendees", "purchases")
 _ESTIMATE_STAGES = ("inquiries", "estimates", "paid_orders")
-_COHORT_STAGES = (_VISIT_STAGES, _WEBINAR_STAGES, _ESTIMATE_STAGES)
 _AMOUNT = r"(?:[0-9]{1,12}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,3})(?:[,.][0-9]{1,2})?"
 _CURRENCIES = {"₽": "₽", "руб": "₽", "RUB": "₽", "$": "USD", "USD": "USD", "€": "EUR", "EUR": "EUR"}
 _STAGE_LABELS = {
     "spend": r"расход(?:ы|ов|а)?",
-    "leads": r"(?:заявк(?:а|и|ок)|лид(?:а|ы|ов)?)",
+    "leads": r"(?:входящ(?:ая|ие|их)\s+)?(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
+    "qualified_leads": r"квалифицированн(?:ая|ые|ых)\s+(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "bookings": r"запис(?:ь|и|ей)",
     "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие))\s+)?визит(?:а|ы|ов)?",
     "registrations": r"регистрац(?:ия|ии|ий)(?:\s+на\s+(?:вводный\s+)?вебинар)?",
     "attendees": r"участник(?:а|и|ов)",
     "purchases": r"покуп(?:ка|ки|ок)",
     "sales": r"продаж(?:а|и)?",
-    "inquiries": r"запрос(?:а|ы|ов)?",
+    "inquiries": r"(?:входящ(?:ий|ие|их)\s+)?запрос(?:а|ы|ов)?",
+    "qualified_inquiries": r"квалифицированн(?:ый|ые|ых)\s+запрос(?:а|ы|ов)?",
+    "orders": r"заказ(?:а|ы|ов)?",
     "estimates": r"оцен(?:ка|ки|ок)\s+стоимости",
     "paid_orders": r"оплаченн(?:ый|ых|ые)\s+заказ(?:а|ы|ов)?",
 }
 _PERIOD_COUNT = r"(?:0?[1-9]|[1-9][0-9])"
 _RELATIVE_PERIOD = (
-    rf"(?:прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
+    rf"(?:(?:за\s+)?прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
     rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|прошлый\s+квартал|прошлом\s+квартале|"
     rf"(?:предыдущий|прошлый)\s+поток|пилот\s+за\s+{_PERIOD_COUNT}\s+недел(?:и|ь))"
 )
@@ -130,15 +148,24 @@ def _values(text):
     for part in re.split(r"\s*;\s*|\s*,\s+(?:из\s+них\s+)?|\s+и\s+", body.strip(), flags=re.I):
         parsed = False
         for field, label in _STAGE_LABELS.items():
+            if field == "qualified_leads" and "leads" in values:
+                label += r"|соответствовал(?:а|и)?\s+критериям"
+            if field == "qualified_inquiries" and "inquiries" in values:
+                label += r"|квалифицированн(?:ый|ые|ых)"
+            if field == "orders":
+                if "qualified_inquiries" not in values:
+                    continue
+                qualified_count = metric_number(values["qualified_inquiries"])
+                label += rf"\s+(?:из|среди)\s+этих\s+{qualified_count}"
             if field == "purchases" and "attendees" in values:
                 label += r"(?:\s+от\s+этих\s+участников)?"
             if field == "paid_orders" and "estimates" in values:
                 estimate_count = metric_number(values["estimates"])
                 label += rf"(?:\s+среди\s+этих\s+{estimate_count}\s+оцен(?:ок|ки)(?:\s+стоимости)?)?"
             value_pattern = rf"({_AMOUNT})\s*(₽|RUB|руб\.?|USD|\$|EUR|€)" if field == "spend" else r"([0-9]{1,9})"
-            match = re.fullmatch(rf"{value_pattern}\s+{label}", part.strip(), re.I)
+            match = re.fullmatch(rf"{value_pattern}\s+(?:{label})", part.strip(), re.I)
             if match is None:
-                match = re.fullmatch(rf"{label}\s*:\s*{value_pattern}", part.strip(), re.I)
+                match = re.fullmatch(rf"(?:{label})\s*:\s*{value_pattern}", part.strip(), re.I)
             if match is None:
                 continue
             if field in values:
@@ -150,14 +177,49 @@ def _values(text):
             break
         if not parsed:
             return None, {}, None
-    if sum(not values.keys().isdisjoint(cohort) for cohort in _COHORT_STAGES) > 1:
+    if sum(not values.keys().isdisjoint(cohort) for cohort in (
+        (*_VISIT_STAGES, "qualified_leads"), _WEBINAR_STAGES,
+        (*_ESTIMATE_STAGES, "qualified_inquiries", "orders"),
+    )) > 1:
         return None, {}, None
     return period.strip(), values, currency
 
 
 def _inconsistent_stages(values):
-    stages = [values[key] for cohort in _COHORT_STAGES for key in cohort if key in values]
-    return any(previous < following for previous, following in zip(stages, stages[1:]))
+    for path in (_VISIT_STAGES, _WEBINAR_STAGES, _ESTIMATE_STAGES,
+                 ("leads", "qualified_leads"), ("inquiries", "qualified_inquiries", "orders")):
+        stages = [values[key] for key in path if key in values]
+        if any(previous < following for previous, following in zip(stages, stages[1:])):
+            return True
+    return False
+
+
+def preserve_qualification_history(message, actual_funnel, metrics):
+    """Keep supported historical qualification when the strategy intent omits it."""
+    if actual_funnel is None:
+        cohorts = []
+        for line in message.splitlines():
+            line = line.strip()
+            period, _, _ = _values(line)
+            if period:
+                cohorts.append(line)
+                continue
+            for sentence in re.split(r"(?<=\.)\s+", line):
+                if _values(sentence)[0]:
+                    cohorts.append(sentence)
+        if len(cohorts) != 1:
+            return actual_funnel, metrics
+        candidate, = cohorts
+    else:
+        candidate = actual_funnel
+    _, values, _ = _values(candidate)
+    if _inconsistent_stages(values):
+        return actual_funnel, metrics
+    observed = tuple(metric for metric in _QUALIFICATION_METRICS
+                     if all(field in values for field in _FORMULAS[metric][1:]))
+    if not observed:
+        return actual_funnel, metrics
+    return candidate, tuple(dict.fromkeys((*metrics, *observed)))[:MAX_FUNNEL_METRICS]
 
 
 def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:

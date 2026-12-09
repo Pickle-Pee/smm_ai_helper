@@ -94,15 +94,18 @@ class MarketAnalysisExecutor(IntelligenceExecutor):
 No search, prior model knowledge, fabricated citations or external market facts.
 Define the market before sizing. Preserve primary versus secondary source classes.
 First-party facts describe the company's experience, not the entire market.
-Observations quote supplied support verbatim. When the external quote choices include
-a relevant source-specific statement, use an OBSERVATION in a fitting requested output.
-For example, use alternatives or category_structure for a published supplier offering.
-Put the selected quote (or its quote ID, as specified by the schema) in text and cite
-the matching external evidence ID from external_market_observation_choices. Website
-statements only describe what the page says. A foreign supplier's published offering
-can illustrate an alternative without proving local availability, demand, or market size.
-If none of the excerpts is relevant, leave the gap explicit. Keep interpretation
-in separate outputs. Numbers may only occur in verbatim
+Fill relevant source-backed OBSERVATION slots before writing interpretations.
+For explicitly required external research, use alternatives or category_structure
+for an applicable supplier offering. When separate requested slots fit excerpts
+from different sources, use those slots to cover the different sources.
+Select the quote from external_market_observation_choices for the cited evidence ID.
+In an OBSERVATION, text is exactly the selected quote or quote ID, as specified by
+the schema. Never append a quote ID to prose or put one in a HYPOTHESIS or
+RECOMMENDATION. Cite only the source that contains the selected quote.
+Website statements describe what the page says. A foreign supplier's published
+offering can illustrate an alternative without proving local availability, demand,
+or market size. If no excerpt is relevant, leave the gap explicit.
+Keep interpretation in separate outputs. Numbers may only occur in verbatim
 supported statements, never invented TAM/SAM/SOM, growth, share or customer statistics.
 For a statement with a quantity, its entire text must be an exact contiguous quote
 from the cited local evidence value or parent assertion. Preserve the wording,
@@ -137,7 +140,8 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         for variant in (interpretations, *interpretations["anyOf"]):
             variant["properties"]["kind"]["enum"] = ["HYPOTHESIS", "RECOMMENDATION"]
             variant["properties"]["text"]["description"] = (
-                "Write a qualitative inference or action. For a reported cohort use a phrase like "
+                "Write a qualitative inference or action, without quote IDs in the text. "
+                "For a reported cohort use a phrase like "
                 "'the reported period' and leave its exact duration, counts and units in a sourced observation. "
                 "Amounts and durations written out in words still require a verbatim source quote."
             )
@@ -177,7 +181,8 @@ strongest or use a different key only when the excerpt supports it. No hidden re
             data = {**data, "external_market_observation_choices": choices}
         if references:
             data = {**data, "market_observation_quotes": references,
-                    "market_observation_quote_rule": "For OBSERVATION, choose its exact quote ID in text and cite its source."}
+                    "market_observation_quote_rule": "In an OBSERVATION, text is only the quote ID. "
+                    "Cite the evidence ID that lists that quote. Keep quote IDs out of interpretation text."}
         return data
 
     def decode_wire_payload(self, request, payload, evidence):

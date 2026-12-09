@@ -13,8 +13,12 @@ from app.module_registry import ModuleId, ModuleRegistry, ModuleRegistryError, M
 from app.module_execution import ModuleExecutorDispatcher, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.executors import build_module_executor_registry, ExecutorOutputError
+from app.module_execution.executors.common import LocalEvidence, OutputFailureStage
+from app.module_execution.executors.market_analysis import MarketAnalysisExecutor, market_observation_sources
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
-from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch, Confidence, EvidenceSourceClass
+from app.marketing_orchestrator.quality_gates.contracts import (
+    EvaluationBatch, Confidence, EvidenceRecord, EvidenceSourceClass,
+)
 from app.orchestration_runtime.serialization import result_from_json, result_to_json, plan_to_json, plan_from_json
 from app.orchestration_runtime import PlanCompiler
 from tests.test_module_executors import fact, request, FakeModel, analyzer, dispatch
@@ -28,6 +32,41 @@ def market_facts(source_class="EXTERNAL_PRIMARY"):
         "source_reference": "Supplied research document", "source_class": source_class,
         "excerpt": "Local businesses describe scheduling delays. Reported category revenue is 100 million dollars.",
     }]))
+
+
+def test_captured_market_reply_rejects_quote_ids_in_hypotheses_and_accepts_bound_observations(caplog):
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "market_analysis_qa_biz_08_research.json")
+                         .read_text(encoding="utf-8"))
+    raw = json.loads(fixture["raw_output"])
+    evidence = tuple(LocalEvidence(EvidenceRecord(
+        e["evidence_id"], EvidenceSourceClass(e["source_class"]), e["provenance"],
+    ), e["value"], Confidence(e["confidence"]), e["input_key"]) for e in fixture["evidence"])
+    req = request(ModuleId.MARKET_ANALYSIS, facts=(), outputs=tuple(raw["outputs"]))
+    model = AsyncMock(return_value=fixture["raw_output"])
+    executor = MarketAnalysisExecutor(model_call=model)
+    with pytest.raises(ExecutorOutputError) as rejected:
+        asyncio.run(executor.generate(req, evidence))
+    assert rejected.value.stage is OutputFailureStage.STATEMENT_SEMANTICS_INVALID
+    assert "rule=numerical_support_required" in caplog.text
+    assert "Never append a quote ID to prose" in model.await_args.kwargs["instruction"]
+
+    async def observations(**kwargs):
+        data = json.loads(kwargs["text"])
+        choices = data["external_market_observation_choices"]
+        for output, (source, options) in zip(("category_structure", "alternatives"), choices.items(), strict=True):
+            raw["outputs"][output].update(kind="OBSERVATION", text=options[0], evidence_ids=[source])
+        return json.dumps(raw)
+
+    model.side_effect = observations
+    result = asyncio.run(executor.generate(req, evidence))
+    normalized = result.normalized_result
+    citations = market_observation_sources(normalized)
+    assert set(citations) == {"category_structure", "alternatives"}
+    assert "protolabs.com" in citations["category_structure"][0].provenance
+    assert "radfordim.com" in citations["alternatives"][0].provenance
+    manifest = QualityGateEvaluator().evaluate(EvaluationBatch(batch_id="bat_market_replay",
+        results=(normalized,))).synthesis_manifest
+    assert fully_accepted(result, manifest.accepted_result_ids, manifest.accepted_claim_ids)
 
 
 def cmo_facts():
