@@ -62,6 +62,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Install Cyrillic document fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-extra
+
       - name: Compile Python sources
         run: python -m compileall app bot
 

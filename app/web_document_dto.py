@@ -1,4 +1,5 @@
 """Versioned project document projections and write contracts."""
+import re
 from typing import Annotated
 from uuid import UUID
 
@@ -9,6 +10,7 @@ from app.web_session_dto import DTO, Versioned
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Markdown = Annotated[str, Field(max_length=100_000, repr=False)]
 Version = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
+INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class DocumentFields(DTO):
@@ -18,7 +20,7 @@ class DocumentFields(DTO):
     @field_validator("title", "markdown")
     @classmethod
     def validate_text(cls, value: str) -> str:
-        if "\x00" in value or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        if INVALID_TEXT.search(value):
             raise ValueError("Invalid text")
         return value
 

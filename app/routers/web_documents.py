@@ -1,12 +1,14 @@
 """Session-authenticated API for project documents."""
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Response
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_document_dto as dto
 from app.db import get_session
+from app.services import document_exports
 from app.services import web_documents as service
 from app.web_security import WebPrincipal, require_web_session
 
@@ -83,9 +85,16 @@ async def restore_document_version(document_id: UUID, version: VersionPath, body
 
 
 @router.get("/documents/{document_id}/export", response_class=Response,
-            responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}})
-async def export_document(document_id: UUID, db: DB, principal: Principal) -> Response:
+            responses={200: {"content": {
+                document_exports.MEDIA_TYPES["markdown"].split(";")[0]: {"schema": {"type": "string"}},
+                document_exports.MEDIA_TYPES["docx"]: {"schema": {"type": "string", "format": "binary"}},
+                document_exports.MEDIA_TYPES["pdf"]: {"schema": {"type": "string", "format": "binary"}},
+            }}})
+async def export_document(document_id: UUID, db: DB, principal: Principal,
+                          format: Literal["markdown", "docx", "pdf"] = "markdown") -> Response:
     document = await service.detail(db, *await service.read(db, principal.user_id, document_id))
     await db.commit()
-    return Response(document.markdown, media_type="text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="brenvio-document-{document.id}.md"'})
+    body = await run_in_threadpool(document_exports.render, document.title, document.markdown, format)
+    extension = "md" if format == "markdown" else format
+    return Response(body, media_type=document_exports.MEDIA_TYPES[format],
+                    headers={"Content-Disposition": f'attachment; filename="brenvio-document-{document.id}.{extension}"'})

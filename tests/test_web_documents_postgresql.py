@@ -89,6 +89,11 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
             export = await owner.get(url + "/export")
             assert export.text == body["markdown"] and export.headers["content-disposition"].startswith("attachment;")
             assert export.headers["cache-control"] == "private, no-store"
+            for format, magic in (("docx", b"PK"), ("pdf", b"%PDF-")):
+                download = await owner.get(url + "/export", params={"format": format})
+                assert download.status_code == 200 and download.content.startswith(magic), download.text[:100]
+                assert download.headers["content-disposition"].endswith(f'.{format}"')
+                assert (await stranger.get(url + "/export", params={"format": format})).status_code == 404
             assert (await owner.delete(url, params={"expected_version": 2})).status_code == 409
             for _ in range(2):
                 assert (await owner.delete(url, params={"expected_version": 3})).status_code == 204

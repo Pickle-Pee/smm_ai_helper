@@ -101,6 +101,8 @@ async def source_hash(db, project_id, org_id, result_id):
         .with_for_update(read=True, of=WorkspaceThread))
     if snapshot is None:
         raise WebFailure(404, "not_found")
+    if snapshot.state not in {"completed", "completed_with_limitations"}:
+        raise WebFailure(409, "result_not_ready")
     if snapshot.kind not in {"CHAT_REPLY", "RUN", "DIRECT_RESULT", "MODULE_RESULT"}:
         raise WebFailure(409, "result_format_unsupported")
     if workspace_results.canonical_hash(snapshot.payload) != snapshot.payload_hash:

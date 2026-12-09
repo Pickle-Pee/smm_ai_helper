@@ -4,7 +4,7 @@
 
 ## Storage
 
-A document is a project-scoped Markdown source with a searchable title and a pointer to its latest revision. Markdown is stored as text. Export adds an attachment header. Clients that render Markdown must keep raw HTML disabled and apply safe URL handling. Saves and restores create immutable revisions under the document row lock. Delete is a soft delete with an optimistic version check. The document and its revision history remain available for operational retention and disappear from the application.
+A document is a project-scoped Markdown source with a searchable title and a pointer to its latest revision. Markdown is stored as text. Export adds an attachment header. DOCX and PDF are generated locally from the saved revision. The renderer never fetches a linked image. Link text and safe HTTP(S) links remain available. Clients that render Markdown must keep raw HTML disabled and apply safe URL handling. Saves and restores create immutable revisions under the document row lock. Delete is a soft delete with an optimistic version check. The document and its revision history remain available for operational retention and disappear from the application.
 
 An imported source must be a readable, persisted Workspace assistant result in this exact project. The server verifies the immutable result schema and payload hash and stores the assistant ID and hash. The Markdown body contains the user's editable representation of the source. It is not a trusted copy of provider metadata. A document remains valid if the originating Workspace thread is removed. Import never calls the model.
 
@@ -20,7 +20,7 @@ An imported source must be a readable, persisted Workspace assistant result in t
 | GET /v2/documents/{document_id}/versions | List prior revisions. Use `limit` and `before`. |
 | GET /v2/documents/{document_id}/versions/{version} | Read the immutable revision. |
 | POST /v2/documents/{document_id}/versions/{version}/restore | Append a revision copied from the requested earlier version. Requires `expected_version`. |
-| GET /v2/documents/{document_id}/export | Download the saved Markdown source. |
+| GET /v2/documents/{document_id}/export | Download saved content with optional format=markdown, docx or pdf. |
 
 Title is bounded to 200 characters and Markdown to 100,000 characters. Expect 409 `stale_document` when another writer changed the document and 409 `idempotency_conflict` if a creation key is reused for different content. Retrying an identical completed creation returns 200 with the existing document. Repeated deletion with the matching version returns 204. Clients should retain drafts and allow users to compare before replacing newer content.
 
