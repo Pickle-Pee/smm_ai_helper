@@ -141,7 +141,9 @@ terms in an item, choose one exact listed equipment-plan sentence.
 Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     def output_type_for(self, request, evidence):
-        return CalendarStrategyOutput if requested_calendar_weeks(request.context_packet) is not None else StrategyOutput
+        if requested_calendar_weeks(request.context_packet) is not None:
+            return CalendarStrategyOutput
+        return super().output_type_for(request, evidence)
 
     def model_input_for(self, request, data, evidence, parents):
         data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
