@@ -14,6 +14,9 @@ class FunnelMetric(str, Enum):
     BOOKING_TO_VISIT = "booking_to_visit"
     VISIT_TO_SALE = "visit_to_sale"
     LEAD_TO_SALE = "lead_to_sale"
+    REGISTRATION_TO_ATTENDANCE = "registration_to_attendance"
+    ATTENDANCE_TO_PURCHASE = "attendance_to_purchase"
+    REGISTRATION_TO_PURCHASE = "registration_to_purchase"
 
 
 _FIELDS = {
@@ -21,6 +24,9 @@ _FIELDS = {
     "leads": "заявки",
     "bookings": "записи",
     "visits": "фактические визиты",
+    "registrations": "регистрации",
+    "attendees": "участники",
+    "purchases": "покупки",
     "sales": "продажи",
 }
 _FORMULAS = {
@@ -32,7 +38,12 @@ _FORMULAS = {
     FunnelMetric.BOOKING_TO_VISIT: ("Конверсия записи в визит", "visits", "bookings"),
     FunnelMetric.VISIT_TO_SALE: ("Конверсия визита в продажу", "sales", "visits"),
     FunnelMetric.LEAD_TO_SALE: ("Конверсия заявки в продажу", "sales", "leads"),
+    FunnelMetric.REGISTRATION_TO_ATTENDANCE: ("Явка зарегистрированных", "attendees", "registrations"),
+    FunnelMetric.ATTENDANCE_TO_PURCHASE: ("Конверсия участника в покупку", "purchases", "attendees"),
+    FunnelMetric.REGISTRATION_TO_PURCHASE: ("Конверсия регистрации в покупку", "purchases", "registrations"),
 }
+_VISIT_STAGES = ("leads", "bookings", "visits", "sales")
+_WEBINAR_STAGES = ("registrations", "attendees", "purchases")
 _AMOUNT = r"(?:[0-9]{1,12}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,3})(?:[,.][0-9]{1,2})?"
 _CURRENCIES = {"₽": "₽", "руб": "₽", "RUB": "₽", "$": "USD", "USD": "USD", "€": "EUR", "EUR": "EUR"}
 _STAGE_LABELS = {
@@ -40,12 +51,16 @@ _STAGE_LABELS = {
     "leads": r"(?:заявк(?:а|и|ок)|лид(?:а|ы|ов)?)",
     "bookings": r"запис(?:ь|и|ей)",
     "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие))\s+)?визит(?:а|ы|ов)?",
+    "registrations": r"регистрац(?:ия|ии|ий)(?:\s+на\s+(?:вводный\s+)?вебинар)?",
+    "attendees": r"участник(?:а|и|ов)",
+    "purchases": r"покуп(?:ка|ки|ок)",
     "sales": r"продаж(?:а|и)?",
 }
 _PERIOD_COUNT = r"(?:0?[1-9]|[1-9][0-9])"
 _RELATIVE_PERIOD = (
     rf"(?:прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
-    rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|прошлый\s+квартал|прошлом\s+квартале)"
+    rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|прошлый\s+квартал|прошлом\s+квартале|"
+    rf"(?:предыдущий|прошлый)\s+поток)"
 )
 _SINGLE_CHANNEL = r"(?:\s+по\s+одному\s+платному\s+каналу)?"
 _MONTH_NAME = r"(?:январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)"
@@ -81,7 +96,8 @@ def metric_number(value):
 
 
 def _values(text):
-    period, colon, body = (text or "").strip().rstrip(".").partition(":")
+    text = re.sub(r"^исходные\s+метрики\s*:\s*", "", (text or "").strip(), count=1, flags=re.I)
+    period, colon, body = text.rstrip(".").partition(":")
     if not colon:
         return None, {}, None
     period_match = _ACTUAL_PERIOD.fullmatch(period)
@@ -100,6 +116,8 @@ def _values(text):
     for part in re.split(r"\s*;\s*|\s*,\s+(?:из\s+них\s+)?|\s+и\s+", body.strip(), flags=re.I):
         parsed = False
         for field, label in _STAGE_LABELS.items():
+            if field == "purchases" and "attendees" in values:
+                label += r"(?:\s+от\s+этих\s+участников)?"
             value_pattern = rf"({_AMOUNT})\s*(₽|RUB|руб\.?|USD|\$|EUR|€)" if field == "spend" else r"([0-9]{1,9})"
             match = re.fullmatch(rf"{value_pattern}\s+{label}", part.strip(), re.I)
             if match is None:
@@ -115,12 +133,14 @@ def _values(text):
             break
         if not parsed:
             return None, {}, None
+    if set(values).intersection(_WEBINAR_STAGES) and set(values).intersection(_VISIT_STAGES):
+        return None, {}, None
     return period.strip(), values, currency
 
 
 def analyze_actual_funnel(text, requested):
     period, values, currency = _values(text)
-    stages = [values[key] for key in ("leads", "bookings", "visits", "sales") if key in values]
+    stages = [values[key] for key in (*_VISIT_STAGES, *_WEBINAR_STAGES) if key in values]
     inconsistent = any(previous < following for previous, following in zip(stages, stages[1:]))
     known = "; ".join(f"{_FIELDS[field]} — {metric_number(value)}" + (f" {currency}" if field == "spend" else "")
                       for field, value in values.items())

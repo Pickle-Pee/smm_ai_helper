@@ -17,17 +17,24 @@ The semantic intent describes meaning only. Never choose an executor, tool key, 
 execution permission or binding. Do not return reasoning, chain-of-thought or extra fields.
 POST_GENERATION means writing a post; TEXT_EDITING means revising existing text.
 Set ready_post_requested=true for a strategy request that also explicitly asks for the
-actual text of a ready-to-publish post. Planning topics, examples of channels, advice
-on writing, and a content calendar alone do not request the text of a post.
+actual text of a ready-to-publish post or a message inviting readers to register.
+"Напиши сообщение для регистрации" in a webinar strategy asks for the message
+itself and sets this flag. Planning topics, examples of channels, advice on writing,
+and a content calendar alone do not request publishable text.
 For strategy with an explicitly requested week-by-week plan, copy the exact horizon phrase
 (e.g. «8 недель» or «eight weeks») into calendar_horizon. Do not copy a results target or
 reporting period unless it is also the requested calendar horizon. Return null for months,
 quarters, unscheduled strategies and any request without a stated number of weeks.
 For strategy with an explicitly requested historical funnel calculation, select every requested
 metric in funnel_metrics. Preserve distinctions between lead, booking, completed visit, and sale.
+For one past webinar cohort, registrations, actual attendees and their purchases are separate
+stages. When asked to show how the past funnel informs the webinar plan, select the supported
+registration_to_attendance, attendance_to_purchase and registration_to_purchase metrics.
+Do not classify webinar registrations as appointment bookings or attendance as visits.
 Copy the single complete factual report including the period into actual_funnel as a verbatim
-contiguous excerpt, excluding any future budget or target. Use null when the historical inputs
-are absent or different cohorts are reported. Do not select metrics merely because a KPI is mentioned.
+contiguous excerpt, excluding the label "Исходные метрики" and any future budget or target.
+Use null when historical inputs are absent or different cohorts are reported. Do not select
+metrics merely because a KPI is mentioned.
 LEAD_FUNNEL_CALCULATION means a deterministic lead/funnel calculation from supplied inputs.
 Set deterministic_calculation_required=true only when the PRIMARY requested output
 is an explicit deterministic lead/funnel calculation from supplied numeric inputs.
