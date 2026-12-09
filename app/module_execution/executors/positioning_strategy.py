@@ -200,7 +200,7 @@ BOUND_OFFER_OUTPUTS = frozenset({
 })
 
 
-def bound_offer_choices(evidence):
+def bound_offer_choices(evidence, *, direct_positioning=False):
     """Render proposals whose product and audience claims are complete owner quotations."""
     identity = _single_source(evidence, "product_identity")
     truth = _single_source(evidence, "product_truth")
@@ -229,13 +229,19 @@ def bound_offer_choices(evidence):
         audience_quote = _quoted(audience[1])
         offer_quote = f"«{product}»"
         audience_sources = (*sources, audience[0])
-        proposed.update({
-            "positioning_statement": (
+        if direct_positioning:
+            positioning = (
+                f"Для аудитории {audience_quote} рабочее позиционирование — {offer_quote}. "
+                "В беседах проверить, какие из указанных условий важны при выборе."
+            )
+        else:
+            positioning = (
                 f"Для аудитории {audience_quote} предлагаем описывать категорию и ценность "
                 f"через дословное предложение владельца {offer_quote}. "
-                "В беседах проверить, какие из указанных условий важны этой аудитории при выборе.",
-                audience_sources,
-            ),
+                "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
+            )
+        proposed.update({
+            "positioning_statement": (positioning, audience_sources),
             "value_proposition": (
                 f"Для аудитории {audience_quote} проверить ценность предложения {offer_quote}: "
                 "попросить назвать условие, которое помогает решить её задачу, и условие, которого ей не хватает.",
@@ -406,10 +412,15 @@ def build_strategy_choices(
             specific("message_hierarchy", f"Начать сообщение с предложения {product_label}. Сразу под ним разместить "
                      "полные условия из блока предложения. Завершить призывом «Уточнить условия предложения».")
     if bound_offer and not whole_review_only:
-        for name, choice in bound_offer_choices(evidence).items():
+        for name, choice in bound_offer_choices(evidence, direct_positioning=True).items():
             if prefer_specific and name != "message_hierarchy" and len(choices[name]) > legacy_lengths[name]:
                 continue
             choices[name].append(choice)
+        # Verification may resume from a Positioning draft persisted before the wording changed.
+        if not prefer_specific:
+            prior_statement = bound_offer_choices(evidence).get("positioning_statement")
+            if prior_statement is not None:
+                choices["positioning_statement"].append(prior_statement)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:
