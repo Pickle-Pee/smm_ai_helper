@@ -200,7 +200,7 @@ def _log_provider_event(fields, *, level=logging.INFO):
             *fields.values(), extra=fields)
 
 
-async def _post_response(client, url, *, headers, payload, single_attempt):
+async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None):
     """Observe exactly one POST using the same envelope barrier as the caller."""
     await check_provider_admission()
     schema = payload.get("text", {}).get("format", {}).get("schema")
@@ -239,7 +239,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             await check_provider_admission()
         if live_staging_enabled():
             request = client.build_request("POST", url, headers=headers, json=payload)
-            reservation = await reserve_staging_post(url, payload, len(request.content))
+            reservation = await reserve_staging_post(url, payload, len(request.content), output_budget=output_budget)
             await check_provider_admission()
             log_staging_post(request, reservation)
             request_started = True
@@ -477,7 +477,7 @@ async def chat(
             # The payload is never enlarged; the one loop accounts for every POST.
             # Do not catch transport errors: a lost response has an unknown outcome.
             resp = await _post_response(client, url, headers=headers, payload=payload,
-                                        single_attempt=single_attempt)
+                                        single_attempt=single_attempt, output_budget=output_budget)
             if not single_attempt and resp.status_code == 400 and "temperature" in payload:
                 try:
                     error = resp.json().get("error")

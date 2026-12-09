@@ -305,3 +305,55 @@ def test_live_compiled_module_can_dispatch_a_bounded_expert_core(reviewed, monke
         payload["text"]["format"]["name"] = "ordinary_chat"
         with pytest.raises(policy.StagingProviderDenied):
             policy.validate_staging_payload(endpoint, payload, len(body))
+
+
+def test_market_reasoning_profile_can_dispatch_reviewed_staging_request(reviewed, monkeypatch):
+    from app.model_generation_policy import ModuleOutputBudget
+    from app.module_execution.executors.market_analysis import MarketAnalysisExecutor
+    from app.orchestration_runtime.model_adapter import production_model_call
+    from app.services.expert_instruction_composer import ExpertInstructionComposer
+
+    model = "gpt-6-luna"
+    monkeypatch.setattr(settings, "DEFAULT_TEXT_MODEL_HARD", model)
+    monkeypatch.setattr(settings, "GPT6_LUNA_MARKET_REASONING_EFFORT", "medium")
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {model})
+    client_type = httpx.AsyncClient
+    dispatched = []
+
+    def handler(request):
+        dispatched.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "status": "completed", "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "{}"}]},
+            ],
+        })
+
+    async def reserve(url, payload, wire_size, **kwargs):
+        assert policy.validate_staging_payload(url, payload, wire_size, **kwargs) == "text"
+        return "synthetic-reservation"
+
+    async def record(response, reservation):
+        assert response.status_code == 200 and reservation == "synthetic-reservation"
+
+    monkeypatch.setattr(openai_text.httpx, "AsyncClient",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(openai_text, "reserve_staging_post", reserve)
+    monkeypatch.setattr(openai_text, "record_staging_response", record)
+    instruction = ExpertInstructionComposer().compose(MarketAnalysisExecutor.instruction).rendered_text
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+
+    with provider_admission(allowed_scope, workspace=True, synthetic=True):
+        assert asyncio.run(production_model_call(instruction=instruction, text="Synthetic market observations",
+                                                 response_schema=schema,
+                                                 output_budget=ModuleOutputBudget.MARKET_ANALYSIS)) == "{}"
+        payload = dispatched[0]
+        assert payload["reasoning"] == {"effort": "medium"}
+        with pytest.raises(policy.StagingProviderDenied, match="text settings"):
+            validate(payload)
+        with pytest.raises(policy.StagingProviderDenied, match="text settings"):
+            policy.validate_staging_payload(
+                f"{policy.OFFICIAL_BASE}/responses",
+                {**payload, "reasoning": {"effort": "high"}},
+                len(json.dumps(payload).encode()), output_budget=ModuleOutputBudget.MARKET_ANALYSIS,
+            )
+    assert len(dispatched) == 1

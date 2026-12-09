@@ -14,6 +14,7 @@ from app.config import settings
 from app.llm.provider_admission import (
     check_provider_admission, has_synthetic_workspace_admission, has_workspace_admission,
 )
+from app.model_generation_policy import ModuleOutputBudget
 
 OFFICIAL_BASE = "https://api.openai.com/v1"
 BUDGET_KEY = "brenvio:w2:provider-budget:v1"
@@ -88,7 +89,7 @@ _CREDENTIAL = re.compile(
 )
 
 
-def validate_staging_payload(url, payload, wire_size):
+def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None):
     """Validate the actual endpoint envelope and its server-owned source admission."""
     kind = {
         f"{OFFICIAL_BASE}/responses": "text",
@@ -109,10 +110,10 @@ def validate_staging_payload(url, payload, wire_size):
                        or item["role"] not in ("system", "developer", "user", "assistant")
                        or not isinstance(item["content"], str) for item in messages)):
             raise StagingProviderDenied("Staging provider payload rejected")
-        if ("reasoning" in payload and payload["reasoning"] != {"effort": "low"}
-                or "temperature" in payload and (type(payload["temperature"]) not in {int, float}
-                                                  or not 0 <= payload["temperature"] <= 2)):
+        if ("temperature" in payload and (type(payload["temperature"]) not in {int, float}
+                                          or not 0 <= payload["temperature"] <= 2)):
             raise StagingProviderDenied("Staging text settings rejected")
+        compiled_module = False
         if "text" in payload:
             text = payload["text"]
             fmt = text.get("format") if isinstance(text, dict) and text.keys() == {"format"} else None
@@ -122,13 +123,20 @@ def validate_staging_payload(url, payload, wire_size):
                              and type(fmt["strict"]) is bool)
             if fmt != {"type": "json_object"} and not schema_format:
                 raise StagingProviderDenied("Staging text format rejected")
-            if (schema_format and fmt["name"] == "module_output" and fmt["strict"]
-                    and payload.get("model") == settings.DEFAULT_TEXT_MODEL_HARD
-                    and has_synthetic_workspace_admission()
-                    and messages[0]["role"] == "system"
-                    and messages[0]["content"].startswith("<!-- EXPERT_CORE:")):
+            compiled_module = (schema_format and fmt["name"] == "module_output" and fmt["strict"]
+                               and payload.get("model") == settings.DEFAULT_TEXT_MODEL_HARD
+                               and has_synthetic_workspace_admission()
+                               and messages[0]["role"] == "system"
+                               and messages[0]["content"].startswith("<!-- EXPERT_CORE:"))
+            if compiled_module:
                 wire_limit = MAX_COMPILED_WIRE_BYTES
                 input_limit = MAX_COMPILED_INPUT_TOKEN_ESTIMATE
+        if "reasoning" in payload and payload["reasoning"] != {"effort": "low"}:
+            if not (compiled_module and output_budget is ModuleOutputBudget.MARKET_ANALYSIS
+                    and payload.get("model") == "gpt-6-luna"
+                    and settings.GPT6_LUNA_MARKET_REASONING_EFFORT == "medium"
+                    and payload["reasoning"] == {"effort": "medium"}):
+                raise StagingProviderDenied("Staging text settings rejected")
     elif (payload.keys() - _IMAGE_FIELDS or not isinstance(payload.get("prompt"), str)
           or not payload["prompt"] or payload.get("size") not in (
               "auto", "256x256", "512x512", "1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024",
@@ -148,8 +156,8 @@ def validate_staging_payload(url, payload, wire_size):
     return kind
 
 
-async def reserve_staging_post(url, payload, wire_size):
-    kind = validate_staging_payload(url, payload, wire_size)
+async def reserve_staging_post(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None):
+    kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget)
     await check_provider_admission()
     limits = budget_limits()
     charge = settings.WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD.get(payload["model"])
