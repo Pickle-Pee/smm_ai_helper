@@ -24,8 +24,10 @@ from app.services.worker_drain_service import claim_admitted, record_attempt, en
 from app.module_execution import ModuleExecutionRequest, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.executors.market_analysis import market_observation_sources
+from app.module_execution.executors.virtual_cmo import qualified_lead_definition_delivered
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, EvaluationBatch
+from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, requested_lead_definition
 from app.module_registry import ModuleId, ModuleResultStatus
 from .compiler import validate_compiled_plan
 from .contracts import ARTIFACT_SCHEMA, JOB_KIND, WORKFLOW_TYPE, GraphWorkItem, artifact_key, module_job_id, validate_identity, optional, hard_predecessors, CompiledExecutionPlanV2
@@ -252,7 +254,11 @@ class GraphExecutionService:
         limitations.extend({"code": "optional_node_failed", "node_id": n.node_id,
                             "reason": jobs[n.node_id].error if jobs[n.node_id].error in safe_codes else "execution_invalid"}
                            for n in failures)
-        from app.module_registry import ModuleId
+        for node in plan.nodes:
+            if (node.node_id in accepted and node.module_id is ModuleId.VIRTUAL_CMO
+                    and requested_lead_definition(node.context_packet)
+                    and not qualified_lead_definition_delivered(accepted[node.node_id].normalized_result)):
+                limitations.append({"code": LEAD_DEFINITION_MISSING, "node_id": node.node_id})
         competitors = [n for n in plan.nodes if n.module_id is ModuleId.COMPETITOR_ANALYSIS]
         successful = sum(n.node_id in accepted for n in competitors)
         if competitors and all(n.node_id in accepted or n in failures for n in competitors) and successful == 1:
@@ -283,7 +289,9 @@ class GraphExecutionService:
                 wake.append(job_id)
         failed_optional = sum(optional(n) and n.node_id in jobs and jobs[n.node_id].status is JobStatus.FAILED for n in plan.nodes)
         complete = len(accepted) + failed_optional == len(plan.nodes)
-        run.status = ("completed_with_limitations" if failed_optional else "completed") if complete else (
+        missing_definition = any(item["code"] == LEAD_DEFINITION_MISSING
+                                 for item in (coverage or {}).get("limitations", ()))
+        run.status = ("completed_with_limitations" if failed_optional or missing_definition else "completed") if complete else (
             "running" if any(j.status is JobStatus.RUNNING for j in jobs.values()) else "queued")
         if complete:
             run.error = None

@@ -68,6 +68,7 @@ TRANSLATIONS = {
     "Experiments are temporarily disabled.": "План экспериментов временно не формируется: эта часть отключена на время доработки. Позиционирование и стратегия сформированы как обычно.",
     "An optional result is unavailable.": "Один из дополнительных результатов недоступен.",
     "Evidence coverage is limited.": "Исследование охватывает не все источники.",
+    "The requested qualified lead definition is missing.": "В результате нет запрошенного определения квалифицированной заявки.",
     "Public page; published assertions are not independently verified": "Публичная страница; её утверждения независимо не проверены",
     "Supplied business context; not independently verified": "Предоставленные сведения о бизнесе; независимо не проверены",
     "Caller-supplied source excerpt; not independently verified": "Предоставленная выдержка из источника; независимо не проверена",
@@ -144,7 +145,10 @@ def run(value: dto.RunResponse) -> list[str]:
                 "Проверьте сведения и источники, затем начните новый запрос: /new",
             ]
         return ["Нужно уточнить запрос. Начните новый запрос: /new"]
-    messages = ["Стратегия готова." if value.strategy else "Результат готов."]
+    if value.status == dto.RunStatus.COMPLETED_WITH_LIMITATIONS:
+        messages = ["Результат готов с ограничениями."]
+    else:
+        messages = ["Стратегия готова." if value.strategy else "Результат готов."]
     if value.strategy:
         messages[0] += "\n\n" + STRATEGY_NOTICE
         for key, label in SECTIONS.items():
