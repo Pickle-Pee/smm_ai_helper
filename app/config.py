@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     TELEGRAM_ONBOARDING_COHORT: frozenset[Annotated[int, Field(strict=True, gt=0, lt=2**63)]] = frozenset()
     WEB_API_ENABLED: bool = False
     WEB_WORKSPACE_ENABLED: bool = False
+    WEB_SHARED_HISTORY_ENABLED: bool = False
     WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED: bool = False
     WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: bool = False
     WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()

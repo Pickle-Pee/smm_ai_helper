@@ -8,6 +8,7 @@ from aiogram.filters import CommandObject
 from app.config import settings
 from bot import backend
 from bot.handlers.web_login import private_actor_message
+from bot.handlers.web_shared_history import available as shared_history_available
 
 
 def enabled(message):
@@ -42,6 +43,8 @@ async def web_brands(message: types.Message, command: CommandObject):
             line += f"\n/webbrand {item['project_id']}"
         else:
             line += "\nЗаполните продукт, аудиторию и цель в Brenvio."
+        if shared_history_available():
+            line += f"\n/webthreads {item['project_id']}"
         lines.append(line)
     if result["next_offset"] is not None:
         lines.append(f"Следующая страница — /webbrands {result['next_offset']}")

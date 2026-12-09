@@ -6,7 +6,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.config import settings
-from app.models import Base
+from app.web_shared_history_model import WorkspaceTelegramShare
 
 config = context.config
 
@@ -15,7 +15,7 @@ config = context.config
 if config.config_file_name is not None and config.cmd_opts is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Base.metadata
+target_metadata = WorkspaceTelegramShare.metadata
 
 
 def _sync_database_url(url: str) -> str:
