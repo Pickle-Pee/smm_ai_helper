@@ -21,15 +21,15 @@ from .support_schema import check_schema_bounds
 
 _TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
 _MARKET_KINDS = ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION")
+_EXTERNAL_SOURCES = {EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY}
 _MAX_OBSERVATION_QUOTES = 64
 _MAX_OBSERVATION_SCHEMA_CHARS = 14000
 
 
 def market_observation_sources(normalized_result):
     """Resolve directly cited external evidence for accepted market observations."""
-    external = {item.evidence_id: item for item in normalized_result.evidence if item.source_class in {
-        EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY,
-    }}
+    external = {item.evidence_id: item for item in normalized_result.evidence
+                if item.source_class in _EXTERNAL_SOURCES}
     return {claim.declared_output_name: tuple(external[e] for e in claim.evidence_ids if e in external)
             for claim in normalized_result.claims if claim.claim_type is ClaimType.OBSERVATION
             and any(e in external for e in claim.evidence_ids)}
@@ -92,9 +92,15 @@ class MarketAnalysisExecutor(IntelligenceExecutor):
 No search, prior model knowledge, fabricated citations or external market facts.
 Define the market before sizing. Preserve primary versus secondary source classes.
 First-party facts describe the company's experience, not the entire market.
-Observations quote supplied support verbatim. When a relevant external excerpt supports
-an observation, quote it verbatim and cite its external evidence ID on that observation.
-Keep any interpretation separate. Numbers may only occur in verbatim
+Observations quote supplied support verbatim. When the external quote choices include
+a relevant source-specific statement, use an OBSERVATION in a fitting requested output.
+For example, use alternatives or category_structure for a published supplier offering.
+Put the selected quote (or its quote ID, as specified by the schema) in text and cite
+the matching external evidence ID from external_market_observation_choices. Website
+statements only describe what the page says. A foreign supplier's published offering
+can illustrate an alternative without proving local availability, demand, or market size.
+If none of the excerpts is relevant, leave the gap explicit. Keep interpretation
+in separate outputs. Numbers may only occur in verbatim
 supported statements, never invented TAM/SAM/SOM, growth, share or customer statistics.
 For a statement with a quantity, its entire text must be an exact contiguous quote
 from the cited local evidence value or parent assertion. Preserve the wording,
@@ -137,11 +143,21 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         return schema
 
     def model_input_for(self, request, data, evidence, parents):
-        references = observation_references(observation_quotes(request, evidence))
-        if not references:
-            return data
-        return {**data, "market_observation_quotes": references,
-                "market_observation_quote_rule": "For OBSERVATION, choose its exact quote ID in text and cite its source."}
+        quotes = observation_quotes(request, evidence)
+        references = observation_references(quotes)
+        wire_quotes = references or {quote: quote for quote in quotes}
+        choices = {}
+        for item in evidence:
+            if item.record.source_class in _EXTERNAL_SOURCES and isinstance(item.value, str):
+                matching = [key for key, quote in wire_quotes.items() if quote in item.value]
+                if matching:
+                    choices[item.record.evidence_id] = matching
+        if choices:
+            data = {**data, "external_market_observation_choices": choices}
+        if references:
+            data = {**data, "market_observation_quotes": references,
+                    "market_observation_quote_rule": "For OBSERVATION, choose its exact quote ID in text and cite its source."}
+        return data
 
     def decode_wire_payload(self, request, payload, evidence):
         references = observation_references(observation_quotes(request, evidence))
@@ -218,12 +234,10 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         if statement.kind == "OBSERVATION":
             for eid in statement.evidence_ids:
                 item = local[eid]
-                if (item.record.source_class in {EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY}
+                if (item.record.source_class in _EXTERNAL_SOURCES
                         and (not isinstance(item.value, str) or statement.text not in item.value)):
                     raise StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)
-        external = any(local[e].record.source_class in (
-            EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY
-        ) for e in statement.evidence_ids)
+        external = any(local[e].record.source_class in _EXTERNAL_SOURCES for e in statement.evidence_ids)
         if statement.kind not in _MARKET_KINDS:
             raise StatementSemanticsError(SemanticRule.STRATEGY_KIND_INVALID)
         if statement.output_name == "market_size_if_supported" and not external:

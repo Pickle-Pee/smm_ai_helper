@@ -211,6 +211,41 @@ def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
     assert fields["MarketObservation"]["properties"]["text"] == {"$ref": "#/$defs/MarketObservationQuote"}
 
 
+@pytest.mark.parametrize("multiline", [False, True])
+def test_market_observation_choices_bind_verbatim_option_to_matching_external_source(multiline):
+    supply = "A supplier fabricates brackets from customer drawings."
+    alternative = "A second supplier publishes its sheet metal fabrication process."
+    supplied = [
+        {"source_reference": "Supplier offer", "source_class": "EXTERNAL_PRIMARY",
+         "excerpt": f"{supply}\nQuotes depend on the drawings." if multiline else supply},
+        {"source_reference": "Industry analysis", "source_class": "EXTERNAL_SECONDARY",
+         "excerpt": alternative},
+    ]
+    req = request(ModuleId.MARKET_ANALYSIS, facts=(
+        fact("product_or_category", "Made-to-order brackets"),
+        fact("research", "Internal customer feedback"),
+        fact("market_sources", supplied),
+    ), outputs=("alternatives",))
+
+    def select(raw, data):
+        primary, secondary = [item["evidence_id"] for item in data["local_evidence"]
+                              if item["input_key"] == "market_sources"]
+        choices = data["external_market_observation_choices"]
+        assert set(choices) == {primary, secondary}
+        aliases = data.get("market_observation_quotes", {})
+        assert [aliases.get(value, value) for value in choices[primary]] == (
+            [f"{supply}\nQuotes depend on the drawings.", "Quotes depend on the drawings."]
+            if multiline else [supply]
+        )
+        assert [aliases.get(value, value) for value in choices[secondary]] == [alternative]
+        raw["outputs"][0].update(kind="OBSERVATION", text=choices[primary][0],
+                                 evidence_ids=[primary], parent_claim_ids=[])
+
+    result = run(req, select)
+    finding, = result.normalized_result.claims
+    assert finding.value == supplied[0]["excerpt"]
+
+
 def test_source_url_requires_capability_and_fake_safe_fetch():
     req = request(ModuleId.MARKET_ANALYSIS, facts=(fact("product_or_category"),
         fact("market_source_urls", ["https://competitor.example/page"])))
