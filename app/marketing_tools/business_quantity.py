@@ -42,6 +42,10 @@ _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\
 _WEEK_ADJECTIVE = re.compile(
     r"\b([0-9]{1,3})[-‐‑]недельн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)\b", re.I,
 )
+_CHANNEL_ADJECTIVE = re.compile(
+    r"(?:(одно|двух|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)|([0-9]{1,2})[-‐‑])"
+    r"канальн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)"
+)
 _UNITS = {
     "weekly_hours": rf"(?:(?:час(?:а|ах|ов)?|ч\.?)\s*(?:специалиста\s+)?|(?:hours?|hrs?\.?|h)\s*){_WEEK}",
     "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
@@ -94,6 +98,9 @@ def parse_resource_quantity(field, quote):
     if field in {"calendar_weeks", "pilot_weeks"} and (adjective := _WEEK_ADJECTIVE.fullmatch(text)):
         weeks = int(adjective[1])
         return weeks if 1 <= weeks <= (12 if field == "calendar_weeks" else 52) else None
+    if field == "pilot_channels" and (adjective := _CHANNEL_ADJECTIVE.fullmatch(text)):
+        count = _number(adjective[1] or adjective[2])
+        return int(count) if count is not None and 1 <= count <= 99 else None
     if field == "budget":
         if _NO_PAID_BUDGET.fullmatch(text.rstrip(".")):
             return Decimal(0), None

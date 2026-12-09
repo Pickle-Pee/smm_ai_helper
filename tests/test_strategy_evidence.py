@@ -219,3 +219,21 @@ def test_proposed_spend_and_weekly_split_fit_confirmed_limits_with_exact_roundin
 def test_unspent_reserve_is_not_a_named_spend_use():
     assert named_spending_uses(("Партнёрская рассылка: подготовить первый тест предложения",
                                 "Резерв: использовать после оценки первичных откликов")) == ("Партнёрская рассылка",)
+
+
+@pytest.mark.parametrize(("word", "count"), [("двухканальный", 2), ("трёхканальную", 3), ("4-канальную", 4)])
+def test_channel_pilot_reads_a_literal_compound_channel_count(word, count):
+    request = f"Подготовь {word} пилот для небольшой мастерской."
+    evidence = StrategyEvidence(
+        deliverables=(StrategyDeliverable(kind="channel_pilot", source=request, count=word),),
+    )
+    grounded = evidence.grounded(request).resolve(request, None)
+    assert grounded.missing == ()
+    assert grounded.schedule(None, {"channel_pilot"}).pilot_channels == count
+
+    invented = evidence.model_copy(update={"deliverables": (
+        StrategyDeliverable(kind="channel_pilot", source=request, count="два канала"),
+    )})
+    checked = invented.grounded(request).resolve(request, None)
+    assert checked.missing == ("pilot_channels",)
+    assert checked.schedule(None, {"channel_pilot"}).pilot_channels is None
