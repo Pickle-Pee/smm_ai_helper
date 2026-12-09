@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from app.config import settings
 from app.models import AccountLink, AccountLinkChallenge, ActiveAccountLink, EmailAuthProof
 from app.llm.provider_admission import check_provider_admission
-from app.marketing_copilot.api_contracts import ExecuteRequest, NeedsInputResponse
+from app.marketing_copilot.api_contracts import ExecuteRequest, NeedsInputResponse, RunResponse, RunStatus
 from app.marketing_copilot.application_contracts import CopilotRequest, ResultKind
 from app.marketing_copilot.context_resolver import ContextEntry
 from app.marketing_copilot.contracts import IntentKind
@@ -21,8 +21,9 @@ from app.marketing_copilot.run_reader import GraphRunReader
 from app.orchestration_runtime.service import GraphExecutionService
 from app.workflows.queue import RedisWakeups
 from app.marketing_copilot.execution_store import ExecutionStore
-from app.models import MarketingRun, Project, ProjectBrand, User, WorkspaceMessage, WorkspaceThread
+from app.models import MarketingRun, Project, ProjectBrand, User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import account_linking as links, email_auth, web_auth, web_shared_history
+from app.services import web_workspace_mentor, workspace_results
 from app.services import workspace_telegram_delegation as delegation
 from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceScope, require_scope, workspace_provider
 from app.web_security import WebFailure, WebPrincipal
@@ -121,9 +122,36 @@ def test_separate_actor_and_owner_fenced_by_grant_epoch_and_current_brand(mvp_da
                 with pytest.raises(WorkspaceAccessChanged):
                     await call(delegation.resolve, caller, scope_id)
 
+            await call(web_shared_history.set_share, principal, other_thread)
+            await call(delegation.set_write_grant, principal, other_thread, True)
+            mentor_grant = await call(delegation.resolve, actor, other_thread)
+            web_message_id = uuid4()
+            web_scope = delegation.LinkedHistoryWorkspaceScope(
+                **execution.model_dump(exclude={"delegation", "owner_id", "message_id", "request_key", "thread_id"}),
+                owner_id=resource_owner, thread_id=other_thread, message_id=web_message_id, request_key=f"w-{uuid4()}",
+                telegram_history_grant=mentor_grant,
+            )
+            assistant_id, run_id = uuid4(), uuid4().hex * 2
+            payload = RunResponse(run_id=run_id, status=RunStatus.COMPLETED).model_dump(mode="json")
+            async with mvp_database.begin() as db:
+                db.add(WorkspaceMessage(id=web_message_id, thread_id=other_thread, author_id=resource_owner, seq=1,
+                                        request_key=web_scope.request_key, revision=1, input_json={"message": "Research"},
+                                        generation_context={"scope": web_scope.model_dump(mode="json")}))
+                await db.flush()
+                db.add(WorkspaceResultSnapshot(id=uuid4(), assistant_id=assistant_id, request_id=web_message_id,
+                    thread_id=other_thread, seq=2, state="completed", kind="RUN", schema_version="copilot_api.v1",
+                    writer_version="test", payload_hash=workspace_results.canonical_hash(payload), payload=payload,
+                    run_id=run_id))
+            assert await call(web_workspace_mentor.mentor_source, resource_owner, assistant_id) == (
+                web_scope, run_id, assistant_id, True,
+            )
+
             async with mvp_database.begin() as db:
                 brand = await db.get(ProjectBrand, project_id)
                 brand.version += 1
+            assert await call(web_workspace_mentor.mentor_source, resource_owner, assistant_id) == (
+                web_scope, run_id, assistant_id, False,
+            )
             with pytest.raises(WorkspaceAccessChanged):
                 await call(delegation.resolve, actor, thread_id, expected=approved)
             with pytest.raises(WorkspaceAccessChanged), workspace_provider(mvp_database, author_id, execution):

@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
 from app.llm.staging_policy import live_staging_enabled
-from app.marketing_copilot.api_contracts import ExecuteRequest
 from app.models import ProjectBrand, User, WorkspaceMessage
 from app.services import web_usage, workspace_requests, workspace_results
 from app.services.web_shared_history import saved_reply
@@ -62,7 +61,7 @@ async def prepare(db, permission, telegram_message_id: int, text: str, reader):
         if context.scope.delegation != permission or message.input_json != {"message": text}:
             raise WebFailure(409, "request_conflict")
         state = await workspace_results.inspect(db, message, permission.author_id)
-        payload = ExecuteRequest(request_key=message.request_key, message=text)
+        payload = workspace_requests.copilot_payload(message.request_key, message.input_json)
         retry = state.state == "pending" and (not live_staging_enabled() or has_synthetic_record(message))
         return message.id, context if retry else None, payload
 
@@ -88,10 +87,11 @@ async def prepare(db, permission, telegram_message_id: int, text: str, reader):
         raise WebFailure(403, "feature_disabled")
 
     key = request_key()
-    payload = ExecuteRequest(request_key=key, message=text)
+    submitted = {"message": text}
+    payload = workspace_requests.copilot_payload(key, submitted)
     message = WorkspaceMessage(id=uuid4(), thread_id=thread.id, author_id=permission.author_id,
                                seq=await workspace_results.last_seq(db, thread.id) + 1,
-                               request_key=key, revision=1, input_json={"message": text})
+                               request_key=key, revision=1, input_json=submitted)
     scope = execution_scope(permission, message)
     synthetic = live_staging_enabled()
     if synthetic and not approved_synthetic_submission(scope, message.input_json, fields):

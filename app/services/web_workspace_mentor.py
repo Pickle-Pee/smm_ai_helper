@@ -3,7 +3,7 @@ from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User
 from app.services import web_usage, web_workspace, workspace_results
 from app.services import workspace_requests as requests
-from app.services.workspace_execution import WorkspaceAccessChanged, WorkspaceScope, require_scope
+from app.services.workspace_execution import WorkspaceAccessChanged, parse_scope, require_scope
 from app.web_security import WebFailure
 
 
@@ -23,7 +23,7 @@ async def mentor_source(db, uid, message_id):
         workspace_results.project_snapshot(snapshot, message, author)
     except WebFailure:
         raise WebFailure(503, "temporarily_unavailable") from None
-    scope = WorkspaceScope.model_validate(message.generation_context["scope"])
+    scope = parse_scope(message.generation_context["scope"])
     can_ask = access.role in {"owner", "editor"}
     if can_ask:
         try:

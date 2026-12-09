@@ -68,6 +68,10 @@ async def previous_context(db, scope):
     return {"message_id": str(previous.id), "context": fields}
 
 
+def copilot_payload(request_key, submitted):
+    return ExecuteRequest.model_validate({**submitted, "request_key": request_key})
+
+
 async def prepared(db, uid, thread_id, body, reader):
     submitted = body.model_dump(mode="json", exclude={"request_key", "revision"}, exclude_unset=True)
     try:
@@ -78,7 +82,7 @@ async def prepared(db, uid, thread_id, body, reader):
                 raise WebFailure(422, "invalid_request")
             payload = StartImageRequest(request_key=body.request_key, message=body.message, **body.image.model_dump())
         else:
-            payload = ExecuteRequest.model_validate({**submitted, "request_key": body.request_key})
+            payload = copilot_payload(body.request_key, submitted)
     except ValidationError:
         raise WebFailure(422, "invalid_request") from None
     thread, _, access = await lock_thread(db, uid, thread_id, "editor")
