@@ -75,7 +75,7 @@ async def _check_limit(db, times, count, limit, scope):
     raise UsageDenied(429, "quota_exceeded", quota=quota)
 
 
-async def admit_workspace_request(db, org_id, user_id, *, image):
+async def admit_workspace_request(db, org_id, user_id, *, image, entitlement_user_id=None):
     if settings.WEB_USAGE_ENABLED:
         # Every writer acquires these in actor, then organization order.
         await db.execute(select(func.pg_advisory_xact_lock(684124, user_id)))
@@ -88,7 +88,7 @@ async def admit_workspace_request(db, org_id, user_id, *, image):
     await _check_limit(db, user_times, recent, settings.WEB_WORKSPACE_DAILY_LIMIT, "user")
     if not settings.WEB_USAGE_ENABLED:
         return
-    policy = await allowance(db, org_id, user_id)
+    policy = await allowance(db, org_id, entitlement_user_id if entitlement_user_id is not None else user_id)
     if not policy.access_enabled:
         raise UsageDenied(403, "feature_disabled")
     if policy.organization_request_limit is None and (not image or policy.organization_image_limit is None):
@@ -105,14 +105,15 @@ async def require_paid_dispatch(db, org_id, user_id):
         raise UsageDenied(403, "feature_disabled")
 
 
-async def reserve(sessions, scope, call_id, kind, model, correlation):
+async def reserve(sessions, scope, entitlement_user_id, origin_channel, call_id, kind, model, correlation):
     async with sessions() as db, db.begin():
-        if not (await allowance(db, scope.org_id, scope.owner_id)).access_enabled:
+        if not (await allowance(db, scope.org_id, entitlement_user_id)).access_enabled:
             raise UsageDenied(403, "feature_disabled")
         await db.execute(insert(WorkspaceProviderUsage).values(
             call_id=call_id, org_id=scope.org_id, project_id=scope.project_id,
             request_id=scope.message_id, user_id=scope.owner_id,
-            kind=kind, requested_model=safe_label(model), run_id=safe_label(correlation.get("run_id")),
+            kind=kind, origin_channel=origin_channel, requested_model=safe_label(model),
+            run_id=safe_label(correlation.get("run_id")),
             execution_route=safe_label(correlation.get("module_id")),
             execution_id=safe_label(correlation.get("module_execution_id")),
         ).on_conflict_do_nothing(index_elements=[WorkspaceProviderUsage.call_id]))
@@ -135,10 +136,12 @@ async def settle(sessions, call_id, status, data, sent, outcome):
             ))
 
 
-def workspace_usage_hooks(sessions, scope):
+def workspace_usage_hooks(sessions, scope, *, entitlement_user_id=None, origin_channel="web"):
     if not settings.WEB_USAGE_ENABLED:
         return None
-    return partial(reserve, sessions, scope), partial(settle, sessions)
+    if entitlement_user_id is None:
+        entitlement_user_id = scope.owner_id
+    return partial(reserve, sessions, scope, entitlement_user_id, origin_channel), partial(settle, sessions)
 
 
 async def summary(db, org_id, user_id):

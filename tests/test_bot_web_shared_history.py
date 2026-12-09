@@ -52,3 +52,38 @@ def test_private_bot_can_list_and_page_linked_web_history(monkeypatch):
             await close_dispatcher(dp, bot)
 
     asyncio.run(run())
+
+
+def test_continuation_dispatcher_preserves_native_event_id_and_checks_status(monkeypatch):
+    for flag in ("WEB_API_ENABLED", "WEB_EMAIL_AUTH_ENABLED", "WEB_ACCOUNT_LINKING_ENABLED",
+                 "WEB_WORKSPACE_ENABLED", "WEB_SHARED_HISTORY_ENABLED", "WEB_SHARED_HISTORY_WRITES_ENABLED"):
+        monkeypatch.setattr(settings, flag, True)
+    thread, message = uuid4(), uuid4()
+    path = f"/internal/identity/linked-web-threads/{thread}/messages"
+    request = AsyncMock(side_effect=[
+        {"message_id": str(message), "state": "running", "text": None},
+        {"message_id": str(message), "state": "completed", "text": "Ранее сохранённый ответ"},
+    ])
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend, "request", request)
+    monkeypatch.setattr(Bot, "__call__", sent)
+
+    async def run():
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        try:
+            await dp.feed_update(bot, update(1, f"/webreply {thread} First", chat_id=-1, chat_type="group"))
+            assert not request.await_args_list
+            await dp.feed_update(bot, update(41, f"/webreply {thread} Native continuation"))
+            await dp.feed_update(bot, update(42, f"/webstatus {thread} {message}"))
+            post, status = request.await_args_list
+            assert post.args == ("POST", path, 123)
+            assert post.kwargs == {"payload": {"telegram_message_id": 41, "text": "Native continuation"}}
+            assert status.args == ("GET", f"{path}/{message}", 123) and not status.kwargs
+            accepted, answer = [call.args[0] for call in sent.await_args_list]
+            assert f"/webstatus {thread} {message}" in accepted.text
+            assert answer.text == "Ранее сохранённый ответ"
+            assert accepted.protect_content and answer.protect_content
+        finally:
+            await close_dispatcher(dp, bot)
+
+    asyncio.run(run())

@@ -182,6 +182,11 @@ def read_image_snapshot(snapshot):
         raise WebFailure(503, "result_unreadable") from None
 
 
+def source_channel(request):
+    scope = (request.generation_context or {}).get("scope") or {}
+    return "telegram" if "delegation" in scope else "web"
+
+
 def assistant_message(snapshot, request, author):
     status, result = "available", None
     try:
@@ -190,4 +195,5 @@ def assistant_message(snapshot, request, author):
         status = exc.code.removeprefix("result_")
     return dto.AssistantMessage(id=snapshot.assistant_id, thread_id=request.thread_id, seq=snapshot.seq,
                                 created_at=snapshot.created_at, reply_to=request.id, request_key=request.request_key,
-                                revision=request.revision, result_status=status, result=result)
+                                revision=request.revision, result_status=status, result=result,
+                                source_channel=source_channel(request))

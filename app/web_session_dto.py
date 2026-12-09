@@ -61,6 +61,7 @@ class Features(DTO):
     mentor: bool = False
     telegram_history: bool = False
     telegram_thread_sharing: bool = False
+    telegram_thread_continuation: bool = False
     web_chat: bool = False
     team_organizations: bool = False
     email_login: bool = False

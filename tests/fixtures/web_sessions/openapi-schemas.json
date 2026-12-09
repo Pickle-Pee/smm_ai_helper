@@ -277,7 +277,13 @@
           },
           "telegram_thread_sharing": {
             "type": "boolean"
-          }, "usage": {"type":"boolean"},
+          },
+          "telegram_thread_continuation": {
+            "type": "boolean"
+          },
+          "usage": {
+            "type": "boolean"
+          },
           "web_chat": {
             "type": "boolean"
           },

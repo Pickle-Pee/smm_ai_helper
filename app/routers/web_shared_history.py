@@ -11,8 +11,12 @@ from app.db import get_session
 from app.routers.account_links import limit_bot_operation, require_linking_config
 from app.security import require_actor
 from app.services import web_shared_history as service
+from app.services import workspace_requests, workspace_telegram_delegation as delegation
+from app.services import workspace_telegram_messages as telegram_messages
+from app.services.workspace_execution import WorkspaceAccessChanged
 from app.web_security import CACHE_CONTROL, WebFailure, WebPrincipal, require_web_session
-from app.web_shared_history_dto import SharedMessagePage, SharedThreadPage, TelegramShareState
+from app.web_shared_history_dto import SharedMessagePage, SharedThreadPage, TelegramMessageInput
+from app.web_shared_history_dto import TelegramMessageState, TelegramShareState
 
 
 router = APIRouter(prefix="/v2/threads", tags=["shared-history"])
@@ -64,6 +68,8 @@ async def bot_read(response, db, operation, *args):
     try:
         async with db.begin():
             result = await operation(db, *args)
+    except WorkspaceAccessChanged:
+        raise HTTPException(404, "not_found", headers=headers) from None
     except WebFailure as exc:
         raise HTTPException(exc.status, exc.code, headers=headers) from None
     except (SQLAlchemyError, OSError):
@@ -84,3 +90,61 @@ async def read_shared_messages(thread_id: UUID, response: Response, db: DB, acto
                                limit: int = Query(10, ge=1, le=50),
                                before_seq: int | None = Query(None, ge=1, le=MAX_SEQUENCE)) -> SharedMessagePage:
     return await bot_read(response, db, service.bot_messages, actor, thread_id, limit, before_seq)
+
+
+def require_write_sharing():
+    if not delegation.enabled():
+        raise WebFailure(403, "feature_disabled")
+
+
+@router.get("/{thread_id}/telegram-continuation", dependencies=[Depends(require_write_sharing)])
+async def get_telegram_continuation(thread_id: UUID, db: DB, principal: Principal) -> TelegramShareState:
+    result = await delegation.get_write_grant(db, principal, thread_id)
+    await db.commit()
+    return result
+
+
+@router.put("/{thread_id}/telegram-continuation", dependencies=[Depends(require_write_sharing)])
+async def allow_telegram_continuation(thread_id: UUID, db: DB, principal: Principal) -> TelegramShareState:
+    result = await delegation.set_write_grant(db, principal, thread_id, True)
+    await db.commit()
+    return result
+
+
+@router.delete("/{thread_id}/telegram-continuation", status_code=204, dependencies=[Depends(require_write_sharing)])
+async def revoke_telegram_continuation(thread_id: UUID, db: DB, principal: Principal) -> Response:
+    await delegation.set_write_grant(db, principal, thread_id, False)
+    await db.commit()
+    return Response(status_code=204)
+
+
+@bot_router.post("/{thread_id}/messages", responses={202: {"model": TelegramMessageState}})
+async def submit_shared_message(thread_id: UUID, body: TelegramMessageInput, request: Request,
+                                response: Response, db: DB, actor: BotActor) -> TelegramMessageState:
+    if not delegation.enabled():
+        raise HTTPException(403, "feature_disabled")
+    api = getattr(request.app.state, "copilot_api", None)
+    if api is None:
+        raise HTTPException(503, "temporarily_unavailable")
+    permission = await bot_read(response, db, delegation.resolve, actor, thread_id)
+    message_id, context, payload = await bot_read(
+        response, db, telegram_messages.prepare, permission, body.telegram_message_id, body.text, api.reader,
+    )
+    try:
+        # The normal Workspace claim and worker execute only after admitting the durable request.
+        if not await workspace_requests.execute_prepared(api, context, payload):
+            await bot_read(response, db, workspace_requests.abort_preclaim, message_id)
+    except WebFailure as exc:
+        raise HTTPException(exc.status, exc.code, headers={"Cache-Control": CACHE_CONTROL}) from None
+    outcome = await bot_read(response, db, telegram_messages.delivery_result, actor, thread_id, message_id, api.reader)
+    if outcome.state in {"running", "pending"}:
+        response.status_code = 202
+    return outcome
+
+
+@bot_router.get("/{thread_id}/messages/{message_id}")
+async def get_shared_message(thread_id: UUID, message_id: UUID, request: Request,
+                             response: Response, db: DB, actor: BotActor) -> TelegramMessageState:
+    api = getattr(request.app.state, "copilot_api", None)
+    reader = api.reader if api is not None else None
+    return await bot_read(response, db, telegram_messages.delivery_result, actor, thread_id, message_id, reader)

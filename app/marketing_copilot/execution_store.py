@@ -187,6 +187,8 @@ class ExecutionStore:
             raise ProviderUnavailable()
 
     async def finish(self, owner, payload, token, response=None, *, workspace_scope=None):
+        from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
+
         rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
                self.workspace_identity(owner, payload.request_key, workspace_scope.revision))
         workflow_type = WORKFLOW_TYPE if workspace_scope is None else WORKSPACE_RECEIPT
@@ -195,7 +197,9 @@ class ExecutionStore:
             expected[SCOPE_KEY] = workspace_scope.model_dump(mode="json")
         access_changed = False
         async with self.sessions() as session, session.begin():
-            if workspace_scope is not None and getattr(response, "kind", None) == "CHAT_REPLY":
+            delegated_reply = (isinstance(workspace_scope, (TelegramWorkspaceScope, LinkedHistoryWorkspaceScope))
+                               and response is not None)
+            if delegated_reply or (workspace_scope is not None and getattr(response, "kind", None) == "CHAT_REPLY"):
                 try:
                     await require_scope(session, owner, workspace_scope)
                 except WorkspaceAccessChanged:

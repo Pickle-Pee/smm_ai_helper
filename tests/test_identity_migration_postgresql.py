@@ -19,13 +19,15 @@ from tests.postgresql_support import mvp_database
 PREVIOUS, B1A = "20261103_0014", "20261114_0015"
 
 
-HEAD = "20261209_0037"
+HEAD = "20261209_0038"
 
 
 def test_auth_chain_has_one_head_after_production_0014():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
     assert script.get_heads() == [HEAD]
-    assert script.get_revision(HEAD).down_revision == "20261209_0035"
+    assert set(script.get_revision(HEAD).down_revision) == {"20261209_0036", "20261209_0037"}
+    assert script.get_revision("20261209_0037").down_revision == "20261209_0035"
+    assert script.get_revision("20261209_0036").down_revision == "20261209_0034"
     assert script.get_revision("20261209_0035").down_revision == "20261209_0034"
     assert set(script.get_revision("20261209_0034").down_revision) == {"20261209_0031", "20261209_0032"}
     assert script.get_revision("20261209_0031").down_revision == "20261208_0030"

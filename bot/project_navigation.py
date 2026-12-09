@@ -30,6 +30,8 @@ router.message.register(web_brand_choice.web_brands, Command("webbrands"))
 router.message.register(web_brand_choice.web_brand, Command("webbrand"))
 router.message.register(web_shared_history.web_threads, Command("webthreads"))
 router.message.register(web_shared_history.web_thread, Command("webthread"))
+router.message.register(web_shared_history.web_reply, Command("webreply"))
+router.message.register(web_shared_history.web_status, Command("webstatus"))
 context_router = Router(name="durable_project_context")
 NEW = "➕ Новый запрос"
 HISTORY = "📂 Проекты и история"

@@ -63,6 +63,9 @@ async def _scope_row(db, owner_id, message_id, *, lock):
     if row is None or ROLE_LEVEL[row.role] < ROLE_LEVEL["editor"]:
         raise WorkspaceAccessChanged()
     message, thread, brand, _, membership_version = row
+    saved_scope = (message.generation_context or {}).get("scope")
+    if isinstance(saved_scope, dict) and "delegation" in saved_scope:
+        raise WorkspaceAccessChanged()
     scope = WorkspaceScope(owner_id=owner_id, org_id=thread.org_id, project_id=thread.project_id,
                            thread_id=thread.id, message_id=message.id, request_key=message.request_key,
                            revision=message.revision, membership_version=membership_version, brand_version=brand.version)
@@ -122,15 +125,36 @@ def has_synthetic_record(message):
     return proof == synthetic_record(message, saved.get("scope"), context)
 
 
+def parse_scope(value):
+    from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
+
+    if isinstance(value, TelegramWorkspaceScope) or (isinstance(value, dict) and "delegation" in value):
+        return TelegramWorkspaceScope.model_validate(value)
+    if isinstance(value, LinkedHistoryWorkspaceScope) or (isinstance(value, dict) and "telegram_history_grant" in value):
+        return LinkedHistoryWorkspaceScope.model_validate(value)
+    return WorkspaceScope.model_validate(value)
+
+
 async def require_scope(db, owner_id, value, *, lock=True):
+    from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
+    from app.services.workspace_telegram_delegation import check_web_history_grant, verify_execution
+
     try:
-        scope = WorkspaceScope.model_validate(value)
+        scope = parse_scope(value)
     except ValidationError:
         raise WorkspaceAccessChanged() from None
     if scope.owner_id != owner_id:
         raise WorkspaceAccessChanged()
+    if isinstance(scope, TelegramWorkspaceScope):
+        return await verify_execution(db, scope, lock=lock)
     current, message, brand = await _scope_row(db, owner_id, scope.message_id, lock=lock)
-    if current != scope:
+    saved_scope = (message.generation_context or {}).get("scope") or {}
+    if isinstance(scope, LinkedHistoryWorkspaceScope):
+        native = WorkspaceScope.model_validate(scope.model_dump(exclude={"telegram_history_grant"}))
+        if current != native or saved_scope != scope.model_dump(mode="json"):
+            raise WorkspaceAccessChanged()
+        await check_web_history_grant(db, scope, scope.telegram_history_grant)
+    elif current != scope or "telegram_history_grant" in saved_scope:
         raise WorkspaceAccessChanged()
     return message, brand
 
@@ -139,9 +163,10 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None)
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
         if settings.WEB_USAGE_ENABLED or synthetic:
-            scope = WorkspaceScope.model_validate(scope)
+            scope = parse_scope(scope)
         if settings.WEB_USAGE_ENABLED:
-            await require_paid_dispatch(db, scope.org_id, owner_id)
+            entitlement_user_id, _ = usage_authority(scope)
+            await require_paid_dispatch(db, scope.org_id, entitlement_user_id)
         if not synthetic:
             return
         saved = message.generation_context or {}
@@ -159,10 +184,23 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None)
             raise WorkspaceAccessChanged()
 
 
+def usage_authority(scope):
+    from app.services.workspace_telegram_delegation import TelegramWorkspaceScope
+
+    if isinstance(scope, TelegramWorkspaceScope):
+        return scope.delegation.resource_owner_id, scope.delegation.origin_channel
+    return scope.owner_id, "web"
+
+
 @contextmanager
 def workspace_provider(sessions, owner_id, scope, *, context=None):
     synthetic = live_staging_enabled()
     check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context)
-    hooks = workspace_usage_hooks(sessions, WorkspaceScope.model_validate(scope)) if settings.WEB_USAGE_ENABLED else None
+    hooks = None
+    if settings.WEB_USAGE_ENABLED:
+        usage_scope = parse_scope(scope)
+        entitlement_user_id, channel = usage_authority(usage_scope)
+        hooks = workspace_usage_hooks(sessions, usage_scope, entitlement_user_id=entitlement_user_id,
+                                      origin_channel=channel)
     with provider_admission(check, workspace=True, synthetic=synthetic), observe_usage(hooks):
         yield
