@@ -55,7 +55,7 @@ def test_every_emitted_statement_schema_and_parser_agree(emitted_contract, local
         payload = dict(text=text, kind=literal(properties["kind"]), confidence="MEDIUM",
                        evidence_ids=[schema["$defs"].get("AllowedEvidenceId", {"enum": ["evd_unavailable"]})["enum"][0]] if local else [],
                        parent_claim_ids=[schema["$defs"].get("AllowedParentClaimId", {"enum": ["clm_unavailable"]})["enum"][0]] if parent else [])
-        if keyed_market_output:
+        if keyed_market_output or name == "CreatorStatement":
             wire_outputs = schema["properties"]["outputs"]
             assert "output_name" not in properties
             assert wire_outputs["additionalProperties"] is False
