@@ -615,9 +615,9 @@ def test_telegram_archive_png_requires_link_owner_and_accepted_workflow(
                                      step="analysis", payload_json={**analysis, "run_id": unrelated_id}))
             owner_cookie = (await web_auth.rotate_session(db, owner.id, None, "email")).secret
             foreign_cookie = (await web_auth.rotate_session(db, foreign.id, None, "email")).secret
-            return owner.id, owner_cookie, foreign_cookie, image_id
+            return owner.id, foreign.id, owner_cookie, foreign_cookie, image_id
 
-    owner_id, owner_cookie, foreign_cookie, image_id = asyncio.run(seed())
+    owner_id, foreign_id, owner_cookie, foreign_cookie, image_id = asyncio.run(seed())
     path = tmp_path / str(actor) / f"{image_id}.png"
     Image.new("RGB", (1, 1)).save(path)
     png = path.read_bytes()
@@ -629,27 +629,35 @@ def test_telegram_archive_png_requires_link_owner_and_accepted_workflow(
             grant = await db.get(FirstTelegramAttachment, owner_id)
             grant.revoked_at = datetime.now(timezone.utc)
 
-    with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
-        assert browser.get(image_path).status_code == 401
-        browser.cookies.set(SESSION, foreign_cookie)
-        assert browser.get(image_path).status_code == 404
-        browser.cookies.set(SESSION, owner_cookie)
-        detail = browser.get(source_path)
-        assert detail.status_code == 200 and detail.json()["image_ids"] == [image_id]
-        assert "discard.test" not in detail.text
-        for _ in range(2):
-            downloaded = browser.get(image_path)
-            assert downloaded.status_code == 200 and downloaded.content == png
-            assert downloaded.headers["Content-Type"] == "image/png"
-            assert downloaded.headers["Cache-Control"] == "private, no-store"
-        assert browser.get(f"/v2/me/telegram-history/w:{unrelated_id}/images/{image_id}").status_code == 404
-        path.unlink()
-        assert browser.get(image_path).status_code == 404
-        assert browser.get(source_path).json()["image_ids"] == [image_id]
-        path.write_bytes(png)
-        asyncio.run(revoke())
-        assert browser.get(image_path).status_code == 409
-        assert browser.get(image_path).json()["code"] == "telegram_identity_required"
+    async def cleanup():
+        async with mvp_database.begin() as db:
+            await db.execute(delete(MarketingRun).where(MarketingRun.run_id.in_((run_id, unrelated_id))))
+            await db.execute(delete(User).where(User.id.in_((owner_id, foreign_id))))
+
+    try:
+        with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
+            assert browser.get(image_path).status_code == 401
+            browser.cookies.set(SESSION, foreign_cookie)
+            assert browser.get(image_path).status_code == 404
+            browser.cookies.set(SESSION, owner_cookie)
+            detail = browser.get(source_path)
+            assert detail.status_code == 200 and detail.json()["image_ids"] == [image_id]
+            assert "discard.test" not in detail.text
+            for _ in range(2):
+                downloaded = browser.get(image_path)
+                assert downloaded.status_code == 200 and downloaded.content == png
+                assert downloaded.headers["Content-Type"] == "image/png"
+                assert downloaded.headers["Cache-Control"] == "private, no-store"
+            assert browser.get(f"/v2/me/telegram-history/w:{unrelated_id}/images/{image_id}").status_code == 404
+            path.unlink()
+            assert browser.get(image_path).status_code == 404
+            assert browser.get(source_path).json()["image_ids"] == [image_id]
+            path.write_bytes(png)
+            asyncio.run(revoke())
+            assert browser.get(image_path).status_code == 409
+            assert browser.get(image_path).json()["code"] == "telegram_identity_required"
+    finally:
+        asyncio.run(cleanup())
     assert len(model.calls) == 2 and len(images.calls) == 1
 
 def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email_api, mvp_database, monkeypatch):
