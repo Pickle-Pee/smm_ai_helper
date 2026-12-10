@@ -5,18 +5,21 @@ import hmac
 import base64
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import SecretStr
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_security, web_session_dto as dto
 from app.config import settings
 from app.db import get_session
 from app.main import app
-from app.web_security import origin_key, csrf
+from app.web_security import csrf, origin_key, require_web_session
 from app.models import WebSession
 
 ORIGIN = "https://browser.test"
@@ -40,6 +43,56 @@ def configured(monkeypatch):
 
 def client():
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN)
+
+
+def test_invalid_json_types_and_boundaries_have_safe_errors(configured, monkeypatch):
+    for flag in ("WEB_EMAIL_AUTH_ENABLED", "WEB_DOCUMENTS_ENABLED", "WEB_WORKSPACE_ENABLED"):
+        monkeypatch.setattr(settings, flag, True)
+    db = Mock(spec_set=AsyncSession)
+
+    async def get_test_session():
+        yield db
+
+    async def test_principal():
+        return SimpleNamespace(user_id=1)
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, get_test_session)
+    monkeypatch.setitem(app.dependency_overrides, require_web_session, test_principal)
+
+    resource_id = "00000000-0000-4000-8000-000000000001"
+    email_path = "/v2/auth/email/login"
+    project_path = f"/v2/orgs/{resource_id}/projects"
+    document_path = f"/v2/documents/{resource_id}"
+    messages_path = f"/v2/threads/{resource_id}/messages"
+    sample = "synthetic private input for validation"
+    invalid_strings = (None, False, 7, 0.5, [sample], {"value": sample})
+    message = {"message": sample, "request_key": "w-00000000-0000-7000-8000-000000000001", "revision": 1}
+
+    cases = [("POST", email_path, value) for value in (None, False, 7, 0.5, sample, [sample])]
+    cases.extend(("POST", email_path, {"email": "fixture@example.test", "password": value})
+                 for value in (*invalid_strings, sample * 8))
+    cases.extend(("POST", project_path, {"name": value}) for value in (*invalid_strings, sample * 4))
+    cases.append(("POST", project_path, {"name": sample, "brand": {"goals": [sample] * 11}}))
+    cases.extend(("PUT", document_path, {"title": sample, "markdown": sample, "expected_version": value})
+                 for value in (None, False, 0, 1.5, "1", 2**53))
+    cases.extend(("POST", messages_path, {**message, "image": {"variants": value}})
+                 for value in (None, False, 0, 1.5, "1", 4))
+    cases.append(("POST", messages_path, {**message, "context": {"unexpected": sample}}))
+
+    async def run():
+        async with client() as browser:
+            browser.headers.update({"Origin": ORIGIN, "Content-Type": "application/json"})
+            for case, (method, path, body) in enumerate(cases):
+                response = await browser.request(method, path, content=json.dumps(body))
+                assert response.status_code == 422, (case, method, path)
+                data = response.json()
+                assert data == {"schema_version": "web_api.v2", "kind": "ERROR", "code": "invalid_request",
+                                "request_id": response.headers["X-Request-ID"]}
+                assert response.headers["Cache-Control"] == "private, no-store"
+                assert sample not in response.text
+
+    asyncio.run(run())
+    assert not db.mock_calls
 
 
 def test_approved_dtos(configured):
