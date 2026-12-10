@@ -2,6 +2,12 @@
 
 Backend baseline `b96771436eaf8eb304c31a36982e0a40da80bd55`. Web baseline `248f6e3d39f160cd958355da94fd45b452cb8363`. Product tracking: [SaaS Platform #158](https://github.com/Pickle-Pee/smm_ai_helper/issues/158).
 
+## Password policy
+
+Registration, verification, reset, change and email attachment accept new passwords of 15 to 256 Unicode code points. The server validates UTF-8 input and normalizes to NFC before Argon2id hashing. Authentication still accepts existing credentials. For non-NFC input, it checks both the exact and normalized forms and retains the matching form on a parameter-only rehash. No database migration or password reset is needed. Roll out the aligned Web API contract and forms with the backend. A rollback to a version predating Unicode normalization may require entering the NFC form of a password created under this policy.
+
+The local blocklist checks whole-password matches and returns `422 weak_password` so clients can explain why a new choice is required. The credential itself stays within the authentication service. The versioned digest list contains SHA-256 of case-folded NFC entries in the permitted length range, derived from the [NCSC list packaged by SecLists](https://github.com/danielmiessler/SecLists/blob/1a7bb9127eca9e6ff2fc0301c597fe6e16a0cb56/Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt) (source SHA-256 `c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0`). The upstream notice is shipped with the list. Review and refresh the digest set when updating the source or length policy.
+
 ## Identity and ownership
 
 - A credential proves one existing or newly created `users.id`. Email login resolves the normalized, verified `external_identities(provider='email', subject=…)` row and its password credential. Telegram login continues to resolve the verified numeric Telegram identity through the bot boundary. The web session remains owned by the authenticating user and records its proof method before linking can be enabled. The caller never supplies its principal, a Telegram actor header, or a list of eligible sources.

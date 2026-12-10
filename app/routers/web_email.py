@@ -9,6 +9,7 @@ from app import web_email_dto as dto
 from app.db import get_session
 from app.routers.web_sessions import COOKIE
 from app.services import email_attachment, email_auth, email_auth_rate, email_outbox, web_auth, web_me
+from app.services.password_policy import require_allowed_password
 from app.web_security import SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
 from app.web_session_dto import AuthSession
 
@@ -50,6 +51,7 @@ async def start_registration(body: dto.RegisterRequest, request: Request, respon
     require_mail()
     if limited := await throttle(request, "verify-start", body.email):
         return limited
+    require_allowed_password(body.password.get_secret_value())
     previous_browser = request.cookies.get(EMAIL_ATTEMPT, "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", previous_browser):
         previous_browser = ""

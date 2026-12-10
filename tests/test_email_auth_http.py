@@ -178,6 +178,15 @@ def test_registration_resend_is_intentional_and_preserves_browser_binding(email_
         assert browser.post(f"{URL}/verify", json={"token": sent[0].token, "password": PASSWORD}).status_code == 401
         body = {"token": sent[1].token, "password": PASSWORD}
         assert separate.post(f"{URL}/verify", json=body).status_code == 401
+        invalid = "short-fixture"
+        rejected = browser.post(f"{URL}/verify", json=body | {"password": invalid})
+        assert rejected.status_code == 422
+        assert invalid not in rejected.text
+        blocked = "1234567890123456"
+        rejected = browser.post(f"{URL}/verify", json=body | {"password": blocked})
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "weak_password"
+        assert blocked not in rejected.text
         assert browser.post(f"{URL}/verify", json=body).status_code == 200
 
 
