@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 
 class DTO(BaseModel):
@@ -54,6 +54,20 @@ class SessionInfo(DTO):
     issued_at: AwareDatetime
     idle_expires_at: AwareDatetime
     absolute_expires_at: AwareDatetime
+
+
+SessionID = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
+
+
+class ActiveSession(SessionInfo):
+    id: SessionID
+    proof_method: Literal["telegram", "email"]
+    is_current: bool
+
+
+class ActiveSessions(Versioned):
+    items: list[ActiveSession] = Field(max_length=50)
+    next_before_id: SessionID | None
 
 
 class Features(DTO):

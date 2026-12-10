@@ -23,6 +23,7 @@ from app.services import web_auth, web_me
 
 SESSION = "__Host-brenvio_session"
 ATTEMPT = "__Host-brenvio_attempt"
+EMAIL_ATTEMPT = "__Host-brenvio_email_attempt"
 SAFE = {"GET", "HEAD", "OPTIONS"}
 CACHE_CONTROL = "private, no-store"
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -86,6 +87,18 @@ def check_origin(request: Request):
     raise WebFailure(403, "csrf_failed")
 
 
+def check_cookie_ambiguity(request: Request):
+    seen = set()
+    for header in request.headers.getlist("cookie"):
+        for item in header.split(";"):
+            name, separator, _ = item.partition("=")
+            name = name.strip()
+            if separator and name in (SESSION, ATTEMPT, EMAIL_ATTEMPT):
+                if name in seen:
+                    raise WebFailure(401, "unauthenticated" if name == SESSION else "login_token_invalid")
+                seen.add(name)
+
+
 def csrf(row: WebSession) -> str:
     key = settings.WEB_CSRF_SECRET.get_secret_value().encode()
     message = b"brenvio/web-csrf/v1\x00" + bytes.fromhex(row.token_hash)
@@ -138,6 +151,7 @@ class WebBoundary(BaseHTTPMiddleware):
                 return error(401, "unauthenticated")
             if request.method not in SAFE:
                 check_origin(request)
+            check_cookie_ambiguity(request)
             if path.startswith("/v2/auth/telegram/") and not settings.WEB_TELEGRAM_LOGIN_ENABLED:
                 return error(403, "feature_disabled")
             if path.startswith("/v2/auth/email/") and not settings.WEB_EMAIL_AUTH_ENABLED:
