@@ -39,6 +39,7 @@ class ArchiveSection(DTO):
 
 class ArchiveResult(Versioned):
     sections: list[ArchiveSection] = Field(min_length=1, max_length=20)
+    image_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(default_factory=list, max_length=3)
 
 
 class ArchiveBrand(Versioned):

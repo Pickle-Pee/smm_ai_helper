@@ -17,7 +17,7 @@ from app.images.presets import resolve_preset
 from app.images.template_renderer import TemplateRenderer
 from app.llm.provider_admission import check_provider_admission
 from app.llm.openai_images import generate_image
-from app.services.image_storage import opaque_owner_directory
+from app.services.image_storage import opaque_owner_directory, resolve_telegram_image_path
 
 logger = logging.getLogger(__name__)
 
@@ -95,15 +95,7 @@ class ImageOrchestrator:
         if not re.fullmatch(r"[0-9a-f]{32}", image_id):
             return None
         if user_id is not None:
-            owner = user_id.removeprefix("tg:")
-            if not owner.isascii() or not owner.isdecimal():
-                return None
-            # Numeric directories are portable; tg: folders support existing Linux media.
-            for folder in (owner, f"tg:{owner}"):
-                candidate = Path(settings.IMAGE_STORAGE_PATH) / folder / f"{image_id}.png"
-                if candidate.is_file():
-                    return candidate
-            return None
+            return resolve_telegram_image_path(image_id, user_id)
         p = self.image_index.get(image_id)
         if p and p.exists():
             return p

@@ -568,6 +568,90 @@ def test_telegram_owner_adds_and_removes_email_without_creating_another_user(ema
         asyncio.run(cleanup())
 
 
+
+def test_telegram_archive_png_requires_link_owner_and_accepted_workflow(
+    email_api, mvp_database, monkeypatch, tmp_path,
+):
+    from datetime import datetime, timedelta, timezone
+
+    from PIL import Image
+
+    from app.workflows.executors import MarketingExecutors
+    from app.workflows.service import WorkItem
+    from tests.workflow_fakes import FakeAnalyzer, FakeImages, FakeModel as WorkflowModel
+
+    monkeypatch.setattr(settings, "WEB_ACCOUNT_LINKING_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_FIRST_TELEGRAM_ATTACHMENT_ENABLED", True)
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path))
+    actor = int(uuid.uuid4().hex[:12], 16)
+    run_id, unrelated_id = uuid.uuid4().hex, uuid.uuid4().hex
+    timestamp = datetime.now(timezone.utc) - timedelta(days=30)
+    snapshot = {"captured_at": timestamp.isoformat(), "product": "Course", "audience": "Students",
+                "goal": "Applications", "competitor_url": "https://example.com", "brand": {}, "telegram_id": actor}
+    model, images = WorkflowModel(), FakeImages()
+
+    async def seed():
+        executors = MarketingExecutors(model_call=model, analyzer=FakeAnalyzer(), images=images)
+        analysis = await executors.execute(WorkItem("fixture-analysis", run_id, "analysis", "lease", snapshot, {}))
+        creative = await executors.execute(
+            WorkItem("fixture-creative", run_id, "creative", "lease", snapshot, {"analysis": analysis})
+        )
+        image_id = creative["images"][0]["image_id"]
+        creative["images"][0]["url"] = "https://discard.test/not-returned"
+        async with mvp_database.begin() as db:
+            owner, foreign = User(telegram_id=actor), User(telegram_id=actor + 1)
+            db.add_all((owner, foreign))
+            await db.flush()
+            db.add_all(FirstTelegramAttachment(user_id=user.id, telegram_id=user.telegram_id, activated_at=timestamp)
+                       for user in (owner, foreign))
+            db.add_all(MarketingRun(run_id=rid, user_id=owner.id, workflow_type="marketing_mvp.v1", status="completed",
+                                    input_json=snapshot, state_json={}, created_at=timestamp.replace(tzinfo=None))
+                       for rid in (run_id, unrelated_id))
+            await db.flush()
+            for step, artifact in (("analysis", analysis), ("creative", creative)):
+                db.add(MarketingArtifact(run_id=run_id, artifact_key=step, artifact_type=artifact["schema_version"],
+                                         step=step, payload_json=artifact))
+            db.add(MarketingArtifact(run_id=unrelated_id, artifact_key="analysis", artifact_type=analysis["schema_version"],
+                                     step="analysis", payload_json={**analysis, "run_id": unrelated_id}))
+            owner_cookie = (await web_auth.rotate_session(db, owner.id, None, "email")).secret
+            foreign_cookie = (await web_auth.rotate_session(db, foreign.id, None, "email")).secret
+            return owner.id, owner_cookie, foreign_cookie, image_id
+
+    owner_id, owner_cookie, foreign_cookie, image_id = asyncio.run(seed())
+    path = tmp_path / str(actor) / f"{image_id}.png"
+    Image.new("RGB", (1, 1)).save(path)
+    png = path.read_bytes()
+    source_path = f"/v2/me/telegram-history/w:{run_id}"
+    image_path = f"{source_path}/images/{image_id}"
+
+    async def revoke():
+        async with mvp_database.begin() as db:
+            grant = await db.get(FirstTelegramAttachment, owner_id)
+            grant.revoked_at = datetime.now(timezone.utc)
+
+    with closing(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})) as browser:
+        assert browser.get(image_path).status_code == 401
+        browser.cookies.set(SESSION, foreign_cookie)
+        assert browser.get(image_path).status_code == 404
+        browser.cookies.set(SESSION, owner_cookie)
+        detail = browser.get(source_path)
+        assert detail.status_code == 200 and detail.json()["image_ids"] == [image_id]
+        assert "discard.test" not in detail.text
+        for _ in range(2):
+            downloaded = browser.get(image_path)
+            assert downloaded.status_code == 200 and downloaded.content == png
+            assert downloaded.headers["Content-Type"] == "image/png"
+            assert downloaded.headers["Cache-Control"] == "private, no-store"
+        assert browser.get(f"/v2/me/telegram-history/w:{unrelated_id}/images/{image_id}").status_code == 404
+        path.unlink()
+        assert browser.get(image_path).status_code == 404
+        assert browser.get(source_path).json()["image_ids"] == [image_id]
+        path.write_bytes(png)
+        asyncio.run(revoke())
+        assert browser.get(image_path).status_code == 409
+        assert browser.get(image_path).json()["code"] == "telegram_identity_required"
+    assert len(model.calls) == 2 and len(images.calls) == 1
+
 def test_email_owner_adds_new_telegram_actor_and_can_revoke_its_web_access(email_api, mvp_database, monkeypatch):
     email, sent = email_api
     actor = uuid.uuid4().int >> 80

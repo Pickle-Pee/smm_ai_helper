@@ -51,6 +51,20 @@ def purge_owner_images(folders: set[str]) -> None:
         os.close(root_fd)
 
 
+def resolve_telegram_image_path(image_id: str, owner: str) -> Path | None:
+    if not re.fullmatch(r"[a-f0-9]{32}", image_id):
+        return None
+    numeric = owner.removeprefix("tg:")
+    if not numeric.isascii() or not numeric.isdecimal():
+        return None
+    # Older Linux volumes used the tg: owner directory.
+    for folder in (numeric, f"tg:{numeric}"):
+        candidate = Path(settings.IMAGE_STORAGE_PATH) / folder / f"{image_id}.png"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def read_image(path: Path) -> bytes:
     root = Path(settings.IMAGE_STORAGE_PATH).absolute()
     path = path.absolute()

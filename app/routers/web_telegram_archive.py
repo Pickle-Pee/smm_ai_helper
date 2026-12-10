@@ -1,10 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.db import get_session
 from app.services import web_telegram_archive as service
+from app.services.workspace_images import read_artifact
 from app.web_security import WebPrincipal, require_web_session
 from app.web_telegram_archive_dto import ArchiveBrand, ArchiveConversation, ArchiveDiscussion, ArchivePage, ArchiveResult, SourceType
 
@@ -37,6 +39,15 @@ async def discussion(public_id: str, db: DB, principal: Principal,
     result = await service.discussion(db, principal, public_id, limit=limit, offset=offset)
     await db.commit()
     return result
+
+
+@router.get("/telegram-history/{public_id}/images/{image_id}", response_class=Response,
+            responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}})
+async def archive_image(public_id: str, image_id: str, db: DB, principal: Principal):
+    path = await service.image_path(db, principal, public_id, image_id)
+    data = await run_in_threadpool(read_artifact, path)
+    await db.commit()
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/telegram-history/{public_id}")

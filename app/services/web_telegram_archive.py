@@ -1,4 +1,5 @@
 """Cross-channel archive projections, fenced by the live account link."""
+import re
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -12,6 +13,7 @@ from app.models import MarketingArtifact, MarketingRun, ProjectDiscussionTurn, P
 from app.services import account_linking, email_attachment, telegram_attachment
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
+from app.services.image_storage import resolve_telegram_image_path
 from app.services.project_history_service import ProjectHistoryService, parse_public_id, source_brand_reference
 from app.services.telegram_brand_selection import access as brand_access
 from app.web_security import WebFailure
@@ -168,7 +170,7 @@ def copilot_sections(stored):
     return []
 
 
-async def result(db, principal, public_id, graph_reader):
+async def _visible_result_source(db, principal, public_id):
     actor = await linked_actor(db, principal)
     history = ProjectHistoryService(None)
     try:
@@ -177,11 +179,45 @@ async def result(db, principal, public_id, graph_reader):
         view = history.projection(actor)
         if not await db.scalar(select(view.c.public_id).where(view.c.public_id == public_id)):
             raise WebFailure(404, "not_found")
+    except CopilotAPIError as exc:
+        raise WebFailure(exc.status, exc.code) from None
+    return actor, kind, source
+
+
+async def _workflow_archive(db, source):
+    rows = (await db.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == source.run_id))).all()
+    artifacts = ProjectHistoryService._workflow_artifacts(rows, source.run_id)
+    if "creative" not in artifacts:
+        return artifacts, []
+    # Select the same row as the accepted workflow projection.
+    creative = {row.artifact_key: row for row in rows}["creative"].payload_json
+    refs = creative.get("images")
+    if not isinstance(refs, list):
+        return artifacts, []
+    ids = list(dict.fromkeys(
+        ref["image_id"] for ref in refs[:3] if isinstance(ref, dict)
+        and isinstance(ref.get("image_id"), str) and re.fullmatch(r"[a-f0-9]{32}", ref["image_id"])
+    ))
+    return artifacts, ids
+
+
+async def image_path(db, principal, public_id, image_id):
+    actor, kind, source = await _visible_result_source(db, principal, public_id)
+    if kind == "workflow":
+        _, ids = await _workflow_archive(db, source)
+        if image_id in ids and (path := resolve_telegram_image_path(image_id, str(actor))) is not None:
+            return path
+    raise WebFailure(404, "not_found")
+
+
+async def result(db, principal, public_id, graph_reader):
+    _, kind, source = await _visible_result_source(db, principal, public_id)
+    image_ids = []
+    try:
         if kind == "task" and source.status == "done" and isinstance(source.result, dict):
             sections = [("Результат задачи", source.result.get("content"))]
         elif kind == "workflow":
-            records = (await db.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == source.run_id))).all()
-            artifacts = history._workflow_artifacts(records, source.run_id)
+            artifacts, image_ids = await _workflow_archive(db, source)
             sections = [
                 (WORKFLOW_HEADINGS[step], render_artifact({**artifact, "evidence": []}))
                 for step, artifact in artifacts.items()
@@ -199,7 +235,7 @@ async def result(db, principal, public_id, graph_reader):
     visible = [ArchiveSection(heading=heading, text=text) for heading, value in sections if (text := clean(value))]
     if not visible:
         raise WebFailure(404, "not_found")
-    return ArchiveResult(sections=visible[:20])
+    return ArchiveResult(sections=visible[:20], image_ids=image_ids)
 
 
 def mentor_turn(value, source_run_id):
