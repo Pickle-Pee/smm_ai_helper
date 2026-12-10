@@ -15,9 +15,9 @@ from app.llm.provider_admission import (
     check_provider_admission, has_synthetic_workspace_admission, has_workspace_admission,
 )
 from app.model_generation_policy import ModuleOutputBudget
+from app.redis_keys import STAGING_BUDGET_KEY as BUDGET_KEY
 
 OFFICIAL_BASE = "https://api.openai.com/v1"
-BUDGET_KEY = "brenvio:w2:provider-budget:v1"
 MAX_WIRE_BYTES = 48_000
 # With text-only inputs on the reviewed Responses endpoint, counting each UTF-8
 # byte as a token overestimates text tokenization. Reserve extra framing tokens.

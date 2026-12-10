@@ -5,6 +5,7 @@ import ipaddress
 from redis.asyncio import Redis
 
 from app.config import settings
+from app.redis_keys import EMAIL_AUTH_PREFIX
 
 WINDOW = 300
 SOURCE_LIMIT = 30
@@ -55,7 +56,7 @@ async def allow(operation, source, subject=None, *, telegram_actor=False):
     if not configured():
         raise ValueError("Auth rate limiting is not configured")
     secret = settings.WEB_AUTH_RATE_LIMIT_SECRET.get_secret_value().encode()
-    prefix = f"brenvio:email-auth:v2:{operation}:"
+    prefix = f"{EMAIL_AUTH_PREFIX}{operation}:"
 
     def digest(value):
         return hmac.digest(secret, (prefix + value).encode(), "sha256").hex()

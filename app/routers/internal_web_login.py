@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_session
+from app.redis_keys import TELEGRAM_CONFIRM_PREFIX
 from app.security import require_identity_actor
 from app.services import web_auth
 from app.web_security import valid_config
@@ -32,7 +33,7 @@ async def limit_confirm(actor: int = Depends(enabled_actor)) -> int:
     # Charge even malformed/replayed attempts before looking up any code.
     try:
         async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
-            count = await redis.eval(_CONFIRM_LIMIT, 1, f"brenvio:confirm:{actor}")
+            count = await redis.eval(_CONFIRM_LIMIT, 1, f"{TELEGRAM_CONFIRM_PREFIX}{actor}")
     except (RedisError, OSError, ValueError):
         raise HTTPException(503, "temporarily_unavailable") from None
     if count > 10:

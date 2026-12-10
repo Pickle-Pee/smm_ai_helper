@@ -1,0 +1,37 @@
+services:
+  db:
+    networks: [data]
+
+  redis:
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--aclfile", "/run/redis/users.acl"]
+    volumes:
+      - ${BRENVIO_REDIS_ACL_FILE:?Set the restricted Redis ACL file}:/run/redis/users.acl:ro
+    secrets: [redis-health-password]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis-health-password) redis-cli --user health PING"]
+
+  backend:
+    networks: [default, data]
+    environment:
+      REDIS_URL: ${BRENVIO_BACKEND_REDIS_URL:?Set the backend Redis URL}
+    depends_on:
+      redis: {condition: service_healthy}
+
+  worker:
+    networks: [default, data]
+    environment:
+      REDIS_URL: ${BRENVIO_WORKER_REDIS_URL:?Set the worker Redis URL}
+    depends_on:
+      redis: {condition: service_healthy}
+
+  migrate:
+    networks: [data]
+
+secrets:
+  redis-health-password:
+    file: ${BRENVIO_REDIS_HEALTH_PASSWORD_FILE:?Set the Redis health password file}
+
+networks:
+  data:
+    internal: true
