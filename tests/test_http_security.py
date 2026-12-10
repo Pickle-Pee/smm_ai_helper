@@ -105,6 +105,23 @@ def test_image_owner_is_checked_after_restart(secured_app, monkeypatch, tmp_path
     assert result.status_code == 200 and result.content == b"saved image"
 
 
+def test_image_route_denies_symlinked_artifact(secured_app, monkeypatch, tmp_path):
+    app, _ = secured_app
+    root = tmp_path / "authorized-images"
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(root))
+    owner = root / "100"
+    owner.mkdir(parents=True)
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"synthetic-private-data")
+    image_id = "a" * 32
+    try:
+        (owner / f"{image_id}.png").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable on this test host")
+    result = request(app, "GET", f"/images/{image_id}.png", headers=actor_headers(100))
+    assert result.status_code == 404 and b"synthetic-private-data" not in result.content
+
+
 def test_callback_uses_clicking_actor_for_payload_and_new_actions(monkeypatch, no_selected_project):
     import bot.handlers.chat as chat
     captures = []

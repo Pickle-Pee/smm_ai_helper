@@ -1,9 +1,12 @@
 """Web adapter for the fixed workflow's durable image artifacts."""
+from io import BytesIO
+
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select
 
 from app.models import MarketingArtifact, MarketingRun, WorkspaceMessage
 from app.services.image_orchestrator import ImageOrchestrator
+from app.services.image_storage import read_image
 from app.services.workspace_execution import SCOPE_KEY
 from app.web_security import WebFailure
 from app.workflows.queue import RedisWakeups
@@ -61,11 +64,13 @@ def artifact_path(message, artifact_id):
     return path
 
 
-def verify_artifact(path):
-    """Verify the stored PNG without regenerating or exposing storage errors."""
+def read_artifact(path):
+    """Verify and return the same bounded PNG bytes."""
     try:
-        with Image.open(path, formats=["PNG"]) as image:
+        data = read_image(path)
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
             image.verify()
+        return data
     except FileNotFoundError:
         raise WebFailure(404, "not_found") from None
     except (UnidentifiedImageError, SyntaxError, ValueError, Image.DecompressionBombError):

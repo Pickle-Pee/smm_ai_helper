@@ -4,7 +4,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse
 
 from app import web_workspace_dto as dto
 from app.db import get_session
@@ -124,12 +123,13 @@ async def get_result(message_id: UUID, request: Request, db: DB, principal: Prin
     return result
 
 
-@router.get("/messages/{message_id}/artifacts/{artifact_id}", response_class=FileResponse)
+@router.get("/messages/{message_id}/artifacts/{artifact_id}", response_class=Response,
+            responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}})
 async def image_artifact(message_id: UUID, artifact_id: str, db: DB, principal: Principal):
     path = await requests.authorized_image(db, principal.user_id, message_id, artifact_id)
     await db.commit()
-    await run_in_threadpool(images.verify_artifact, path)
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+    data = await run_in_threadpool(images.read_artifact, path)
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 def mentor_runtime(request):

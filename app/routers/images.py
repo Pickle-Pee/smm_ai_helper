@@ -3,12 +3,14 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from app.schemas import ImageGenerateRequest, ImageGenerateResponse
 from app.telegram_admission import require_ready_profile
 from app.security import require_actor
 from app.services.image_orchestrator import ImageOrchestrator
+from app.services.image_storage import read_image
 from app.services.telegram_brand_selection import SelectedBrandContext, selected_brand_provider
 
 
@@ -49,6 +51,12 @@ async def generate_image(
 @router.get("/{image_id}.png")
 async def get_image(image_id: str, actor: int = Depends(require_actor)):
     path = image_orchestrator.resolve_image_path(image_id, user_id=str(actor))
-    if not path or not path.exists():
+    if not path:
         raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(path)
+    try:
+        data = await run_in_threadpool(read_image, path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Image not found") from None
+    except (ValueError, OSError):
+        raise HTTPException(status_code=503, detail="Image unavailable") from None
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, no-store"})
