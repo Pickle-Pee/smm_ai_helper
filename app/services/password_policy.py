@@ -7,8 +7,10 @@ from pathlib import Path
 MIN_PASSWORD_LENGTH = 15
 MAX_PASSWORD_LENGTH = 256
 _BLOCKLIST = frozenset(
-    Path(__file__).with_name("ncsc_passwords.sha256").read_text(encoding="ascii").splitlines()
+    Path(__file__).with_name("common_passwords.sha256").read_text(encoding="ascii").splitlines()
 )
+if len(_BLOCKLIST) < 3000:
+    raise RuntimeError("The password blocklist is incomplete")
 
 
 class BlockedPassword(ValueError):
