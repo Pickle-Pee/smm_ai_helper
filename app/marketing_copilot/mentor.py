@@ -321,6 +321,8 @@ class CaseMentorService:
         try:
             async with self.sessions() as session, session.begin():
                 source = await self._source(session, actor, run_id, lock=True)
+                if isinstance(actor, WorkspaceScope):
+                    await require_scope(session, actor.owner_id, actor)
                 return await self._explain_locked(session, source)
         except (ValidationError, RuntimeContractError) as exc:
             raise ProviderUnavailable() from exc

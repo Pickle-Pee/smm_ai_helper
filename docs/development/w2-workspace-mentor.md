@@ -7,7 +7,7 @@ request/reply pair and returns the canonical reply ID. No additional storage or 
 | Method | Path | Authorization |
 | --- | --- | --- |
 | GET | `/v2/messages/{message_id}/mentor` | Result author with current project membership. Returns the saved explanation. |
-| POST | `/v2/messages/{message_id}/mentor` | Result author with session/CSRF. Creates a deterministic explanation from accepted artifacts. |
+| POST | `/v2/messages/{message_id}/mentor` | Result author with session/CSRF and a current write scope in the project. Creates a deterministic explanation from accepted artifacts. |
 | GET | `/v2/messages/{message_id}/mentor/questions` | Result author with current project membership. Returns up to 50 saved turns. |
 | POST | `/v2/messages/{message_id}/mentor/questions` | Result author with session/CSRF. New model work additionally requires current project scope. |
 
