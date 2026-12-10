@@ -7,3 +7,9 @@ The job stores the proof token as authenticated ciphertext bound to its job and 
 SMTP 4xx responses and connection failures before DATA can retry, with up to four attempts and delays of 5, 10 and 20 seconds. SMTP 5xx including invalid credentials and TLS certificate verification failures are terminal. PostgreSQL fences each attempt before DATA. A worker restart can recover an expired pre-DATA claim. A lost final DATA reply or expired DATA claim becomes `unknown`; the worker never retries that job. SMTP acceptance records the provider response. Mailbox receipt is verified separately.
 
 Use the existing worker admission pause and drain check during deployment. Its `email` lane reports active attempts and queued work separately. Stop incoming auth writes before key rotation, settle queued deliveries using the old key, then pause workers and switch the API and worker together. Retain the additive table when rolling back binaries. Alembic downgrade refuses to discard jobs with outstanding ciphertext. Check `accepted`, `rejected`, `unknown`, `expired` and `exhausted` counts without logging job payloads or SMTP replies.
+
+## Diagnosing verification failures
+
+The observed LIVE `401 login_token_invalid` occurred with a valid proof whose browser cookie did not match the stored binding. The same public response also covers expired, consumed and unknown proofs. Web recovery issues a fresh proof and cookie through explicit resend in the current browser. [Frontend incident and recovery change](https://github.com/Pickle-Pee/smm_ai_helper_web/pull/60).
+
+The PostgreSQL/Redis HTTP regression exercises the `/api/v2` path with two browser contexts and a synthetic mail provider. A different browser receives 401. Concurrent confirmation of a correctly bound proof admits one request. Concurrent password reset consumes its proof once and revokes existing browser sessions. [Email HTTP tests](../../tests/test_email_auth_http.py).
