@@ -171,6 +171,10 @@ class Settings(BaseSettings):
         required = {"OPENAI_API_KEY": self.OPENAI_API_KEY, "TELEGRAM_BOT_TOKEN": self.TELEGRAM_BOT_TOKEN}
         if self.BOT_BACKEND_TOKEN:
             required["BOT_BACKEND_TOKEN"] = self.BOT_BACKEND_TOKEN
+        for name in ("BOT_IDENTITY_TOKEN", "BOT_DELIVERY_TOKEN"):
+            token = getattr(self, name).get_secret_value()
+            if token:
+                required[name] = token
         if self.WEB_API_ENABLED:
             required["WEB_CSRF_SECRET"] = self.WEB_CSRF_SECRET.get_secret_value()
         if self.WEB_API_ENABLED and self.WEB_EMAIL_AUTH_ENABLED:

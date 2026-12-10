@@ -29,3 +29,13 @@ def test_production_credentials_are_independent_and_local_fixtures_remain_suppor
     with pytest.raises(ValidationError, match="must be independent"):
         Settings(_env_file=None, DEPLOYMENT_ENV="production", **(CONFIG | {"BOT_BACKEND_TOKEN": CONFIG["OPENAI_API_KEY"]}))
     Settings(_env_file=None, DEPLOYMENT_ENV="development", **(CONFIG | {"OPENAI_API_KEY": "test-key"}))
+
+
+def test_production_rejects_placeholder_in_a_scoped_bot_credential():
+    identity = "fixture-" * 8
+    with pytest.raises(ValidationError, match="BOT_IDENTITY_TOKEN") as caught:
+        Settings(
+            _env_file=None, DEPLOYMENT_ENV="production", **CONFIG,
+            BOT_IDENTITY_TOKEN=identity, BOT_DELIVERY_TOKEN="delivery-configuration-fixture-" * 2,
+        )
+    assert identity not in str(caught.value)
