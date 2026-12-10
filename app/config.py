@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     WEB_EMAIL_SENDER: str = ""
     WEB_APP_ORIGIN: str = ""
     WEB_CSRF_SECRET: SecretStr = SecretStr("")
+    WEB_AUTH_RATE_LIMIT_SECRET: SecretStr = SecretStr("")
+    FORWARDED_ALLOW_IPS: str = ""
     REDIS_URL: str = "redis://redis:6379/0"
     WORKER_CONCURRENCY: int = Field(default=2, ge=1, le=8)
     # Legacy WORKER_CONCURRENCY remains the fixed lane count only.

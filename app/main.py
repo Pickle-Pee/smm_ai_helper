@@ -18,6 +18,7 @@ from app.routers.account_links import internal as internal_account_links, router
 from app.logging import setup_logging
 from app.readiness import readiness
 from app.release_barrier import ReleaseBarrier
+from app.services import email_auth_rate
 from app.services.task_finalization_service import TaskFinalizationUnavailable
 from app.routers.workflows import router as workflow_router, delivery_router
 from app.routers.copilot import router as copilot_router, start_copilot_api, close_copilot_api
@@ -58,6 +59,11 @@ async def on_startup():
             raise ValueError("Release barrier requires a separate token of at least 32 bytes")
     if settings.WEB_API_ENABLED and not valid_config():
         raise ValueError("Web API requires a valid HTTPS origin and a separate CSRF secret")
+    if settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED:
+        if not email_auth_rate.configured():
+            raise ValueError("Email authentication requires a separate rate limit secret")
+        if not email_auth_rate.valid_proxy_peers():
+            raise ValueError("Email authentication requires an explicit proxy IP allowlist")
     Path(settings.IMAGE_STORAGE_PATH).mkdir(parents=True, exist_ok=True)
     start_copilot_api(app)
 
