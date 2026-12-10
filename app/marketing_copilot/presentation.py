@@ -1,7 +1,7 @@
 """Deterministic public projections of fully accepted results; no model calls."""
 from urllib.parse import urlsplit, urlunsplit
 
-from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING
+from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
@@ -141,6 +141,7 @@ COVERAGE_MESSAGES = {
     "economics_unavailable": "Economics are unavailable; profitability and affordability remain unknown.",
     "experiments_disabled": "Experiments are temporarily disabled.",
     LEAD_DEFINITION_MISSING: "The requested qualified lead definition is missing.",
+    WEEKLY_MEASUREMENT_MISSING: "One or more roadmap weeks are missing the requested measurable checkpoint.",
 }
 
 

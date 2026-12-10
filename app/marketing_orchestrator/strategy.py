@@ -118,6 +118,7 @@ OPERATING_REQUIREMENTS = "strategy_operating_requirements"
 OPERATING_SCHEDULE = "strategy_operating_schedule"
 LEAD_DEFINITION = "strategy_qualified_lead_definition"
 LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
+WEEKLY_MEASUREMENT_MISSING = "weekly_measurement_missing"
 AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
 _STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, OPERATING_REQUIREMENTS,
                               OPERATING_SCHEDULE, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
@@ -133,6 +134,13 @@ _LEAD_DEFINITION_REQUEST = re.compile(
     r"что\s+считать\s+квалифицированн(?:ой\s+заявкой|ым\s+лидом))"
     r"|(?:определи|сформулируй|укажи|предложи)(?:те)?\s+критерии\s+квалификации\s+(?:заяв\w+|лид\w+)"
     r"|define\s+(?:what\s+counts\s+as\s+)?(?:a\s+)?qualified\s+(?:lead|inquiry))\b",
+    re.IGNORECASE,
+)
+
+_WEEKLY_MEASUREMENT_REQUEST = re.compile(
+    r"\b(?:что\s+измерять\s+каждую\s+неделю|"
+    r"измерим(?:ой|ая|ую)\s+проверк\w*\s+на\s+каждой\s+неделе|"
+    r"what\s+to\s+measure\s+each\s+week|measurable\s+checkpoint\s+(?:for\s+)?each\s+week)\b",
     re.IGNORECASE,
 )
 
@@ -166,6 +174,10 @@ def requested_audience_message_count(packet) -> int | None:
 
 def explicitly_requests_lead_definition(message: str) -> bool:
     return bool(_LEAD_DEFINITION_REQUEST.search(message))
+
+
+def weekly_measurement_requested(objective: str, packet) -> bool:
+    return requested_calendar_weeks(packet) is not None and bool(_WEEKLY_MEASUREMENT_REQUEST.search(objective))
 
 
 def requested_lead_definition(packet) -> bool:

@@ -14,7 +14,8 @@ from app.marketing_copilot.orchestrator_adapter import OrchestratorAdapter
 from app.marketing_copilot.presentation import coverage_presentation, module_presentation
 from app.marketing_orchestrator import MarketingOrchestratorPlanner
 from app.marketing_orchestrator.strategy import (
-    LEAD_DEFINITION, LEAD_DEFINITION_MISSING, SCENARIO, explicitly_requests_lead_definition, requested_lead_definition,
+    LEAD_DEFINITION, LEAD_DEFINITION_MISSING, SCENARIO, WEEKLY_MEASUREMENT_MISSING,
+    explicitly_requests_lead_definition, requested_lead_definition,
 )
 from app.models import JobStatus
 from app.module_execution import ModuleExecutionRequest
@@ -60,6 +61,53 @@ def test_definition_requires_an_explicit_deliverable(message, required):
 
 def test_definition_can_be_generated_under_the_russian_provider_pattern():
     assert re.fullmatch(RU_CMO_PATTERN, f"{SUMMARY} {DEFINITION}")
+
+
+@pytest.mark.parametrize(("measurements", "expected"), [
+    (("число записей", "доля записавшихся, пришедших на визит"), RunStatus.COMPLETED),
+    (("число записей", None), RunStatus.COMPLETED_WITH_LIMITATIONS),
+    (("число записей", "нужно уточнить"), RunStatus.COMPLETED_WITH_LIMITATIONS),
+])
+def test_requested_weekly_measurements_control_strategy_coverage(measurements, expected):
+    async def exercise():
+        message = "Составь план на 2 недели и объясни, что измерять каждую неделю."
+        context = strategy_context()
+        intent_result = intent(IntentKind.MARKETING_STRATEGY, requested_output=message, calendar_horizon="2 недели")
+        decision = ExecutionPolicy().decide(intent_result, context, message=message)
+        meaning, scoped = OrchestratorAdapter().adapt(decision, context, message=message)
+        source = MarketingOrchestratorPlanner(experiments_enabled=False).plan(meaning, scoped)
+        model = StrategyModel()
+        executors = strategy_executors(model)
+        plan = PlanCompiler(ModuleRegistry.load("1.3.0"), executors).compile(source)
+        node = next(part for part in plan.nodes if part.module_id == "VIRTUAL_CMO")
+        items = [f"{action.rstrip('.')}. Измерение — {check}." if check else action
+                 for action, check in zip(WEEKS, measurements)]
+
+        def output(raw, data):
+            assert "Every week must contain" in data["calendar_requirement"]
+            for statement in raw["outputs"]:
+                if statement["output_name"] == "roadmap":
+                    statement["items"] = items
+
+        model.change = output
+        request = ModuleExecutionRequest(execution_id="weekly-measurements", module_id=node.module_id,
+            objective=node.objective, expected_outputs=node.expected_outputs, context_packet=node.context_packet)
+        accepted = await executors.resolve(node.binding.executor_key).execute(request)
+        graph = GraphExecutionService(executors=executors)
+        graph._plan = AsyncMock(return_value=(1, plan))
+        jobs = {step.node_id: SimpleNamespace(status=JobStatus.SUCCEEDED) for step in plan.nodes}
+        artifacts = {step.node_id: accepted if step is node else None for step in plan.nodes}
+        graph._graph_state = AsyncMock(return_value=(jobs, artifacts))
+        graph._queue_run_notice = AsyncMock()
+        saved = SimpleNamespace(run_id="weekly-measurements", status="running")
+        assert await graph._advance_locked(None, saved) == []
+        assert RunStatus(saved.status.upper()) is expected
+        missing = expected is RunStatus.COMPLETED_WITH_LIMITATIONS
+        assert any(item["code"] == WEEKLY_MEASUREMENT_MISSING for item in saved.state_json["limitations"]) is missing
+        visible = module_presentation(accepted, calendar_weeks=2)
+        assert visible.roadmap.items == [f"Неделя {week}. {item}" for week, item in enumerate(items, 1)]
+
+    asyncio.run(exercise())
 
 
 def test_pre_change_compiled_plan_remains_compatible():

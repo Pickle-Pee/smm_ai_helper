@@ -8,7 +8,7 @@ from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
     CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE, RESOURCE_LIMITS,
     requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
-    strategy_resource_report,
+    strategy_resource_report, weekly_measurement_requested,
 )
 from app.marketing_tools.strategy_resources import labelled_plan_items, named_spending_uses
 from app.module_registry import ModuleId
@@ -47,6 +47,7 @@ _PLACEHOLDER = re.compile(
     r"no\s+(?:data|information)|to\s+be\s+(?:confirmed|defined)|define\s+later)\b",
     re.IGNORECASE,
 )
+_WEEKLY_MEASUREMENT = re.compile(r"(?:[.!?]\s+|;\s+)(?:Измерение|Measure)\s*[—–:]\s*(.+)", re.IGNORECASE)
 
 
 def _has_definition(summary):
@@ -66,6 +67,19 @@ def qualified_lead_definition_delivered(result):
         if claim.declared_output_name == "decision_triggers.":
             strategy = strategy_claim(claim.value)
             return strategy is not None and _has_definition(strategy.summary)
+    return False
+
+
+def weekly_measurement_delivered(result):
+    for claim in result.claims:
+        if claim.declared_output_name != "roadmap":
+            continue
+        strategy = strategy_claim(claim.value)
+        if strategy is None or not strategy.items:
+            return False
+        checks = [_WEEKLY_MEASUREMENT.search(item) for item in strategy.items]
+        return all(check and re.search(r"[^\W\d_]", check[1]) and not _PLACEHOLDER.match(check[1].strip())
+                   for check in checks)
     return False
 
 
@@ -216,10 +230,18 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             data["lead_definition_frames"] = frames
         horizon = requested_calendar_weeks(request.context_packet)
         if horizon is not None:
+            checkpoints = "Include practical checkpoints where possible."
+            if weekly_measurement_requested(request.objective, request.context_packet):
+                checkpoints = (
+                    "Every week must contain a distinct concrete action followed by a full stop and "
+                    "an observable count, rate, or other measurable check tied to that action. "
+                    "Start the check with «Измерение —» for Russian output or ‘Measure —’ for English. "
+                    "Keep the existing numerical grounding rules and leave out unsupported targets."
+                )
             data = {**data, "requested_calendar_weeks": horizon,
                     "calendar_requirement": "Give one distinct chronological roadmap action per requested week, "
                     "overriding the three-item limit for that section only. Respect the user's budget, time and goal. "
-                    "Include practical checkpoints where possible. The server numbers the weeks."}
+                    f"{checkpoints} The server numbers the weeks."}
         if self._support_selection_wire:
             evidence = tuple(evidence)
             aliases = support_selection_catalog((e.record.evidence_id for e in evidence), parents)
