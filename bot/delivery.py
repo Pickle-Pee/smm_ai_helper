@@ -58,7 +58,7 @@ async def _send_run(bot, client, base, actor, payload, ack):
 
 async def deliver_once(bot, client):
     base = settings.API_BASE_URL.rstrip("/")
-    headers = service_headers()
+    headers = service_headers("delivery")
     response = await client.post(base + "/internal/delivery/claim", headers=headers)
     response.raise_for_status()
     claim = response.json()
