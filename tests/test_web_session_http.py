@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import SecretStr
 from sqlalchemy.exc import OperationalError
 
-from app import web_session_dto as dto
+from app import web_security, web_session_dto as dto
 from app.config import settings
 from app.db import get_session
 from app.main import app
@@ -140,6 +140,39 @@ def test_root_path_preserves_feature_and_origin_guards(configured, monkeypatch):
             r = await browser.post("v2/auth/telegram/challenge", headers={"Origin": ORIGIN})
             assert r.status_code == 403 and r.json()["code"] == "feature_disabled"
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("body_kind, status", [("declared", 413), ("stream", 413), ("slow", 408)])
+def test_auth_body_budget_applies_before_request_dependencies(configured, monkeypatch, body_kind, status):
+    marker = b"private synthetic body"
+    monkeypatch.setattr(web_security, "AUTH_BODY_MAX_BYTES", len(marker))
+    monkeypatch.setattr(web_security, "AUTH_BODY_TIMEOUT_SECONDS", 0.02)
+    dependency_entered = False
+
+    async def session():
+        nonlocal dependency_entered
+        dependency_entered = True
+        raise AssertionError("Oversized or incomplete request reached the router")
+
+    async def chunks():
+        yield marker
+        if body_kind == "slow":
+            await asyncio.sleep(10)
+        yield b"x"
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, session)
+
+    async def run():
+        content = marker + b"x" if body_kind == "declared" else chunks()
+        async with client() as browser:
+            response = await browser.post("/v2/auth/telegram/exchange", headers={"Origin": ORIGIN}, content=content)
+            assert response.status_code == status
+            assert response.json()["code"] == "invalid_request"
+            assert response.headers["cache-control"] == "private, no-store"
+            assert marker not in response.content
+
+    asyncio.run(run())
+    assert not dependency_entered
 
 
 def test_http_success_schemas_and_required_fields():
