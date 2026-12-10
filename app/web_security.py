@@ -1,4 +1,5 @@
 """Browser trust boundary for /v2 only."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette._utils import get_route_path
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 
 from app.config import settings
 from app.db import get_session
@@ -27,6 +29,8 @@ ATTEMPT = "__Host-brenvio_attempt"
 EMAIL_ATTEMPT = "__Host-brenvio_email_attempt"
 SAFE = {"GET", "HEAD", "OPTIONS"}
 CACHE_CONTROL = "private, no-store"
+AUTH_BODY_MAX_BYTES = 16 * 1024
+AUTH_BODY_TIMEOUT_SECONDS = 10
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
 
@@ -133,10 +137,31 @@ async def require_web_session(principal: WebPrincipal | None = Depends(optional_
     return principal
 
 
+def auth_body_path(path: str) -> bool:
+    return path.startswith(("/v2/auth/", "/v2/account-links/"))
+
+
+def bounded_auth_receive(receive):
+    received = 0
+
+    async def read():
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > AUTH_BODY_MAX_BYTES:
+                raise WebFailure(413, "invalid_request")
+        return message
+
+    return read
+
+
 class WebBoundary(BaseHTTPMiddleware):
     async def __call__(self, scope, receive, send):
         path = get_route_path(scope) if scope["type"] == "http" else ""
         if path == "/v2" or path.startswith("/v2/"):
+            if scope["method"] not in SAFE and auth_body_path(path):
+                receive = bounded_auth_receive(receive)
             await super().__call__(scope, receive, send)
         else:
             await self.app(scope, receive, send)
@@ -173,6 +198,22 @@ class WebBoundary(BaseHTTPMiddleware):
             link_route = path.startswith(("/v2/account-links/", "/v2/me/telegram-history", "/v2/me/telegram-brand"))
             if link_route and not (settings.WEB_EMAIL_AUTH_ENABLED and settings.WEB_ACCOUNT_LINKING_ENABLED):
                 return error(403, "feature_disabled")
+            if request.method not in SAFE and auth_body_path(path):
+                lengths = request.headers.getlist("content-length")
+                if lengths:
+                    length = lengths[0]
+                    if len(lengths) != 1 or not length.isascii() or not length.isdecimal():
+                        return error(400, "invalid_request")
+                    if len(length) > 20 or int(length) > AUTH_BODY_MAX_BYTES:
+                        return error(413, "invalid_request")
+                # Cache only the bounded body, then let the router parse it normally.
+                try:
+                    async with asyncio.timeout(AUTH_BODY_TIMEOUT_SECONDS):
+                        await request.body()
+                except ClientDisconnect:
+                    return error(400, "invalid_request")
+                except TimeoutError:
+                    return error(408, "invalid_request")
             response = await call_next(request)
             # FastAPI validation details can contain the raw rejected input. Never
             # forward those or slash redirects (Location would repeat the query).
