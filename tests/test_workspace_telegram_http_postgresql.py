@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import delete, select
 
@@ -43,6 +44,7 @@ def test_bot_continues_web_dialogue_with_durable_identity_and_revoked_delivery(m
                  "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", "WEB_USAGE_ENABLED"):
         monkeypatch.setattr(settings, flag, True)
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", BOT_TOKEN)
+    monkeypatch.setattr(settings, "WEB_AUTH_RATE_LIMIT_SECRET", SecretStr(uuid4().hex))
     monkeypatch.setattr(settings, "REDIS_URL", redis_url)
     monkeypatch.setattr(settings, "OPENAI_BASE_URL", "http://127.0.0.1:8090/v1")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
