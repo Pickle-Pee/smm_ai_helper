@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from app.auth_restore_fence import fence_restored_auth
-from app.models import EmailDeliveryJob, User
+from app.models import EmailDeliveryJob, ProviderSpendBudget, User
 from app.services import account_linking, email_auth, web_auth
 from tests.postgresql_support import mvp_database
 
@@ -14,6 +14,8 @@ def test_restored_auth_fence_revokes_sessions_and_expires_proofs_and_outbox(mvp_
         email = f"restore-{uuid4().hex}@example.test"
         actor = uuid4().int >> 80
         async with mvp_database() as db:
+            budget = await db.get(ProviderSpendBudget, 1)
+            budget.blocked = False
             owner = User(telegram_id=actor)
             db.add(owner)
             await db.flush()
@@ -32,6 +34,7 @@ def test_restored_auth_fence_revokes_sessions_and_expires_proofs_and_outbox(mvp_
             assert await web_auth.authenticate(db, cookie.secret) is not None
             counts = await fence_restored_auth(db)
             assert all(value >= 1 for value in counts.values())
+            assert budget.blocked
             assert await web_auth.authenticate(db, cookie.secret) is None
             with pytest.raises(web_auth.InvalidLogin):
                 await web_auth.challenge(db, login.secret)

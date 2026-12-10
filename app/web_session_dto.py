@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 
 class DTO(BaseModel):
@@ -11,6 +11,16 @@ class DTO(BaseModel):
 
 class Versioned(DTO):
     schema_version: Literal["web_api.v2"] = "web_api.v2"
+
+
+class PersonalDataExport(Versioned):
+    section: Literal["profile", "projects", "documents", "history"]
+    items: list[dict[str, JsonValue]] = Field(max_length=20)
+    next_after: UUID | None
+
+
+class ConfirmPersonalDataErasure(DTO):
+    confirm: Literal[True]
 
 
 class TelegramExchangeRequest(DTO):

@@ -1,0 +1,13 @@
+services:
+  backend:
+    environment:
+      WEB_PRIVACY_ERASURE_JOURNAL: /var/lib/brenvio-privacy/erasure-journal
+    volumes:
+      - ${BRENVIO_ERASURE_JOURNAL_DIRECTORY:?Set the independent erasure journal directory}:/var/lib/brenvio-privacy
+
+  migrate:
+    environment:
+      WEB_PRIVACY_ERASURE_JOURNAL: /var/lib/brenvio-privacy/erasure-journal
+    volumes:
+      - ${BRENVIO_ERASURE_JOURNAL_DIRECTORY:?Set the independent erasure journal directory}:/var/lib/brenvio-privacy
+      - smm_images:/data/images

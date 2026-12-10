@@ -1,13 +1,19 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_session_dto as dto
 from app.db import get_session
-from app.services import web_auth, web_me
-from app.web_security import ATTEMPT, SESSION, WebFailure, WebPrincipal, csrf, optional_principal, require_web_session
+from app.services import privacy_erasure, privacy_export, web_auth, web_me
+from app.services.image_storage import purge_owner_images
+from app.web_security import (
+    ATTEMPT, EMAIL_ATTEMPT, SESSION, WebFailure, WebPrincipal, csrf, optional_principal, require_web_session,
+)
 
 router = APIRouter(prefix="/v2", tags=["auth"])
 COOKIE = dict(path="/", secure=True, httponly=True, samesite="lax")
@@ -62,6 +68,43 @@ async def get_me(principal: WebPrincipal = Depends(require_web_session), db: Asy
                  reader: web_me.Memberships = Depends(membership_reader)) -> dto.Me:
     result = await web_me.project(db, principal.session, reader, login=False)
     await db.commit()
+    return result
+
+
+@router.get("/me/privacy/export")
+async def export_personal_data(
+    principal: Principal, db: DB, response: Response,
+    section: privacy_export.ExportSection = "profile", after: UUID | None = None,
+) -> dto.PersonalDataExport:
+    if principal.session.created_at + timedelta(minutes=10) <= datetime.now(timezone.utc):
+        raise WebFailure(403, "fresh_auth_required")
+    if section == "profile" and after is not None:
+        raise WebFailure(422, "invalid_request")
+    items, cursor = await privacy_export.account_export(db, principal.user_id, section, after)
+    await db.commit()
+    response.headers["Content-Disposition"] = f'attachment; filename="brenvio-{section}.json"'
+    return dto.PersonalDataExport(section=section, items=jsonable_encoder(items), next_after=cursor)
+
+
+@router.post("/me/privacy/erase", status_code=204)
+async def erase_personal_account(
+    body: dto.ConfirmPersonalDataErasure, principal: Principal, db: DB,
+) -> Response:
+    owner, session_id = principal.user_id, principal.session.id
+    await db.commit()
+    try:
+        async with db.begin():
+            folders = await privacy_erasure.erase_account(db, owner, session_id)
+        await run_in_threadpool(purge_owner_images, folders)
+    except privacy_erasure.RecentAuthenticationRequired:
+        raise WebFailure(403, "fresh_auth_required") from None
+    except privacy_erasure.ErasureNeedsReview:
+        raise WebFailure(409, "privacy_scope_requires_review") from None
+    except OSError:
+        raise WebFailure(503, "temporarily_unavailable") from None
+    result = Response(status_code=204)
+    for cookie in (SESSION, ATTEMPT, EMAIL_ATTEMPT):
+        result.delete_cookie(cookie, **COOKIE)
     return result
 
 

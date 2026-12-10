@@ -18,6 +18,8 @@ _ACTIONS = {
     ("POST", "/v2/account-links/unlink"): "identity_unlink",
     ("POST", "/v2/auth/email/attachment/confirm"): "identity_link",
     ("POST", "/v2/auth/email/attachment/unlink"): "identity_unlink",
+    ("GET", "/v2/me/privacy/export"): "personal_data_export",
+    ("POST", "/v2/me/privacy/erase"): "account_erasure",
 }
 
 

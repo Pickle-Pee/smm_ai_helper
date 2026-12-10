@@ -7,9 +7,11 @@ from sqlalchemy import func, select, update
 
 from app.db import AsyncSessionLocal
 from app.models import AccountLinkChallenge, EmailAuthProof, EmailDeliveryJob, LoginToken, ProviderSpendBudget, WebSession
+from app.services.privacy_erasure import reconcile_restored_accounts
 
 
 async def fence_restored_auth(db) -> dict[str, int]:
+    erased_accounts = await reconcile_restored_accounts(db)
     now = await db.scalar(select(func.clock_timestamp()))
     sessions = await db.execute(update(WebSession).where(WebSession.revoked_at.is_(None)).values(revoked_at=now))
     changed = {"web_sessions": sessions.rowcount}
@@ -26,6 +28,8 @@ async def fence_restored_auth(db) -> dict[str, int]:
         .where(ProviderSpendBudget.id == 1, ProviderSpendBudget.blocked.is_(False))
         .values(blocked=True))
     changed["provider_spend_budgets"] = result.rowcount
+    if erased_accounts:
+        changed["erased_restored_accounts"] = erased_accounts
     return changed
 
 

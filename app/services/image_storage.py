@@ -1,6 +1,8 @@
 """Read a single bounded image from the authorized storage path."""
 import errno
+import hashlib
 import os
+import re
 import stat
 from contextlib import ExitStack
 from pathlib import Path
@@ -8,6 +10,45 @@ from pathlib import Path
 from app.config import settings
 
 MAX_STORED_IMAGE_BYTES = 16 * 1024 * 1024
+
+
+def opaque_owner_directory(owner: str) -> str:
+    return hashlib.sha256(owner.encode()).hexdigest()
+
+
+def purge_owner_images(folders: set[str]) -> None:
+    if not folders:
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(Path(settings.IMAGE_STORAGE_PATH).resolve(strict=True), flags)
+    except FileNotFoundError:
+        return
+    try:
+        for folder in folders:
+            if not re.fullmatch(r"[a-f0-9]{64}", folder):
+                raise ValueError("Invalid media directory")
+            try:
+                owner_fd = os.open(folder, flags, dir_fd=root_fd)
+            except FileNotFoundError:
+                continue
+            try:
+                for name in os.listdir(owner_fd):
+                    if not re.fullmatch(r"[a-f0-9]{32}\.png", name):
+                        raise OSError("Unrecognized entry in the media directory")
+                    try:
+                        os.unlink(name, dir_fd=owner_fd)
+                    except FileNotFoundError:
+                        continue
+            finally:
+                os.close(owner_fd)
+            try:
+                os.rmdir(folder, dir_fd=root_fd)
+            except FileNotFoundError:
+                continue
+        os.fsync(root_fd)
+    finally:
+        os.close(root_fd)
 
 
 def read_image(path: Path) -> bytes:

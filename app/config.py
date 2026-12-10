@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     PROVIDER_SPEND_GUARD_ENABLED: bool = False
     PROVIDER_TEXT_RATES_MICROUSD_PER_MILLION: dict[str, tuple[int, int]] = Field(default_factory=dict)
     PROVIDER_IMAGE_MAX_POST_MICROUSD: dict[str, int] = Field(default_factory=dict)
+    WEB_PRIVACY_ERASURE_JOURNAL: str = ""
+    WEB_PRIVACY_ERASURE_JOURNAL_KEY: SecretStr = SecretStr("")
 
     # Rollout gate: original server schemas and disabled-by-default provider projection.
     POSITIONING_SCHEMA_PROJECTION_ENABLED: bool = False

@@ -107,6 +107,17 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
             export = await owner.get(url + "/export")
             assert export.text == body["markdown"] and export.headers["content-disposition"].startswith("attachment;")
             assert export.headers["cache-control"] == "private, no-store"
+            personal_export = "/v2/me/privacy/export"
+            exported = await owner.get(personal_export, params={"section": "documents"})
+            assert exported.status_code == 200 and exported.headers["cache-control"] == "private, no-store"
+            assert exported.headers["content-disposition"] == 'attachment; filename="brenvio-documents.json"'
+            assert [item["id"] for item in exported.json()["items"]] == [original["id"]]
+            assert exported.json()["items"][0]["markdown"] == body["markdown"]
+            alien_export = await stranger.get(personal_export, params={"section": "documents"})
+            assert alien_export.status_code == 200 and alien_export.json()["items"] == []
+            profile = (await owner.get(personal_export)).json()["items"][0]
+            assert set(profile) == {"first_name", "last_name", "created_at", "identities"}
+            assert (await owner.get(personal_export, params={"section": "history"})).json()["items"] == []
             for format, magic in (("docx", b"PK"), ("pdf", b"%PDF-")):
                 download = await owner.get(url + "/export", params={"format": format})
                 assert download.status_code == 200 and download.content.startswith(magic), download.text[:100]
