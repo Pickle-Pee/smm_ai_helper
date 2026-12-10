@@ -6,12 +6,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from pydantic import SecretStr, ValidationError
 
-from app.config import settings
+from app.config import Settings, settings
 from app.db import get_session
 from app.routers import tasks_router, brand_profile_router, chat_router, images_router, agents_router
+from app.routers import internal_web_login, workflows
 from app.services.task_history_service import TaskHistoryService
-from bot.backend import actor_headers
+from bot.backend import actor_headers, service_headers
 from tests.test_telegram_navigation_fixtures import no_selected_project
 
 
@@ -93,6 +95,43 @@ def test_missing_server_secret_fails_closed(secured_app, monkeypatch):
     app, _ = secured_app
     monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "")
     assert request(app, "GET", "/tasks/1", headers=actor_headers(100)).status_code == 503
+
+
+def test_scoped_bot_credentials_are_independent_and_required_as_a_set():
+    with pytest.raises(ValidationError, match="three independent credentials"):
+        Settings(_env_file=None, BOT_BACKEND_TOKEN="legacy-" * 8, BOT_SCOPED_AUTH_REQUIRED=True)
+    with pytest.raises(ValidationError, match="three independent credentials"):
+        Settings(_env_file=None, BOT_BACKEND_TOKEN="legacy-" * 8, BOT_IDENTITY_TOKEN="same-" * 8,
+                 BOT_DELIVERY_TOKEN="same-" * 8)
+
+
+def test_internal_routers_accept_only_their_own_bot_credential(secured_app, monkeypatch):
+    app, _ = secured_app
+    app.include_router(internal_web_login.router)
+    app.include_router(workflows.router)
+    app.include_router(workflows.delivery_router)
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "actor-fixture-" * 4)
+    monkeypatch.setattr(settings, "BOT_IDENTITY_TOKEN", SecretStr("identity-fixture-" * 4))
+    monkeypatch.setattr(settings, "BOT_DELIVERY_TOKEN", SecretStr("delivery-fixture-" * 4))
+    monkeypatch.setattr(settings, "BOT_SCOPED_AUTH_REQUIRED", True)
+    monkeypatch.setattr(settings, "WEB_API_ENABLED", False)
+    claim = AsyncMock(return_value=None)
+    monkeypatch.setattr(workflows.delivery, "claim", claim)
+    actor = actor_headers(100)
+    identity = actor_headers(100, scope="identity")
+    delivery = service_headers("delivery")
+    for method, path, accepted, status in (
+        ("GET", "/workflows/onboarding/config", actor, 200),
+        ("POST", "/internal/identity/web-login-link", identity, 403),
+        ("POST", "/internal/delivery/claim", delivery, 200),
+    ):
+        for headers in (actor, identity, delivery):
+            assert request(app, method, path, headers=headers).status_code == (status if headers == accepted else 401)
+    claim.assert_awaited_once()
+    duplicate_actor = list(identity.items()) + [("x-telegram-user-id", "100")]
+    assert request(app, "POST", "/internal/identity/web-login-link", headers=duplicate_actor).status_code == 401
+    duplicate_credentials = list(delivery.items()) + [("authorization", delivery["Authorization"])]
+    assert request(app, "POST", "/internal/delivery/claim", headers=duplicate_credentials).status_code == 401
 
 
 def test_image_owner_is_checked_after_restart(secured_app, monkeypatch, tmp_path):

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_session
-from app.security import require_actor
+from app.security import require_identity_actor
 from app.services import web_auth
 from app.web_security import valid_config
 
@@ -20,7 +20,7 @@ return count
 """
 
 
-def enabled_actor(actor: int = Depends(require_actor)) -> int:
+def enabled_actor(actor: int = Depends(require_identity_actor)) -> int:
     if not (settings.WEB_API_ENABLED and settings.WEB_TELEGRAM_LOGIN_ENABLED):
         raise HTTPException(403, "feature_disabled")
     if not valid_config():

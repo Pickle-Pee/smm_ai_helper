@@ -1,5 +1,5 @@
 """Shared credentials and actor mapping for trusted backend requests."""
-from app.config import settings
+from app.config import BotScope, settings
 import asyncio
 import re
 import httpx
@@ -68,12 +68,12 @@ async def validate_onboarding_configuration():
         raise RuntimeError("Telegram onboarding configuration differs between bot and backend")
 
 
-def actor_headers(telegram_id: int) -> dict[str, str]:
-    return {**service_headers(), "X-Telegram-User-ID": str(telegram_id)}
+def actor_headers(telegram_id: int, *, scope: BotScope = "actor") -> dict[str, str]:
+    return {**service_headers(scope), "X-Telegram-User-ID": str(telegram_id)}
 
 
-def service_headers() -> dict[str, str]:
-    headers = {"Authorization": f"Bearer {settings.BOT_BACKEND_TOKEN}"}
+def service_headers(scope: BotScope = "actor") -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {settings.bot_token(scope)}"}
     token = settings.RELEASE_BARRIER_TOKEN.get_secret_value()
     if token:
         headers["X-Release-Barrier-Token"] = token
@@ -89,9 +89,10 @@ async def request(method, path, actor_id, *, payload=None):
         or path == "/projects/context/messages") else 10
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
+            scope: BotScope = "identity" if path.startswith("/internal/identity/") else "actor"
+            headers = service_headers(scope) if actor_id is None else actor_headers(actor_id, scope=scope)
             response = await client.request(method, settings.API_BASE_URL.rstrip("/") + path,
-                                            headers=service_headers() if actor_id is None else actor_headers(actor_id),
-                                            json=payload)
+                                            headers=headers, json=payload)
     except httpx.HTTPError as exc:
         raise BackendError("Ответ сервера не получен. Запрос мог быть принят; проверьте /runs перед повтором."
             if method.upper() in {"POST", "PATCH", "PUT"}

@@ -11,14 +11,14 @@ from app.services.telegram_onboarding import current_progress
 from sqlalchemy.exc import SQLAlchemyError
 from app.telegram_admission import require_ready_profile
 from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
-from app.security import require_actor, require_bot
+from app.security import require_actor, require_bot, require_delivery_bot
 from app.workflows.delivery import DeliveryService
 from app.workflows.queue import RedisWakeups
 from app.workflows.schemas import BusinessInput, ContinueRequest, StartImageRequest, StartRequest, WorkflowStep
 from app.workflows.service import MarketingWorkflowService, WorkflowError
 
 router = APIRouter(prefix="/workflows", tags=["marketing-workflow"])
-delivery_router = APIRouter(prefix="/internal/delivery", tags=["bot-delivery"], dependencies=[Depends(require_bot)])
+delivery_router = APIRouter(prefix="/internal/delivery", tags=["bot-delivery"], dependencies=[Depends(require_delivery_bot)])
 workflow = MarketingWorkflowService(queue=RedisWakeups())
 delivery = DeliveryService()
 OpaqueId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$", max_length=32)]
