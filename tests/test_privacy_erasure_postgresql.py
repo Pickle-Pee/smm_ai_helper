@@ -1,7 +1,7 @@
 import asyncio
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.auth_restore_fence import fence_restored_auth
 from app.config import settings
@@ -82,6 +82,7 @@ def test_erasure_removes_owned_account_and_reconciles_old_snapshot(mvp_database,
             assert not (await fence_restored_auth(db)).get("erased_restored_accounts")
             assert budget.blocked
             budget.blocked = originally_blocked
+            await db.execute(delete(User).where(User.id == other_id))
         assert not media.exists()
 
     asyncio.run(run())
