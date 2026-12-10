@@ -1,8 +1,10 @@
 """Public contract and capability boundaries, without network or persistence."""
 import asyncio
+from contextlib import nullcontext
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -12,6 +14,7 @@ from pydantic import ValidationError
 from app.config import settings
 from app.marketing_copilot.api_contracts import ExecuteRequest
 from app.marketing_copilot.api_errors import ProviderUnavailable
+from app.marketing_copilot import api_service
 from app.module_execution.executors.common import ExecutorOutputError, OutputFailureStage
 from app.marketing_copilot.production import build_production_copilot_api
 from app.marketing_copilot import provider_adapters as adapters
@@ -19,6 +22,8 @@ from app.marketing_copilot.contracts import MarketingIntent
 from app.product_context import ExtractorUnavailableError, ProductContextError, ConfirmedBusinessFact
 from app.product_context.projection import project_confirmation, PRODUCT_TRUTH_FIELDS
 from app.routers.copilot import router
+from app.services.workspace_dialogue import is_document_edit_request
+from app.services.workspace_execution import WorkspaceExecutionContext, WorkspaceScope
 from app.workflows.queue import GRAPH_WAKEUP_KEY
 from tests.test_module_executors import FakeModel, analyzer
 from tests.test_product_context import acquisition
@@ -65,6 +70,63 @@ class FakeExecutionStore:
 
 def queue():
     return SimpleNamespace(key=GRAPH_WAKEUP_KEY, wake=AsyncMock(), close=AsyncMock())
+
+
+_DOCUMENT_BOUNDARY = (
+    " Верни только готовый к вставке текст в Markdown, без комментариев и без обрамления блоком кода."
+    "\n\nТекст для редактирования\n\n"
+)
+
+
+@pytest.mark.parametrize("instruction", [
+    "Сократи текст, сохрани основные мысли и факты.",
+    "Расширь текст, сохрани его цель, факты и форматирование.",
+    "Переформулируй текст ясно и естественно, сохрани смысл и форматирование.",
+    "Перепиши текст в деловом и понятном стиле, сохрани факты и Markdown.",
+    "Адаптируй текст под целевую аудиторию, указанную в контексте этого бренда.",
+])
+def test_scoped_document_edit_uses_chat_and_replays_its_saved_suggestion(monkeypatch, instruction):
+    async def check():
+        scope = WorkspaceScope(owner_id=7, org_id=uuid4(), project_id=uuid4(), thread_id=uuid4(), message_id=uuid4(),
+                               request_key="document-edit", revision=1, membership_version=1, brand_version=1)
+        message = instruction + _DOCUMENT_BOUNDARY + "Вымышленная мастерская предоставляет материалы."
+        context = WorkspaceExecutionContext(scope, {"audience": "Взрослые"}, {"message": message},
+                                            dialogue=({"user": "Другой текст", "assistant": "Другой ответ"},))
+        payload = ExecuteRequest.model_validate({"request_key": scope.request_key, "message": message})
+        monkeypatch.setattr(api_service, "workspace_dialogue_enabled", lambda: True)
+        monkeypatch.setattr(api_service, "live_staging_enabled", lambda: True)
+        monkeypatch.setattr(api_service, "workspace_provider", lambda *_args, **_kwargs: nullcontext())
+        admission = AsyncMock()
+        monkeypatch.setattr(api_service, "check_provider_admission", admission)
+        api = build_production_copilot_api(sessions=None, queue=queue(), analyzer=analyzer())
+        load_intent = AsyncMock(side_effect=AssertionError("edit handoff was classified as a new marketing request"))
+        api.interpretations.load = load_intent
+        api.executions.claim_workspace = AsyncMock(return_value=("token", None))
+        api.executions.finish = AsyncMock()
+        api.chat_response.generate = AsyncMock(return_value={"reply": "Материалы включены.", "follow_up_question": None})
+
+        result = await api.execute_for_workspace(context, payload)
+
+        assert result.kind == "CHAT_REPLY" and result.reply == "Материалы включены."
+        api.chat_response.generate.assert_awaited_once_with(
+            user_message=message, summary="", facts_json={"target_or_target_hypothesis": "Взрослые"}, last_messages=[],
+            workspace_dialogue=True,
+        )
+        api.executions.finish.assert_awaited_once_with(scope.owner_id, payload, "token", result, workspace_scope=scope)
+        assert admission.await_count == 2
+        load_intent.assert_not_awaited()
+        api.executions.claim_workspace.return_value = (None, result)
+        assert await api.execute_for_workspace(context, payload) is result
+        assert api.chat_response.generate.await_count == 1
+
+    asyncio.run(check())
+
+
+def test_document_edit_requires_the_supported_instruction_and_source():
+    shorten = "Сократи текст, сохрани основные мысли и факты."
+    assert not is_document_edit_request(shorten + _DOCUMENT_BOUNDARY + "   ")
+    assert not is_document_edit_request("Объясни стратегию." + _DOCUMENT_BOUNDARY + "Прошлый план")
+    assert not is_document_edit_request(shorten + "\nСократи предыдущий ответ.")
 
 
 @pytest.mark.parametrize("authorization,actor", [(None, "123"), ("bad", "123"),

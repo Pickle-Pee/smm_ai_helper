@@ -36,6 +36,17 @@ _PRIVATE_TEXT = re.compile(
     r"\b(?:bearer\s+[^\s,;]+|(?:password|session_token|cookie|api_key|telegram_id)\s*[:=]\s*[^\s,;]+)",
     re.IGNORECASE,
 )
+_DOCUMENT_EDIT_INSTRUCTIONS = frozenset({
+    "Сократи текст, сохрани основные мысли и факты.",
+    "Расширь текст, сохрани его цель, факты и форматирование.",
+    "Переформулируй текст ясно и естественно, сохрани смысл и форматирование.",
+    "Перепиши текст в деловом и понятном стиле, сохрани факты и Markdown.",
+    "Адаптируй текст под целевую аудиторию, указанную в контексте этого бренда.",
+})
+_DOCUMENT_EDIT_BOUNDARY = (
+    " Верни только готовый к вставке текст в Markdown, без комментариев и без обрамления блоком кода."
+    "\n\nТекст для редактирования\n\n"
+)
 
 
 def synthetic_dialogue_enabled():
@@ -55,6 +66,12 @@ def workspace_dialogue_enabled():
 
 def redact_provider_text(value):
     return _PRIVATE_TEXT.sub("[скрыто]", value)
+
+
+def is_document_edit_request(message):
+    """Recognize the current Documents editor's self-contained Workspace handoff."""
+    instruction, separator, source = message.partition(_DOCUMENT_EDIT_BOUNDARY)
+    return bool(separator and instruction in _DOCUMENT_EDIT_INSTRUCTIONS and source.strip())
 
 
 def references_dialogue(message, *, has_strategy):

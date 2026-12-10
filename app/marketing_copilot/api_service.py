@@ -25,7 +25,7 @@ from app.services.telegram_brand_selection import selected_brand_provider
 from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
 from app.services.workspace_dialogue import (
-    provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
+    is_document_edit_request, provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
 )
 from app.web_workspace_dto import WebChatReply
 from app.module_registry import ToolCapability
@@ -151,6 +151,10 @@ class CopilotAPIService:
         acquired = None
         try:
             async with asyncio.timeout(settings.GRAPH_TIMEOUT_SECONDS):
+                if (synthetic_chat and "delegation" not in workspace_scope and is_document_edit_request(payload.message)
+                        and not (payload.owned_site_url or payload.competitor_urls or payload.market_sources
+                                 or payload.market_source_urls or payload.confirmation or payload.context.model_fields_set)):
+                    return await self._workspace_reply(payload, brand, (), ())
                 if payload.owned_site_url is not None:
                     source = OwnedSiteRequest(owned_site_url=payload.owned_site_url)
                     if payload.confirmation is not None:
