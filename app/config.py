@@ -1,10 +1,12 @@
 from hashlib import sha256
+import re
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
+BotScope = Literal["actor", "identity", "delivery"]
 _PLACEHOLDER_PREFIXES = ("your_", "change-me", "changeme", "replace-me", "test-", "fixture-", "offline-", "dummy-")
 _DEFAULT_PASSWORDS = {"password", "smm_pass", "postgres", "redis", "secret", "admin"}
 
@@ -20,6 +22,9 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str
     API_BASE_URL: str = "http://localhost:8000"
     BOT_BACKEND_TOKEN: str = ""
+    BOT_IDENTITY_TOKEN: SecretStr = SecretStr("")
+    BOT_DELIVERY_TOKEN: SecretStr = SecretStr("")
+    BOT_SCOPED_AUTH_REQUIRED: bool = False
     RELEASE_BARRIER_STATE_FILE: str = ""
     RELEASE_BARRIER_TOKEN: SecretStr = SecretStr("")
     TELEGRAM_ONBOARDING_ENABLED: bool = False
@@ -127,6 +132,28 @@ class Settings(BaseSettings):
         cohort = ",".join(map(str, sorted(self.TELEGRAM_ONBOARDING_COHORT)))
         return "cohort:" + sha256(cohort.encode()).hexdigest()
 
+    def bot_token(self, scope: BotScope) -> str:
+        identity = self.BOT_IDENTITY_TOKEN.get_secret_value()
+        delivery = self.BOT_DELIVERY_TOKEN.get_secret_value()
+        if self.BOT_SCOPED_AUTH_REQUIRED or identity or delivery:
+            return {"actor": self.BOT_BACKEND_TOKEN, "identity": identity, "delivery": delivery}[scope]
+        return self.BOT_BACKEND_TOKEN
+
+    @model_validator(mode="after")
+    def validate_scoped_bot_credentials(self):
+        identity = self.BOT_IDENTITY_TOKEN.get_secret_value()
+        delivery = self.BOT_DELIVERY_TOKEN.get_secret_value()
+        if self.BOT_SCOPED_AUTH_REQUIRED or identity or delivery:
+            bot_tokens = (self.BOT_BACKEND_TOKEN, identity, delivery)
+            other_credentials = {
+                self.RELEASE_BARRIER_TOKEN.get_secret_value(), self.WEB_CSRF_SECRET.get_secret_value(),
+                self.WEB_EMAIL_OUTBOX_KEY.get_secret_value(), self.OPENAI_API_KEY, self.TELEGRAM_BOT_TOKEN,
+            }
+            if (not all(re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) for token in bot_tokens)
+                    or len(set(bot_tokens)) != len(bot_tokens) or other_credentials.intersection(bot_tokens)):
+                raise ValueError("Scoped bot authentication requires three independent credentials")
+        return self
+
     @model_validator(mode="after")
     def graph_execution_window(self):
         if not 0 < self.HTTP_TIMEOUT < self.GRAPH_TIMEOUT_SECONDS < self.GRAPH_LEASE_SECONDS:
@@ -140,6 +167,10 @@ class Settings(BaseSettings):
         required = {"OPENAI_API_KEY": self.OPENAI_API_KEY, "TELEGRAM_BOT_TOKEN": self.TELEGRAM_BOT_TOKEN}
         if self.BOT_BACKEND_TOKEN:
             required["BOT_BACKEND_TOKEN"] = self.BOT_BACKEND_TOKEN
+        for name in ("BOT_IDENTITY_TOKEN", "BOT_DELIVERY_TOKEN"):
+            token = getattr(self, name).get_secret_value()
+            if token:
+                required[name] = token
         if self.WEB_API_ENABLED:
             required["WEB_CSRF_SECRET"] = self.WEB_CSRF_SECRET.get_secret_value()
         if self.WEB_API_ENABLED and self.WEB_EMAIL_AUTH_ENABLED:

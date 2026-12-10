@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.routers.account_links import limit_bot_operation, require_linking_config
-from app.security import require_actor
+from app.security import require_identity_actor
 from app.services import web_shared_history as service
 from app.services import workspace_requests, workspace_telegram_delegation as delegation
 from app.services import workspace_telegram_messages as telegram_messages
@@ -53,7 +53,7 @@ async def stop_telegram_share(thread_id: UUID, db: DB, principal: Principal) -> 
     return Response(status_code=204)
 
 
-async def shared_history_actor(request: Request, actor: int = Depends(require_actor)):
+async def shared_history_actor(request: Request, actor: int = Depends(require_identity_actor)):
     if not service.enabled():
         raise HTTPException(403, "feature_disabled")
     require_linking_config()

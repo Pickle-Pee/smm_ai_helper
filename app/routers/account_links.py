@@ -13,7 +13,7 @@ from app.config import settings
 from app.db import get_session
 from app.routers.web_email import throttle
 from app.routers.web_sessions import COOKIE
-from app.security import require_actor
+from app.security import require_identity_actor
 from app.services import account_linking, email_attachment, email_auth_rate, telegram_attachment, telegram_brand_selection
 from app.telegram_brand_dto import ConfirmWebBrand, WebBrandChoice, WebBrandChoices
 from app.web_email_dto import Password, Token
@@ -161,7 +161,7 @@ async def limit_bot_operation(operation, actor):
         raise HTTPException(429, "rate_limited", headers={"Retry-After": str(email_auth_rate.WINDOW)})
 
 
-async def bot_actor(actor: int = Depends(require_actor)):
+async def bot_actor(actor: int = Depends(require_identity_actor)):
     require_linking_config()
     await limit_bot_operation("account-link-bot", actor)
     return actor
@@ -197,7 +197,7 @@ async def prove_telegram_link(request: Request, db: DB, actor: int = Depends(bot
     return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
 
-async def brands_actor(request: Request, actor: int = Depends(require_actor)):
+async def brands_actor(request: Request, actor: int = Depends(require_identity_actor)):
     if not settings.WEB_TELEGRAM_BRAND_SELECTION_ENABLED:
         raise HTTPException(403, "feature_disabled")
     require_linking_config()
