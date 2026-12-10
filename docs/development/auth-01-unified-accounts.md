@@ -2,6 +2,12 @@
 
 Backend baseline `b96771436eaf8eb304c31a36982e0a40da80bd55`. Web baseline `248f6e3d39f160cd958355da94fd45b452cb8363`. Product tracking: [SaaS Platform #158](https://github.com/Pickle-Pee/smm_ai_helper/issues/158).
 
+## Password policy
+
+Registration, verification, reset, change and email attachment accept new passwords of 15 to 256 Unicode code points. The server validates UTF-8 input and normalizes to NFC before Argon2id hashing. Authentication still accepts existing credentials. For non-NFC input, it checks both the exact and normalized forms and retains the matching form on a parameter-only rehash. No database migration or password reset is needed. Roll out the aligned Web API contract and forms with the backend. A rollback to a version predating Unicode normalization may require entering the NFC form of a password created under this policy.
+
+The local blocklist checks whole-password matches and returns `422 weak_password` so clients can explain why a new choice is required. The credential itself stays within the authentication service. The list stores sorted SHA-256 digests of case-folded NFC values. It includes the first 3,000 unique eligible values from the ranked Xato list plus eligible values from the NCSC list. Eligibility means 15 to 256 Unicode code points before case folding. SecLists publishes both sources, with SHA-256 `424a3e03a17df0a2bc2b3ca749d81b04e79d59cb7aeec8876a5a3f308d0caf51` for Xato and `c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0` for NCSC. The upstream notice is shipped with the digest list. Review and refresh it when changing the source or length policy. [Xato source](https://github.com/danielmiessler/SecLists/blob/c205c36a445bff37f8e58a9ec829105cd4975c58/Passwords/Common-Credentials/xato-net-10-million-passwords-1000000.txt), [NCSC source](https://github.com/danielmiessler/SecLists/blob/1a7bb9127eca9e6ff2fc0301c597fe6e16a0cb56/Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt).
+
 ## Identity and ownership
 
 - A credential proves one existing or newly created `users.id`. Email login resolves the normalized, verified `external_identities(provider='email', subject=…)` row and its password credential. Telegram login continues to resolve the verified numeric Telegram identity through the bot boundary. The web session remains owned by the authenticating user and records its proof method before linking can be enabled. The caller never supplies its principal, a Telegram actor header, or a list of eligible sources.
