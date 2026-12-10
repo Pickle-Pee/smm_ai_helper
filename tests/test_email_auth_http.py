@@ -4,6 +4,7 @@ import uuid
 from contextlib import closing
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -16,6 +17,7 @@ from app.main import app
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.execution_store import ExecutionStore
 from app.routers import images as images_router
+from app.routers.web_email import EMAIL_ATTEMPT
 from app.services.chat_service import ChatService
 from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService
 from app.models import (
@@ -188,6 +190,50 @@ def test_registration_resend_is_intentional_and_preserves_browser_binding(email_
         assert rejected.json()["code"] == "weak_password"
         assert blocked not in rejected.text
         assert browser.post(f"{URL}/verify", json=body).status_code == 200
+
+
+def test_email_proof_binding_and_parallel_use_through_api_prefix(email_api):
+    email, sent = email_api
+    registration = {"name": "Synthetic owner", "email": email, "password": PASSWORD}
+
+    def browser():
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, root_path="/api"),
+            base_url=ORIGIN + "/api/", headers={"Origin": ORIGIN},
+        )
+
+    async def run():
+        async with browser() as first, browser() as second:
+            assert (await first.post("v2/auth/email/register", json=registration)).status_code == 202
+            assert (await second.post("v2/auth/email/register", json=registration)).status_code == 202
+            assert first.cookies[EMAIL_ATTEMPT] != second.cookies[EMAIL_ATTEMPT]
+            assert len(sent) == 2
+            body = {"token": sent[0].token, "password": PASSWORD}
+            mismatched = await second.post("v2/auth/email/verify", json=body)
+            assert mismatched.status_code == 401
+            assert mismatched.json()["code"] == "login_token_invalid"
+            assert "set-cookie" not in mismatched.headers
+            assert body["token"] not in mismatched.text
+
+            cookie = {"Cookie": f"{EMAIL_ATTEMPT}={first.cookies[EMAIL_ATTEMPT]}"}
+            results = await asyncio.gather(
+                first.post("v2/auth/email/verify", json=body, headers=cookie),
+                second.post("v2/auth/email/verify", json=body, headers=cookie),
+            )
+            assert sorted(result.status_code for result in results) == [200, 401]
+            winner = first if results[0].status_code == 200 else second
+            assert (await winner.get("v2/me")).status_code == 200
+            assert (await winner.post("v2/auth/email/forgot-password", json={"email": email})).status_code == 202
+            reset = {"token": sent[-1].token, "password": NEW_PASSWORD}
+            resets = await asyncio.gather(
+                first.post("v2/auth/email/reset-password", json=reset),
+                second.post("v2/auth/email/reset-password", json=reset),
+            )
+            assert sorted(result.status_code for result in resets) == [204, 401]
+            assert (await winner.get("v2/me")).status_code == 401
+            assert (await winner.post("v2/auth/email/login", json={"email": email, "password": NEW_PASSWORD})).status_code == 200
+
+    asyncio.run(run())
 
 
 def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, mvp_database, monkeypatch):
