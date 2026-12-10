@@ -1,14 +1,23 @@
 from hashlib import sha256
 import re
 from typing import Annotated, Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 BotScope = Literal["actor", "identity", "delivery"]
+_PLACEHOLDER_PREFIXES = ("your_", "change-me", "changeme", "replace-me", "test-", "fixture-", "offline-", "dummy-")
+_DEFAULT_PASSWORDS = {"password", "smm_pass", "postgres", "redis", "secret", "admin"}
+
+
+def placeholder(value: str) -> bool:
+    lowered = value.strip().casefold()
+    return lowered in _DEFAULT_PASSWORDS or lowered.startswith(_PLACEHOLDER_PREFIXES)
 
 
 class Settings(BaseSettings):
+    DEPLOYMENT_ENV: Literal["development", "staging", "production"] = "development"
     DATABASE_URL: str
     TELEGRAM_BOT_TOKEN: str
     API_BASE_URL: str = "http://localhost:8000"
@@ -153,6 +162,31 @@ class Settings(BaseSettings):
     def graph_execution_window(self):
         if not 0 < self.HTTP_TIMEOUT < self.GRAPH_TIMEOUT_SECONDS < self.GRAPH_LEASE_SECONDS:
             raise ValueError("Require 0 < HTTP_TIMEOUT < GRAPH_TIMEOUT_SECONDS < GRAPH_LEASE_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def production_secret_validation(self):
+        if self.DEPLOYMENT_ENV != "production":
+            return self
+        required = {"OPENAI_API_KEY": self.OPENAI_API_KEY, "TELEGRAM_BOT_TOKEN": self.TELEGRAM_BOT_TOKEN}
+        if self.BOT_BACKEND_TOKEN:
+            required["BOT_BACKEND_TOKEN"] = self.BOT_BACKEND_TOKEN
+        if self.WEB_API_ENABLED:
+            required["WEB_CSRF_SECRET"] = self.WEB_CSRF_SECRET.get_secret_value()
+        if self.WEB_API_ENABLED and self.WEB_EMAIL_AUTH_ENABLED:
+            required["WEB_EMAIL_OUTBOX_KEY"] = self.WEB_EMAIL_OUTBOX_KEY.get_secret_value()
+        for name, value in required.items():
+            if len(value.encode()) < 24 or placeholder(value) or value != value.strip():
+                raise ValueError(f"{name} must be a production credential")
+        if len(set(required.values())) != len(required):
+            raise ValueError("Production credentials must be independent")
+        for name, value in (("DATABASE_URL", self.DATABASE_URL), ("REDIS_URL", self.REDIS_URL)):
+            try:
+                password = urlsplit(value).password
+            except ValueError:
+                raise ValueError(f"Invalid production {name}") from None
+            if password is not None and placeholder(unquote(password)):
+                raise ValueError(f"{name} contains a default password")
         return self
 
     class Config:
