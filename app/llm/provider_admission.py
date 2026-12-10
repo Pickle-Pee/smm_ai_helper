@@ -3,10 +3,26 @@ from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+import anyio
+
+from app.config import settings
+
 
 _admission: ContextVar[tuple[Callable[[], Awaitable[None]], bool, bool] | None] = ContextVar(
     "provider_admission", default=None,
 )
+
+
+class ProviderDispatchPaused(RuntimeError):
+    """The operator stopped admission to paid provider operations."""
+
+
+def _file_allows_dispatch(path: str) -> bool:
+    try:
+        with open(path, "rb") as state:
+            return state.read(16) == b"open\n"
+    except OSError:
+        return False
 
 
 @contextmanager
@@ -33,5 +49,10 @@ def has_synthetic_workspace_admission():
 
 
 async def check_provider_admission():
+    if not settings.PROVIDER_DISPATCH_ENABLED:
+        raise ProviderDispatchPaused("Provider dispatch is paused")
+    file = settings.PROVIDER_DISPATCH_STATE_FILE
+    if file and not await anyio.to_thread.run_sync(_file_allows_dispatch, file):
+        raise ProviderDispatchPaused("Provider dispatch is paused")
     if (admission := _admission.get()) is not None:
         await admission[0]()
