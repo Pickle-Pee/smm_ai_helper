@@ -16,6 +16,7 @@ from app.web_security import WebBoundary, valid_config
 from app.routers.web_email import router as web_email_router
 from app.routers.account_links import internal as internal_account_links, router as account_links_router
 from app.logging import setup_logging
+from app.security_audit import SecurityAudit
 from app.readiness import readiness
 from app.release_barrier import ReleaseBarrier
 from app.services import email_auth_rate
@@ -37,6 +38,7 @@ setup_logging()
 app = FastAPI(title="SMM Swarm API")
 app.add_middleware(WebBoundary)
 app.add_middleware(ReleaseBarrier)
+app.add_middleware(SecurityAudit)
 
 
 @app.exception_handler(TaskFinalizationUnavailable)

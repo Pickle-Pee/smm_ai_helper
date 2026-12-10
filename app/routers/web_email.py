@@ -79,6 +79,7 @@ async def verify(body: dto.FinishProof, request: Request, response: Response,
             result = await session_response(db, response, grant)
     except (email_auth.InvalidEmailProof, web_auth.InvalidLogin):
         raise WebFailure(401, "login_token_invalid") from None
+    request.state.security_principal_id = result.me.user.id
     response.delete_cookie(EMAIL_ATTEMPT, **COOKIE)
     return result
 
@@ -91,7 +92,9 @@ async def login(body: dto.LoginRequest, request: Request, response: Response,
     try:
         async with db.begin():
             grant = await email_auth.login(db, body.email, body.password.get_secret_value(), request.cookies.get(SESSION))
-            return await session_response(db, response, grant)
+            result = await session_response(db, response, grant)
+        request.state.security_principal_id = result.me.user.id
+        return result
     except email_auth.InvalidPassword:
         raise WebFailure(401, "unauthenticated") from None
 

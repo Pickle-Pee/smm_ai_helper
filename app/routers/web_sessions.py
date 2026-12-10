@@ -45,6 +45,7 @@ async def exchange(body: dto.TelegramExchangeRequest, request: Request, response
         payload = dto.AuthSession(csrf_token=csrf(row), me=me)
     response.set_cookie(SESSION, grant.secret, expires=grant.expires_at, **COOKIE)
     response.delete_cookie(ATTEMPT, **COOKIE)
+    request.state.security_principal_id = me.user.id
     return payload
 
 
