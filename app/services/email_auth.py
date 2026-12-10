@@ -4,17 +4,19 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from hmac import compare_digest
 from secrets import token_urlsafe
+from unicodedata import normalize
 
 import anyio
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError
 from sqlalchemy import func, select, update
 
 from app.models import EmailAuthProof, EmailCredential, ExternalIdentity, User, WebSession
 from app.services import project_onboarding, web_auth
+from app.services.password_policy import MAX_PASSWORD_LENGTH, require_allowed_password, validate_password_input
 
 TTL = timedelta(minutes=30)
-_hasher = PasswordHasher(parallelism=2)
+_hasher = PasswordHasher(time_cost=3, memory_cost=65_536, parallelism=2, hash_len=32, salt_len=16, type=Type.ID)
 _cpu_budget = anyio.CapacityLimiter(2)
 # Public fixture with current production work factors, used only to equalize absent-login cost.
 DUMMY_HASH = "$argon2id$v=19$m=65536,t=3,p=2$B2WIKKVp+ILYipB5ebbJdg$6Zm9EfWvtOfoskNC3t1I87Po0msHuJDGT4BnD3PJQyE"
@@ -37,20 +39,34 @@ class EmailDelivery:
 
 
 def _check_password(stored: str | None, password: str) -> tuple[bool, str | None]:
-    try:
-        valid = _hasher.verify(stored or DUMMY_HASH, password)
-    except (InvalidHashError, VerificationError):
+    # Legacy credentials were hashed as entered. Verify both forms for non-NFC
+    # input, including absent credentials, and rehash the form that matched.
+    normalized = normalize("NFC", password)
+    candidates = (password,)
+    if normalized != password and len(normalized) <= MAX_PASSWORD_LENGTH:
+        candidates += (normalized,)
+    matched = None
+    for candidate in candidates:
+        try:
+            if _hasher.verify(stored or DUMMY_HASH, candidate):
+                matched = candidate
+        except (InvalidHashError, VerificationError):
+            continue
+    if not stored or matched is None:
         return False, None
-    if not stored or not valid:
-        return False, None
-    return True, _hasher.hash(password) if _hasher.check_needs_rehash(stored) else None
+    return True, _hasher.hash(matched) if _hasher.check_needs_rehash(stored) else None
 
 
 async def hash_password(password: str) -> str:
+    password = require_allowed_password(password)
     return await anyio.to_thread.run_sync(_hasher.hash, password, limiter=_cpu_budget)
 
 
 async def check_password(stored: str | None, password: str) -> tuple[bool, str | None]:
+    try:
+        validate_password_input(password)
+    except ValueError:
+        return False, None
     return await anyio.to_thread.run_sync(partial(_check_password, stored, password), limiter=_cpu_budget)
 
 

@@ -20,6 +20,7 @@ from app.config import settings
 from app.db import get_session
 from app.models import WebSession
 from app.services import web_auth, web_me
+from app.services.password_policy import BlockedPassword
 
 SESSION = "__Host-brenvio_session"
 ATTEMPT = "__Host-brenvio_attempt"
@@ -171,6 +172,8 @@ class WebBoundary(BaseHTTPMiddleware):
             return error(exc.status, exc.code, quota=exc.quota)
         except web_auth.InvalidLogin:
             return error(401, "login_token_invalid")
+        except BlockedPassword:
+            return error(422, "weak_password")
         except web_me.OnboardingUnavailable:
             return error(503, "temporarily_unavailable")
         except Exception:

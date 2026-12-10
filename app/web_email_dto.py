@@ -1,12 +1,28 @@
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, StringConstraints, field_validator
+from pydantic import AfterValidator, Field, SecretStr, StringConstraints, field_validator
 
 from app.services.email_identity import normalize_email
+from app.services.password_policy import (
+    MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, normalize_new_password, validate_password_input,
+)
 from app.web_session_dto import DTO, Versioned
 
-Password = Annotated[SecretStr, Field(min_length=1, max_length=256)]
-NewPassword = Annotated[SecretStr, Field(min_length=12, max_length=256)]
+
+def valid_password(value: SecretStr) -> SecretStr:
+    validate_password_input(value.get_secret_value())
+    return value
+
+
+def valid_new_password(value: SecretStr) -> SecretStr:
+    return SecretStr(normalize_new_password(value.get_secret_value()))
+
+
+Password = Annotated[SecretStr, Field(min_length=1, max_length=MAX_PASSWORD_LENGTH), AfterValidator(valid_password)]
+NewPassword = Annotated[
+    SecretStr, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH),
+    AfterValidator(valid_new_password),
+]
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
 
