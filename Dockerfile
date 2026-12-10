@@ -21,4 +21,10 @@ COPY migrations ./migrations
 COPY agents_prompts ./agents_prompts
 COPY scripts ./scripts
 
+RUN groupadd --gid 10001 brenvio \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin brenvio \
+    && install -d -o 10001 -g 10001 -m 0750 /data/images
+
+USER 10001:10001
+
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
