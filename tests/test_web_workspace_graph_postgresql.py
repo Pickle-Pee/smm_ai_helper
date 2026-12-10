@@ -24,7 +24,7 @@ from tests.test_copilot_experiments_flag import graph
 from tests.test_strategy_builder_postgresql import cleanup, drain, intent_model, state, strategy_context
 
 
-@pytest.mark.parametrize("outcome", ["complete", "linked", "revoked", "stale_brand"])
+@pytest.mark.parametrize("outcome", ["complete", "linked", "revoked", "view_only", "stale_brand"])
 def test_worker_uses_web_scope_after_restart(mvp_database, outcome):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -74,10 +74,12 @@ def test_worker_uses_web_scope_after_restart(mvp_database, outcome):
             rid = result.workflow.run_id
             assert await queued.wait() is not None
             assert not model.calls
-            if outcome in {"revoked", "stale_brand"}:
+            if outcome in {"revoked", "view_only", "stale_brand"}:
                 async with mvp_database.begin() as db:
                     if outcome == "revoked":
                         await db.execute(update(Membership).where(Membership.org_id == org_id).values(revoked_at=func.now()))
+                    elif outcome == "view_only":
+                        await db.execute(update(Membership).where(Membership.org_id == org_id).values(role="viewer"))
                     else:
                         await db.execute(update(ProjectBrand).where(ProjectBrand.project_id == project_id).values(version=2))
 
@@ -87,7 +89,7 @@ def test_worker_uses_web_scope_after_restart(mvp_database, outcome):
             await drain(replacement, mvp_database, rid)
             run_row, _, artifacts = await state(mvp_database, rid)
             assert run_row.input_json[SCOPE_KEY] == scope
-            if outcome in {"revoked", "stale_brand"}:
+            if outcome in {"revoked", "view_only", "stale_brand"}:
                 assert run_row.status in {"blocked", "failed"} and not artifacts and not model.calls
             else:
                 assert run_row.status == "completed" and artifacts and model.calls

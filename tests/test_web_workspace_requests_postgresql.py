@@ -475,6 +475,15 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     accepted = continuation.json()["assistant_message"]["id"]
                     assert (await owner.get(f"/v2/messages/{accepted}/result")).status_code == 200
                     assert len(dialogue_calls) == 1
+                if graph_case:
+                    async with mvp_database.begin() as db:
+                        await db.execute(update(Membership).where(
+                            Membership.org_id == org, Membership.user_id == uid,
+                        ).values(role="viewer"))
+                    read_only = await owner.post(mentor)
+                    assert read_only.status_code == 403 and read_only.json()["code"] == "forbidden"
+                    saved = await owner.get(mentor)
+                    assert saved.status_code == 200 and saved.json()["can_ask"] is False
         finally:
             await redis.client.delete(redis.key)
             await redis.close()
