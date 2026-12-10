@@ -10,11 +10,10 @@ from app.db import get_session
 from app.routers.web_sessions import COOKIE
 from app.services import email_attachment, email_auth, email_auth_rate, email_outbox, web_auth, web_me
 from app.services.password_policy import require_allowed_password
-from app.web_security import SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
+from app.web_security import EMAIL_ATTEMPT, SESSION, WebFailure, WebPrincipal, csrf, error, require_web_session
 from app.web_session_dto import AuthSession
 
 router = APIRouter(prefix="/v2/auth/email", tags=["auth"])
-EMAIL_ATTEMPT = "__Host-brenvio_email_attempt"
 AUTH_ERRORS = {429: {"model": None}}
 
 

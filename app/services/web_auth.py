@@ -4,7 +4,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AccountLinkChallenge, BrowserAttempt, EmailAuthProof, LoginToken, User, WebSession
@@ -15,6 +15,7 @@ LINK_TTL = timedelta(minutes=10)
 IDLE_TTL = timedelta(days=7)
 ABSOLUTE_TTL = timedelta(days=30)
 ISSUE_LIMIT = 5
+SESSION_MANAGEMENT_LOCK = 684125
 
 
 class InvalidLogin(ValueError):
@@ -133,13 +134,56 @@ async def authenticate(db: AsyncSession, cookie: str) -> WebSession | None:
     row = await db.scalar(select(WebSession).where(WebSession.token_hash == _hash(cookie))
                           .with_for_update().execution_options(populate_existing=True))
     now = await _now(db)
-    if row is None or row.revoked_at is not None or min(row.idle_expires_at, row.absolute_expires_at) <= now:
-        return None
-    if row.proof_method == "telegram" and not await telegram_attachment.allowed_web_login(db, row.user_id, row.created_at):
+    if not await _active_session(db, row, now):
         return None
     row.idle_expires_at = min(now + IDLE_TTL, row.absolute_expires_at)
     await db.flush()
     return row
+
+
+async def _active_session(db, row, now):
+    if row is None or row.revoked_at is not None or min(row.idle_expires_at, row.absolute_expires_at) <= now:
+        return False
+    return row.proof_method != "telegram" or await telegram_attachment.allowed_web_login(db, row.user_id, row.created_at)
+
+
+def _owner_live_sessions(user_id, now):
+    return (
+        WebSession.user_id == user_id, WebSession.revoked_at.is_(None),
+        WebSession.idle_expires_at > now, WebSession.absolute_expires_at > now,
+    )
+
+
+async def list_sessions(db, user_id, *, limit, before_id):
+    now = await _now(db)
+    query = select(WebSession).where(*_owner_live_sessions(user_id, now))
+    grant = await telegram_attachment.record(db, user_id)
+    if grant is not None:
+        permitted = WebSession.proof_method != "telegram"
+        if telegram_attachment.enabled() and grant.revoked_at is None:
+            permitted = or_(permitted, WebSession.created_at >= grant.activated_at)
+        query = query.where(permitted)
+    if before_id is not None:
+        query = query.where(WebSession.id < before_id)
+    rows = (await db.scalars(query.order_by(WebSession.id.desc()).limit(limit + 1))).all()
+    return rows[:limit], rows[limit - 1].id if len(rows) > limit else None
+
+
+async def revoke_account_sessions(db, user_id, current_id, *, target_id=None, preserve_current=False):
+    # Call after releasing the session dependency's row lock. Otherwise two
+    # browsers can each hold their own row while waiting to revoke the other.
+    await db.execute(select(func.pg_advisory_xact_lock(SESSION_MANAGEMENT_LOCK, user_id)))
+    current = await db.get(WebSession, current_id, populate_existing=True)
+    now = await _now(db)
+    if current is None or current.user_id != user_id or not await _active_session(db, current, now):
+        raise InvalidLogin()
+    revoke_rows = update(WebSession).where(*_owner_live_sessions(user_id, now))
+    if target_id is not None:
+        revoke_rows = revoke_rows.where(WebSession.id == target_id)
+    if preserve_current:
+        revoke_rows = revoke_rows.where(WebSession.id != current_id)
+    result = await db.execute(revoke_rows.values(revoked_at=now))
+    return result.rowcount > 0
 
 
 async def cleanup(db: AsyncSession) -> tuple[int, int]:

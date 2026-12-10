@@ -1,15 +1,19 @@
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import web_session_dto as dto
 from app.db import get_session
 from app.services import web_auth, web_me
-from app.web_security import ATTEMPT, SESSION, WebPrincipal, csrf, optional_principal, require_web_session
+from app.web_security import ATTEMPT, SESSION, WebFailure, WebPrincipal, csrf, optional_principal, require_web_session
 
 router = APIRouter(prefix="/v2", tags=["auth"])
 COOKIE = dict(path="/", secure=True, httponly=True, samesite="lax")
+DB = Annotated[AsyncSession, Depends(get_session)]
+Principal = Annotated[WebPrincipal, Depends(require_web_session)]
+MAX_SESSION_ID = 2**63 - 1
 
 
 def membership_reader() -> web_me.Memberships:
@@ -69,3 +73,52 @@ async def logout(request: Request, principal: WebPrincipal | None = Depends(opti
     response = Response(status_code=204)
     response.delete_cookie(SESSION, **COOKIE)
     return response
+
+
+@router.get("/auth/sessions")
+async def sessions(principal: Principal, db: DB, limit: Annotated[int, Query(ge=1, le=50)] = 20,
+                   before_id: Annotated[int | None, Query(ge=1, le=MAX_SESSION_ID)] = None) -> dto.ActiveSessions:
+    rows, cursor = await web_auth.list_sessions(db, principal.user_id, limit=limit, before_id=before_id)
+    result = dto.ActiveSessions(items=[
+        dto.ActiveSession(
+            id=str(row.id), proof_method=row.proof_method, issued_at=row.created_at,
+            idle_expires_at=row.idle_expires_at, absolute_expires_at=row.absolute_expires_at,
+            is_current=row.id == principal.session.id,
+        ) for row in rows
+    ], next_before_id=str(cursor) if cursor is not None else None)
+    await db.commit()
+    return result
+
+
+async def revoke_sessions(db, principal, *, target_id=None, preserve_current=False) -> Response:
+    owner, current = principal.user_id, principal.session.id
+    await db.commit()
+    try:
+        async with db.begin():
+            changed = await web_auth.revoke_account_sessions(
+                db, owner, current, target_id=target_id, preserve_current=preserve_current,
+            )
+    except web_auth.InvalidLogin:
+        raise WebFailure(401, "unauthenticated") from None
+    if target_id is not None and not changed:
+        raise WebFailure(404, "not_found")
+    response = Response(status_code=204)
+    if not preserve_current and (target_id is None or target_id == current):
+        response.delete_cookie(SESSION, **COOKIE)
+    return response
+
+
+@router.delete("/auth/sessions/{session_id}", status_code=204)
+async def revoke_session(session_id: Annotated[int, Path(ge=1, le=MAX_SESSION_ID)],
+                         principal: Principal, db: DB) -> Response:
+    return await revoke_sessions(db, principal, target_id=session_id)
+
+
+@router.post("/auth/sessions/revoke-others", status_code=204)
+async def revoke_other_sessions(principal: Principal, db: DB) -> Response:
+    return await revoke_sessions(db, principal, preserve_current=True)
+
+
+@router.post("/auth/sessions/revoke-all", status_code=204)
+async def revoke_all_sessions(principal: Principal, db: DB) -> Response:
+    return await revoke_sessions(db, principal)
