@@ -49,6 +49,7 @@ def email_api(mvp_database, monkeypatch):
     monkeypatch.setattr(settings, "WEB_EMAIL_AUTH_ENABLED", True)
     monkeypatch.setattr(settings, "WEB_APP_ORIGIN", ORIGIN)
     monkeypatch.setattr(settings, "WEB_CSRF_SECRET", SecretStr(uuid.uuid4().hex))
+    monkeypatch.setattr(settings, "WEB_AUTH_RATE_LIMIT_SECRET", SecretStr(uuid.uuid4().hex))
     monkeypatch.setattr(settings, "WEB_EMAIL_OUTBOX_KEY", SecretStr("24" * 32))
     monkeypatch.setitem(AsyncSessionLocal.kw, "bind", mvp_database.kw["bind"])
     sent = []

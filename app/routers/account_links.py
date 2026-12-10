@@ -154,7 +154,7 @@ def require_linking_config():
 
 async def limit_bot_operation(operation, actor):
     try:
-        allowed = await email_auth_rate.allow(operation, str(actor), str(actor))
+        allowed = await email_auth_rate.allow(operation, actor, str(actor), telegram_actor=True)
     except (RedisError, OSError, ValueError):
         raise HTTPException(503, "temporarily_unavailable") from None
     if not allowed:
