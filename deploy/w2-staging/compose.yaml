@@ -3,6 +3,10 @@ name: brenvio-w2-staging
 x-runtime: &runtime
   image: ${STAGING_BACKEND_IMAGE:?Set the digest-pinned backend image}
   pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
   env_file: [./secrets/runtime.env]
   environment:
     OPENAI_BASE_URL: https://api.openai.com/v1
