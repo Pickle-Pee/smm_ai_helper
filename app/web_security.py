@@ -106,6 +106,7 @@ async def optional_principal(request: Request, db: AsyncSession = Depends(get_se
     row = await web_auth.authenticate(db, cookie) if cookie else None
     if row is None:
         return None
+    request.state.security_principal_id = row.user_id
     if request.method not in SAFE:
         headers = request.headers.getlist("x-csrf-token")
         if len(headers) != 1 or not hmac.compare_digest(headers[0].encode(), csrf(row).encode()):
