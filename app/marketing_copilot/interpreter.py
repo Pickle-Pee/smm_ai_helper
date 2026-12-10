@@ -39,9 +39,12 @@ inquiry_to_paid_order as applicable. A cost estimate is not an appointment
 booking, and an inquiry is not an estimate.
 For a supplied historical qualification cohort, select lead_to_qualified_lead or
 inquiry_to_qualified_inquiry using the stated stage ("заявки" are leads,
-"запросы" are inquiries), and qualified_inquiry_to_order
+"запросы" and "обращения" are inquiries), and qualified_inquiry_to_order
 only when orders are explicitly linked to the qualified inquiries. A qualified lead
 is a different stage from a booking, a cost estimate or a sale.
+When the cohort explicitly follows inquiries through qualification and site measurements,
+use qualified_inquiry_to_measurement and measurement_to_contract for linked signed contracts.
+Keep site measurements and contracts separate from cost estimates and paid orders.
 For a demo funnel choose demo_request_to_demo, demo_to_qualified_demo and
 qualified_demo_to_paid_team as applicable. Never treat a completed demo as a booking or sale.
 Use lead_to_visit for visits from the same leads, and booking_request_to_booking for

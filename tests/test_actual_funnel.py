@@ -141,6 +141,33 @@ def test_pilot_calculates_only_the_requested_transitions_of_one_estimate_cohort(
     assert "50% (4 ÷ 8 × 100%)" in report[2]
 
 
+def test_qualification_measurement_and_contract_are_separate_historical_stages():
+    history = "За прошлые 8 недель: 25 обращений, 10 соответствовали требованиям, из них 5 замеров и 2 договора из этих замеров."
+    cohort, metrics = preserve_historical_funnel("Покажи базовую воронку.\nИсходные метрики: " + history, None,
+                                               (FunnelMetric.INQUIRY_TO_ESTIMATE,))
+    assert cohort.endswith(history)
+    assert metrics == (
+        FunnelMetric.INQUIRY_TO_QUALIFIED_INQUIRY,
+        FunnelMetric.QUALIFIED_INQUIRY_TO_MEASUREMENT,
+        FunnelMetric.MEASUREMENT_TO_CONTRACT,
+    )
+    report = analyze_actual_funnel(cohort, metrics)
+    assert "40% (10 ÷ 25 × 100%)" in report[1]
+    assert "50% (5 ÷ 10 × 100%)" in report[2]
+    assert "40% (2 ÷ 5 × 100%)" in report[3]
+
+
+@pytest.mark.parametrize("stages", [
+    "25 обращений, 10 соответствовали требованиям, 5 замеров, 2 договора",
+    "25 обращений, 10 соответствовали требованиям, 5 замеров, 6 договоров из этих замеров",
+    "25 обращений, 10 соответствовали требованиям, 5 замеров, 3 оценки стоимости, 2 договора из этих замеров",
+    "25 обращений, 5 замеров, 2 договора из этих замеров",
+])
+def test_measurement_cohort_rejects_unlinked_mixed_and_inconsistent_counts(stages):
+    history = "За прошлые 8 недель: " + stages
+    assert preserve_historical_funnel(history, None, ()) == (None, ())
+
+
 @pytest.mark.parametrize("pilot", [
     "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа среди этих 9 оценок.",
     "Пилот за 8 недель: 16 запросов, 8 оценок стоимости, 4 оплаченных заказа, 5 регистраций.",
