@@ -1088,6 +1088,45 @@ class OrganizationEntitlement(Base):
     require_member_beta: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
+class ProviderSpendBudget(Base):
+    """The operator-authorized spending envelope shared by all production lanes."""
+
+    __tablename__ = "provider_spend_budgets"
+    __table_args__ = (
+        CheckConstraint(
+            "id = 1 AND limit_microusd >= 0 AND held_microusd >= 0 AND charged_microusd >= 0",
+            name="ck_provider_spend_budget_amounts",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    limit_microusd: Mapped[int] = mapped_column(BigInteger)
+    held_microusd: Mapped[int] = mapped_column(BigInteger)
+    charged_microusd: Mapped[int] = mapped_column(BigInteger)
+    blocked: Mapped[bool]
+
+
+class ProviderSpendReservation(Base):
+    """One physical provider POST with its own immutable pricing snapshot."""
+
+    __tablename__ = "provider_spend_reservations"
+    __table_args__ = (
+        CheckConstraint(
+            "max_microusd > 0 AND (charged_microusd IS NULL OR charged_microusd >= 0)",
+            name="ck_provider_spend_reservation_amounts",
+        ),
+    )
+
+    call_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(5))
+    model: Mapped[str] = mapped_column(String(120))
+    max_microusd: Mapped[int] = mapped_column(BigInteger)
+    input_rate: Mapped[int | None] = mapped_column(BigInteger)
+    output_rate: Mapped[int | None] = mapped_column(BigInteger)
+    charged_microusd: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class WorkspaceProviderUsage(Base):
     __tablename__ = "workspace_provider_usage"
     __table_args__ = (

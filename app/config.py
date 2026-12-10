@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     PROVIDER_DISPATCH_ENABLED: bool = True
     PROVIDER_DISPATCH_STATE_FILE: str = ""
+    PROVIDER_SPEND_GUARD_ENABLED: bool = False
+    PROVIDER_TEXT_RATES_MICROUSD_PER_MILLION: dict[str, tuple[int, int]] = Field(default_factory=dict)
+    PROVIDER_IMAGE_MAX_POST_MICROUSD: dict[str, int] = Field(default_factory=dict)
 
     # Rollout gate: original server schemas and disabled-by-default provider projection.
     POSITIONING_SCHEMA_PROJECTION_ENABLED: bool = False

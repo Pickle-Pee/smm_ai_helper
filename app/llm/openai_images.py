@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from app.config import settings
-from app.llm import usage_observer
+from app.llm import monetary_guard, usage_observer
 from app.llm.provider_admission import check_provider_admission
 from app.llm.provider_payload import reject_service_credentials
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
@@ -55,13 +55,18 @@ async def _download_image(url: str) -> bytes:
     return response.content
 
 
-async def _observed_image_post(model, send):
+async def _observed_image_post(model, send, *, spend_payload=None):
     call_id = uuid4().hex
     observed = await usage_observer.started(call_id, "image", model, correlation_fields())
     response = None
     sent = False
+    spend_reserved = False
     try:
         if observed:
+            await check_provider_admission()
+        if spend_payload is not None and monetary_guard.required():
+            await monetary_guard.reserve(call_id, "image", spend_payload)
+            spend_reserved = True
             await check_provider_admission()
         sent = True
         response = await send()
@@ -70,7 +75,7 @@ async def _observed_image_post(model, send):
         sent = False
         raise
     finally:
-        if observed:
+        if observed or spend_reserved:
             status = response.status_code if response is not None else None
             try:
                 data = response.json() if response is not None else None
@@ -78,7 +83,10 @@ async def _observed_image_post(model, send):
                 data = None
             outcome = "unknown" if status is None or status == 408 or status >= 500 else (
                 "success" if response.is_success else "http_error")
-            await usage_observer.finished(call_id, status, data, sent=sent, outcome=outcome)
+            if spend_reserved:
+                await monetary_guard.settle(call_id, status, data, sent=sent)
+            if observed:
+                await usage_observer.finished(call_id, status, data, sent=sent, outcome=outcome)
 
 
 async def generate_image(
@@ -148,7 +156,9 @@ async def generate_image(
                         _log_staging_result(resp, model_to_use, started)
                         await record_staging_response(resp, reservation)
                     else:
-                        resp = await _observed_image_post(model_to_use, lambda: client.post(url, headers=headers, json=payload))
+                        resp = await _observed_image_post(
+                            model_to_use, lambda: client.post(url, headers=headers, json=payload), spend_payload=payload,
+                        )
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
                     # These failures occur before the request can be sent.
                     if attempt == retries:

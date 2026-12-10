@@ -6,7 +6,7 @@ import json
 from sqlalchemy import func, select, update
 
 from app.db import AsyncSessionLocal
-from app.models import AccountLinkChallenge, EmailAuthProof, EmailDeliveryJob, LoginToken, WebSession
+from app.models import AccountLinkChallenge, EmailAuthProof, EmailDeliveryJob, LoginToken, ProviderSpendBudget, WebSession
 
 
 async def fence_restored_auth(db) -> dict[str, int]:
@@ -22,6 +22,10 @@ async def fence_restored_auth(db) -> dict[str, int]:
             state="unknown", failure="restore_fence", ciphertext=None, lease_until=None,
         ))
     changed["email_delivery_jobs"] = result.rowcount
+    result = await db.execute(update(ProviderSpendBudget)
+        .where(ProviderSpendBudget.id == 1, ProviderSpendBudget.blocked.is_(False))
+        .values(blocked=True))
+    changed["provider_spend_budgets"] = result.rowcount
     return changed
 
 

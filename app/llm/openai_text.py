@@ -13,7 +13,7 @@ import httpx
 
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
-from app.llm import usage_observer
+from app.llm import monetary_guard, usage_observer
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.llm.provider_payload import reject_service_credentials
@@ -232,6 +232,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     outcome = "transport_error"
     request_started = False
     usage_started = False
+    spend_reserved = False
     try:
         if hooks:
             # The durable reservation can outlive a Web brand grant.
@@ -249,6 +250,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             outcome = "success" if response.is_success else "http_error"
             await record_staging_response(response, reservation)
         else:
+            if monetary_guard.required():
+                await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
+                spend_reserved = True
+                await check_provider_admission()
             request_started = True
             response = await client.post(url, headers=headers, json=payload)
         try:
@@ -348,8 +353,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                                     request_id=request_id, payload=payload, telemetry=fields)
         else:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
+        sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        if spend_reserved:
+            await monetary_guard.settle(fields["provider_call_id"], fields["http_status"], data, sent=sent)
         if usage_started:
-            sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
             uncertain = fields["outcome_unknown"] or (response is not None and response.status_code >= 500)
             await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
                                           sent=sent, outcome="unknown" if uncertain else outcome)
@@ -507,6 +514,7 @@ async def chat(
                     payload.pop("temperature")
                     continue
             if (not single_attempt and resp.status_code in RETRYABLE_STATUS_CODES
+                    and (not monetary_guard.required() or resp.status_code < 500)
                     and attempt + 1 < posts):
                 await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
                 continue
