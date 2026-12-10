@@ -1,0 +1,17 @@
+# Technical personal-data processing register
+
+Scope and baseline are in the [threat model](THREAT_MODEL.md). This register is for engineering and privacy review. It records current controls and decisions that require named product, operations and legal owners.
+
+| Data class | Purpose and recipients | Access and current storage | Retention and deletion to verify |
+| --- | --- | --- | --- |
+| Identity and contact data | Account ownership, Telegram interaction and transactional mail. Telegram and the configured SMTP service receive only the fields needed for their operations. | Verified identity, normalized mailbox and names in PostgreSQL. Web and Telegram surfaces resolve the authorized principal. | Define account erasure, linked identity lifecycle, legal holds and external recipient deletion commitments. |
+| Authentication and security state | Authentication, proof delivery, abuse response and audit. Mail proof material reaches the recipient through the configured SMTP service. | Password hashes, opaque credential hashes and encrypted transient outbox content in PostgreSQL. Redis stores bounded rate counters. Access is limited to auth, worker and operator boundaries. | Email proofs expire after 30 minutes at most. Outbox ciphertext clears on terminal state. Session/proof cleanup scheduling, security-event retention and post-restore revocation need evidence. |
+| Tenant and author content | Projects, brands, chat, documents and AI workflows. Authorized Telegram and provider operations receive scoped projections. | PostgreSQL holds source and derived content, revisions, jobs, artifacts and sharing grants. Image storage is shared by the API and worker. | Specify export, soft-delete, hard-delete and erasure for artifacts, snapshots, old versions, derived context and provider copies. Resolve team ownership before deleting an author or final organization owner. |
+| Operational and financial metadata | Run recovery, abuse detection, billing and incident investigation. | Job receipts, provider call metrics and event metadata in PostgreSQL, Redis and log/CI systems. Operator and organization-owner access depends on surface. | Separate operational and financial retention. Set log and CI artifact lifetime, storage region, access roles and incident holds. Prefer aggregation or pseudonymization when raw identifiers are no longer required. |
+| Backup copies | Disaster recovery and investigation. | PostgreSQL and media snapshots under the operator's backup and encryption policy. | Verify storage region, offsite replicates, encryption key custody, expiry and restore proof. Maintain deletion and revocation evidence outside historical snapshots before approving restored access. |
+
+## Technical release gaps
+
+Account export and deletion need their own contract and durable lifecycle. Set rules for team-owned objects, linked Telegram identities, asynchronous work, retained financial records, and data held by external services. Require ownership and fresh authentication before destructive or bulk operations. Log authorization and lifecycle results without including exported content. A restoration must preserve deletions and revocations from a trusted source that survives the backup being restored.
+
+[Data flow and storage inventory](DATA_FLOW.md) links the 51 PostgreSQL tables, Redis, worker lanes and external recipients. Scope any export and cleanup tests to those storage classes before declaring privacy acceptance.
