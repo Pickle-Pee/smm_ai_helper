@@ -71,6 +71,8 @@ class Settings(BaseSettings):
 
     OPENAI_API_KEY: str = Field(..., min_length=1)
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    PROVIDER_DISPATCH_ENABLED: bool = True
+    PROVIDER_DISPATCH_STATE_FILE: str = ""
 
     # Rollout gate: original server schemas and disabled-by-default provider projection.
     POSITIONING_SCHEMA_PROJECTION_ENABLED: bool = False

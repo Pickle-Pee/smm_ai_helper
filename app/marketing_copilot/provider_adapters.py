@@ -3,6 +3,7 @@ import httpx
 from copy import deepcopy
 
 from app.llm.openai_text import ModelResponseError
+from app.llm.provider_admission import ProviderDispatchPaused
 from app.llm.provider_payload import ProviderPayloadRejected
 from app.orchestration_runtime.model_adapter import production_model_call
 from app.product_context.errors import ExtractorUnavailableError
@@ -15,9 +16,7 @@ def expected_provider_failure(exc):
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
-        if isinstance(exc, ProviderPayloadRejected):
-            return True
-        if isinstance(exc, (httpx.HTTPError, TimeoutError, ModelResponseError)):
+        if isinstance(exc, (httpx.HTTPError, TimeoutError, ModelResponseError, ProviderDispatchPaused, ProviderPayloadRejected)):
             return True
         # Only the project's transport wrapper is traversed, never arbitrary
         # application ValueError/AssertionError with an unrelated chained cause.

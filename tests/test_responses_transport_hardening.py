@@ -8,7 +8,9 @@ import httpx
 import pytest
 
 from app.config import settings, MAX_OUTPUT_TOKENS_CAP
+from app.llm.openai_images import generate_image
 from app.llm.openai_text import chat, ModelResponseError, ModelResponseFailureReason
+from app.llm.provider_admission import ProviderDispatchPaused
 
 SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}},
           "required": ["ok"], "additionalProperties": False}
@@ -64,6 +66,36 @@ def install(monkeypatch, *responses):
 
 def call(**kwargs):
     return asyncio.run(chat(MESSAGES, "configured-model", **kwargs))
+
+
+def test_global_dispatch_stop_applies_to_text_and_images(monkeypatch, tmp_path):
+    state = tmp_path / "provider-admission"
+    monkeypatch.setattr(settings, "PROVIDER_DISPATCH_STATE_FILE", str(state))
+    requests, _ = install(
+        monkeypatch, httpx.Response(200, json=completed()),
+        httpx.Response(200, json={"data": [{"b64_json": "eA=="}]}),
+    )
+
+    async def run():
+        async def verify_closed():
+            with pytest.raises(ProviderDispatchPaused):
+                await chat(MESSAGES, "configured-model", response_format=FORMAT)
+            with pytest.raises(ProviderDispatchPaused):
+                await generate_image("synthetic image", "1024x1024", "gpt-image-1")
+            assert requests == []
+
+        await verify_closed()  # A configured but missing file fails closed.
+        state.write_bytes(b"closed\n")
+        await verify_closed()
+        state.write_bytes(b"open\n")
+        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", False)
+        await verify_closed()
+        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", True)
+        await chat(MESSAGES, "configured-model", response_format=FORMAT)
+        assert await generate_image("synthetic image", "1024x1024", "gpt-image-1") == b"x"
+
+    asyncio.run(run())
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == ["responses", "generations"]
 
 
 def receipts(caplog):
