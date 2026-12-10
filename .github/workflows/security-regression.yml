@@ -81,7 +81,7 @@ jobs:
             tests/test_web_workspace_graph_postgresql.py tests/test_web_usage_postgresql.py \
             tests/test_responses_transport_hardening.py tests/test_workspace_staging_policy.py \
             tests/test_provider_spend_postgresql.py tests/test_auth_restore_fence_postgresql.py \
-            tests/test_privacy_erasure_postgresql.py
+            tests/test_privacy_erasure_postgresql.py tests/test_workflow_redis.py
           python - "$RUNNER_TEMP/security.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET

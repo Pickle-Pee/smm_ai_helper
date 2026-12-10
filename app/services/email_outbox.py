@@ -15,12 +15,12 @@ from sqlalchemy import and_, or_, select, update
 
 from app.config import settings
 from app.models import EmailAuthProof, EmailDeliveryJob
+from app.redis_keys import EMAIL_WAKEUP_KEY as QUEUE_KEY
 from app.services import email_auth, email_delivery, web_auth
 from app.services.worker_drain_service import claim_admitted
 from app.workflows.queue import RedisWakeups
 
 log = logging.getLogger(__name__)
-QUEUE_KEY = "brenvio:email-delivery:wakeups:v1"
 MAX_ATTEMPTS = 4
 LEASE = timedelta(seconds=90)
 DELIVERY_TTL = timedelta(minutes=5)

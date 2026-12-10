@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 
 from app.redis_keys import (
-    EMAIL_AUTH_PREFIX, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY, STAGING_BUDGET_KEY, TELEGRAM_CONFIRM_PREFIX,
+    EMAIL_AUTH_PREFIX, EMAIL_WAKEUP_KEY, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY, STAGING_BUDGET_KEY, TELEGRAM_CONFIRM_PREFIX,
 )
 
 _AUTH = f"(~{EMAIL_AUTH_PREFIX}* ~{TELEGRAM_CONFIRM_PREFIX}* +eval +get +incr +expire)"
-_WAKE = f"~{FIXED_WAKEUP_KEY} ~{GRAPH_WAKEUP_KEY}"
+_WAKE = f"~{FIXED_WAKEUP_KEY} ~{GRAPH_WAKEUP_KEY} ~{EMAIL_WAKEUP_KEY}"
 _LEDGER_RUNTIME = f"(~{STAGING_BUDGET_KEY} +eval +hexists +hget +hgetall +hincrby +hset +hdel)"
 _LEDGER_OPERATOR = f"(~{STAGING_BUDGET_KEY} +hget +hgetall +hset +hdel)"
 _CONNECTION = "-@all +ping +client|setinfo"
