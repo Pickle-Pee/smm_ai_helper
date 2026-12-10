@@ -15,8 +15,10 @@ from app.llm import usage_observer
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm.telemetry import correlation_fields, safe_provider_id
+from app.services.safe_http import fetch_public
 
 log = logging.getLogger(__name__)
+MAX_IMAGE_DOWNLOAD_BYTES = 16 * 1024 * 1024
 
 
 class ImageGenerationOutcomeUnknown(httpx.HTTPError):
@@ -46,11 +48,10 @@ def _log_staging_result(response, model, started):
              round((time.monotonic() - started) * 1000), tokens)
 
 
-async def _download_image(url: str, timeout: httpx.Timeout) -> bytes:
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.get(url)
-        r.raise_for_status()
-        return r.content
+async def _download_image(url: str) -> bytes:
+    response = await fetch_public(url, max_bytes=MAX_IMAGE_DOWNLOAD_BYTES, https_only=True, accept="image/*")
+    response.raise_for_status()
+    return response.content
 
 
 async def _observed_image_post(model, send):
@@ -168,12 +169,12 @@ async def generate_image(
             if "b64_json" in item:
                 image = base64.b64decode(item["b64_json"], validate=True)
             elif not staging:
-                image = await _download_image(item["url"], timeout=timeout)
+                image = await _download_image(item["url"])
             else:
                 image = b""
             if image:
                 return image
-        except (ValueError, TypeError, LookupError, httpx.HTTPError):
+        except (ValueError, TypeError, LookupError, OSError, httpx.HTTPError):
             pass
         raise ImageGenerationOutcomeUnknown("Provider did not return a usable image")
 

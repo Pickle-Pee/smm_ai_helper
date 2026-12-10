@@ -34,8 +34,8 @@ def public_ip(value: str) -> str:
     return str(address)
 
 
-def validate_url(url: str) -> tuple[str, int]:
-    if len(url) > 2048 or any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
+def validate_url(url: str, *, https_only: bool = False) -> tuple[str, int]:
+    if not isinstance(url, str) or len(url) > 2048 or any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
         raise UnsafeURL("Invalid URL")
     try:
         parsed = urlsplit(url)
@@ -45,6 +45,8 @@ def validate_url(url: str) -> tuple[str, int]:
                 or parsed.password is not None or "%" in host
                 or port != (443 if parsed.scheme == "https" else 80)):
             raise UnsafeURL("Only public HTTP/HTTPS default ports are supported")
+        if https_only and parsed.scheme != "https":
+            raise UnsafeURL("HTTPS is required")
         host = host.encode("idna").decode("ascii")
         try:
             ipaddress.ip_address(host)
@@ -88,16 +90,19 @@ class PublicHTTPTransport(httpx.AsyncHTTPTransport):
         )
 
 
-async def fetch_public(url: str, *, transport=None) -> httpx.Response:
+async def fetch_public(
+    url: str, *, transport=None, max_bytes: int = MAX_BYTES, https_only: bool = False,
+    accept: str = "text/html,application/xhtml+xml",
+) -> httpx.Response:
     async with asyncio.timeout(25):
         async with httpx.AsyncClient(
             transport=transport or PublicHTTPTransport(), timeout=10,
             follow_redirects=False, trust_env=False,
-            headers={"User-Agent": "SmmAiHelper/1.0", "Accept": "text/html,application/xhtml+xml",
+            headers={"User-Agent": "SmmAiHelper/1.0", "Accept": accept,
                      "Accept-Encoding": "identity"},
         ) as client:
             for hop in range(MAX_REDIRECTS + 1):
-                validate_url(url)
+                validate_url(url, https_only=https_only)
                 async with client.stream("GET", url) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
@@ -108,13 +113,13 @@ async def fetch_public(url: str, *, transport=None) -> httpx.Response:
                     if response.headers.get("content-encoding", "identity").lower() != "identity":
                         raise UnsafeURL("Compressed responses are unsupported")
                     size = response.headers.get("content-length")
-                    if size and (not size.isdecimal() or int(size) > MAX_BYTES):
+                    if size and (not size.isascii() or not size.isdecimal() or len(size) > 20 or int(size) > max_bytes):
                         raise UnsafeURL("Response is too large")
                     content = bytearray()
                     async for chunk in response.aiter_raw():
-                        content.extend(chunk)
-                        if len(content) > MAX_BYTES:
+                        if len(content) + len(chunk) > max_bytes:
                             raise UnsafeURL("Response is too large")
+                        content.extend(chunk)
                     return httpx.Response(
                         response.status_code, headers=response.headers, content=bytes(content),
                         request=httpx.Request("GET", url),
