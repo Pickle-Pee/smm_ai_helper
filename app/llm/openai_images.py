@@ -13,6 +13,7 @@ import httpx
 from app.config import settings
 from app.llm import usage_observer
 from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_payload import reject_service_credentials
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm.telemetry import correlation_fields, safe_provider_id
 from app.services.safe_http import fetch_public
@@ -127,6 +128,7 @@ async def generate_image(
                 payload["quality"] = "standard"
 
         retries = 0 if staging else max(0, settings.HTTP_RETRIES)
+        reject_service_credentials(payload)
         client_options = {"trust_env": False} if staging else {}
         async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
             for attempt in range(retries + 1):
