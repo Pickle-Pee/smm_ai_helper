@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-co
 
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
+RUN python -m pip uninstall -y pip
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
