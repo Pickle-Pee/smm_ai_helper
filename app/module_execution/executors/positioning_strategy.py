@@ -8,6 +8,8 @@ semantic acceptance must still assess relevance and distinctness separately.
 
 import re
 
+from .numeric_quantity import has_numeric_quantity
+
 
 STRATEGY_SOURCE_ROLES = {
     "product": "product_identity",
@@ -377,6 +379,8 @@ def build_strategy_choices(
         # Existing executor numeric provenance rules still apply. Avoid creating
         # a known-invalid mixed strategic sentence from numbered product names.
         if len(text) > 4000 or any(char.isdigit() for char in text):
+            return
+        if prefer_specific and has_numeric_quantity(text):
             return
         item = {"text": text, "required_source_ids": sorted(set((*identity_dependencies, *identities)))}
         if item not in choices[name]:

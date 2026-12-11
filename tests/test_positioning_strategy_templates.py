@@ -263,6 +263,25 @@ def test_specific_proposals_bind_the_real_task_alternative_and_action_without_au
         assert not eligible_source("value_proposition", "product", ReviewEvidence("Exact user text", role))
 
 
+def test_requested_copy_count_is_not_offered_as_a_customer_action():
+    evidence = choice_evidence(
+        truth="Ремонт по предварительной записи.", product="Ремонт по предварительной записи.",
+        audience="Владельцы квартир, которым нужен мелкий ремонт",
+    )
+    requested_copy = "два варианта объявления"
+    evidence.update({
+        "evd_need": {"role": "customer_need", "text": "которым нужен мелкий ремонт"},
+        "evd_message": {"role": "business_message", "text": requested_copy},
+    })
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    for output in ("USP_directions", "message_hierarchy", "claim_risks"):
+        assert generation[output]
+        assert all(requested_copy not in choice["text"] for choice in generation[output])
+        assert all("evd_message" not in choice["required_source_ids"] for choice in generation[output])
+        assert any(requested_copy in choice["text"] for choice in historical[output])
+
+
 def test_task_from_audience_description_has_specific_choice_without_invalidating_old_receipt():
     from app.orchestration_runtime.claim_verification import review_contract
 

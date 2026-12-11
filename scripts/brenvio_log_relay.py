@@ -6,7 +6,11 @@ import time
 
 
 AUDIT = re.compile(
-    rb"INFO:brenvio\.security:(security_event event=[a-z_]+ outcome=(?:success|failure) http_status=[1-5][0-9]{2})"
+    rb"(?:INFO:brenvio\.security:|"
+    rb"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2},[0-9]{3} \[INFO\] brenvio\.security "
+    rb"request_id=(?:[a-f0-9]{32}|-) user_id=(?:[0-9]{1,19}|-) "
+    rb"agent_type=- expert_core_version=- tokens=- image_mode=-: )"
+    rb"(security_event event=[a-z_]+ outcome=(?:success|failure) http_status=[1-5][0-9]{2})"
 )
 BACKEND = re.compile(rb"\bbrenvio-backend(?:\[[0-9]+\])?: (?P<message>[^\n]*)(?:\n)?$")
 
@@ -24,7 +28,10 @@ def send(connection, target, packet):
 
 def main():
     with socket.socket(fileno=3) as incoming, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as output:
-        while packet := incoming.recv(65536):
+        while True:
+            packet = incoming.recv(65536)
+            if not packet:
+                continue
             entry = BACKEND.search(packet)
             audit = AUDIT.fullmatch(entry["message"]) if entry else None
             try:
