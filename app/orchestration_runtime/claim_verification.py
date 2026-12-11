@@ -237,8 +237,11 @@ anchor without being the same proposition (materials included and firing
 included are separate facts). Do not bundle units into one paragraph judgment.
 Where units are empty, use unit_id free and extract every material factual
 premise, including premises embedded in recommendations and hypotheses. Several
-atomic judgments may share an anchor. Cover the complete output with anchors;
-set atoms_complete false if you cannot account for every factual premise.
+atomic judgments may share an anchor. The selected anchors must cover every
+token of each output, including connective text. Use consecutive sentence
+anchors for full coverage when their verdicts suffice. When splitting a sentence
+into distinct judgments, include all its text with clause or token anchors.
+Set atoms_complete false if you cannot account for every factual premise.
 
 Use UNSUPPORTED for invented properties, CONTRADICTED for conflicts with supplied
 conditions, UNVERIFIABLE for unresolved scope, and CLEAR for grounded assertions

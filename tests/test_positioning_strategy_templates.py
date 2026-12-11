@@ -379,4 +379,19 @@ def test_positioning_comparison_keeps_owner_quote_and_separates_testable_questio
         assert {"evd_identity", "evd_truth", "evd_audience"} <= set(proposal["required_source_ids"])
         assert rejected_edition[output] in historical[output]
     comparison, = generation["differentiation"]
-    assert "в каком сообщении проще найти условие выбора" in comparison["text"]
+    assert "в каком сообщении проще найти подходящую для задачи возможность" in comparison["text"]
+
+
+def test_bound_offer_does_not_assume_purchase_or_delivery_terms():
+    terms = "Согласование дизайна с журналом изменений и ролями."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Руководители проектных команд")
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    previous = bound_offer_choices(evidence, statement_version=5)
+    for output in ("positioning_statement", "differentiation"):
+        proposal, = generation[output]
+        assert f"«{terms}»" in proposal["text"]
+        assert "условием получения" not in proposal["text"]
+        assert "Состав и условия помогают" not in proposal["text"]
+        assert previous[output] not in generation[output]
+        assert previous[output] in historical[output]

@@ -17,7 +17,7 @@ from .positioning_assurance import (
     supports_no_equipment_purchase,
 )
 from .intelligence_common import require_supported_numbers, supported_text
-from .positioning_strategy import BOUND_OFFER_OUTPUTS, bound_offer_choices, strategy_evidence
+from .positioning_strategy import BOUND_OFFER_OUTPUTS, CURRENT_BOUND_OFFER_VERSION, bound_offer_choices, strategy_evidence
 from .claim_support import assertion_support
 from .schemas import (
     PositioningOutput, PositioningWithoutAlternativeOutput, PositioningWithoutJobOutput,
@@ -432,7 +432,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
             evidence = strategy_evidence(local.values())
             choices = [bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
-                       for version in (3, 4, 5)]
+                       for version in range(3, CURRENT_BOUND_OFFER_VERSION + 1)]
             if statement.output_name == "positioning_statement":
                 choices.extend(bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
                                for version in (1, 2))

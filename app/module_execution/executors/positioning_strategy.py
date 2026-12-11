@@ -205,6 +205,7 @@ BOUND_OFFER_OUTPUTS = frozenset({
     "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
     "points_of_difference", "USP_directions", "category", "points_of_parity",
 })
+CURRENT_BOUND_OFFER_VERSION = 6
 
 
 def _numbered_positioning_choice(identity, truth, audience):
@@ -239,7 +240,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
     from .positioning_assurance import has_product_assurance
 
     if product != truth[1]:
-        if statement_version in (3, 4, 5):
+        if statement_version in (3, 4, 5, 6):
             return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
@@ -298,7 +299,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 statement_sources,
             ),
         }
-        if statement_version in (4, 5):
+        if statement_version in (4, 5, 6):
             # Quote the complete approved offer. A comparison axis describes what
             # to compare, and says nothing about the actual alternative.
             situation = f" в ситуации {_quoted(audience_need[1])}" if len(statement_sources) > len(audience_sources) else ""
@@ -326,7 +327,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                     audience_sources,
                 ),
             })
-            if statement_version == 5:
+            if statement_version in (5, 6):
                 proposed.update({
                     "value_proposition": (
                         f"Предлагаемая ценность для аудитории {audience_quote} — выбрать предложение, "
@@ -345,6 +346,23 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         "может ли читатель определить, какое условие из предложения ему подходит, "
                         "прежде чем обратиться. Сопоставить ответы после показа сообщений. "
                         f"Описание владельца: {offer_quote}",
+                        audience_sources,
+                    ),
+                })
+            if statement_version == 6:
+                proposed.update({
+                    "positioning_statement": (
+                        f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                        "Это описание владельца. "
+                        f"Гипотеза причины выбора — указанная возможность подходит для задачи аудитории{situation}. "
+                        "Проверить при сравнении с тем, как аудитория решает задачу сейчас.",
+                        statement_sources,
+                    ),
+                    "differentiation": (
+                        f"Для аудитории {audience_quote} предлагаем сравнить сообщение, которое сразу приводит "
+                        "описание владельца, с сообщением, которое начинает с задачи аудитории и затем приводит "
+                        "то же описание. Проверить, в каком сообщении проще найти "
+                        f"подходящую для задачи возможность. Описание владельца: {offer_quote}",
                         audience_sources,
                     ),
                 })
@@ -550,7 +568,7 @@ def build_strategy_choices(
     # predate the numbered proposal with independently supplied owner terms.
     legacy_numbered_fallback = not choices["positioning_statement"] and product and truth and product[1] != truth[1]
     if bound_offer and not whole_review_only:
-        current = bound_offer_choices(evidence, statement_version=5)
+        current = bound_offer_choices(evidence, statement_version=CURRENT_BOUND_OFFER_VERSION)
         legacy = bound_offer_choices(evidence)
         for name, choice in legacy.items():
             if name in current:
@@ -568,9 +586,10 @@ def build_strategy_choices(
             for name, choice in legacy.items():
                 if choice not in choices[name]:
                     choices[name].append(choice)
-            for name, choice in bound_offer_choices(evidence, statement_version=4).items():
-                if choice not in choices[name]:
-                    choices[name].append(choice)
+            for version in range(4, CURRENT_BOUND_OFFER_VERSION):
+                for name, choice in bound_offer_choices(evidence, statement_version=version).items():
+                    if choice not in choices[name]:
+                        choices[name].append(choice)
             for version in (1, 2):
                 previous = bound_offer_choices(evidence, statement_version=version).get("positioning_statement")
                 if previous and previous not in choices["positioning_statement"]:
