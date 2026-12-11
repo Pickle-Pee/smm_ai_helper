@@ -116,13 +116,22 @@ def synthetic_record(message, scope, saved):
     }
 
 
-def has_synthetic_record(message):
+def has_synthetic_record(message, *, mentor=False):
     saved = message.generation_context or {}
     proof = saved.get(SYNTHETIC_PROVENANCE)
     if not proof:
         return False
     context = {key: value for key, value in saved.items() if key != SYNTHETIC_PROVENANCE}
-    return proof == synthetic_record(message, saved.get("scope"), context)
+    expected = synthetic_record(message, saved.get("scope"), context)
+    if proof == expected:
+        return True
+    if not mentor:
+        return False
+    # A Mentor question can use an older saved strategy only if every approval
+    # in its attested corpus remains active and the saved execution is intact.
+    active = settings.WEB_WORKSPACE_STAGING_INPUT_SHA256
+    return any(prior and prior < active and proof == {**expected, "corpus": payload_digest(sorted(prior))}
+               for prior in settings.WEB_WORKSPACE_STAGING_PRIOR_MENTOR_CORPORA)
 
 
 def parse_scope(value):
@@ -159,7 +168,7 @@ async def require_scope(db, owner_id, value, *, lock=True):
     return message, brand
 
 
-async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None):
+async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False):
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
         if settings.WEB_USAGE_ENABLED or synthetic:
@@ -171,7 +180,7 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None)
             return
         saved = message.generation_context or {}
         if (saved.get("scope") != scope.model_dump(mode="json")
-                or not has_synthetic_record(message)
+                or not has_synthetic_record(message, mentor=mentor)
                 or saved.get("brand") != brand_fields(brand)
                 or not approved_synthetic_submission(scope, message.input_json, saved["brand"])):
             raise WorkspaceAccessChanged()
@@ -193,9 +202,9 @@ def usage_authority(scope):
 
 
 @contextmanager
-def workspace_provider(sessions, owner_id, scope, *, context=None):
+def workspace_provider(sessions, owner_id, scope, *, context=None, mentor=False):
     synthetic = live_staging_enabled()
-    check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context)
+    check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context, mentor=mentor)
     hooks = None
     if settings.WEB_USAGE_ENABLED:
         usage_scope = parse_scope(scope)

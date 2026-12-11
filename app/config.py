@@ -7,6 +7,7 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 BotScope = Literal["actor", "identity", "delivery"]
+StagingInputDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 _PLACEHOLDER_PREFIXES = ("your_", "change-me", "changeme", "replace-me", "test-", "fixture-", "offline-", "dummy-")
 _DEFAULT_PASSWORDS = {"password", "smm_pass", "postgres", "redis", "secret", "admin"}
 
@@ -41,7 +42,8 @@ class Settings(BaseSettings):
     WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()
     WEB_WORKSPACE_STAGING_PAYLOAD_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
     # No call or monetary allowance is implied by enabling staging.
-    WEB_WORKSPACE_STAGING_INPUT_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
+    WEB_WORKSPACE_STAGING_INPUT_SHA256: frozenset[StagingInputDigest] = frozenset()
+    WEB_WORKSPACE_STAGING_PRIOR_MENTOR_CORPORA: tuple[frozenset[StagingInputDigest], ...] = ()
     WEB_WORKSPACE_STAGING_TEXT_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)
     WEB_WORKSPACE_STAGING_IMAGE_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)
     WEB_WORKSPACE_STAGING_SPEND_LIMIT_MICROUSD: int | None = Field(default=None, gt=0, le=1_000_000_000)

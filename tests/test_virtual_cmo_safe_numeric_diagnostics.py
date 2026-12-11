@@ -275,6 +275,28 @@ def test_numeric_qualitative_fields_keep_original_reason_without_quote_probe(cap
     event, = events(caplog)
     assert event["reason"] is None and event["location"] == location
     assert event["selected_raw_exact"] == "not_checked"
+    assert event["qualitative"] == {"item_index": None if location == "text" else 0,
+                                    "quantity_form": "ascii_decimal"}
+
+
+@pytest.mark.parametrize("item,form", [
+    ("Неделя 2: " + PRIVATE.replace("123", "B"), "week_label_in_order"),
+    ("Week 3: ready materials", "week_label_out_of_order"),
+    ("Week 2: run 5 sessions", "ascii_decimal"),
+    ("Prepare ٣ sessions", "non_ascii_decimal"),
+    ("Prepare three sessions", "spelled_quantity"),
+])
+def test_roadmap_rejection_logs_form_without_text_or_acceptance(caplog, item, form):
+    model = IntelligenceModel()
+    model.change = lambda raw, data: raw["outputs"][0].update(
+        items=["Prepare the materials", item])
+    with pytest.raises(ExecutorOutputError) as caught:
+        asyncio.run(VirtualCMOExecutor(model_call=model).execute(replace(req(), expected_outputs=("roadmap",))))
+    assert caught.value.stage is OutputFailureStage.STATEMENT_SEMANTICS_INVALID
+    assert len(model.calls) == 1
+    event, = events(caplog)
+    assert event["qualitative"] == {"item_index": 1, "quantity_form": form}
+    assert item not in caplog.text
 
 
 def test_earlier_schema_failure_not_reclassified(caplog):

@@ -345,7 +345,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                                 "message": "Объясни предыдущий ответ",
                             }, brand=brand_fields(brand)),
                             *(synthetic_input_digest(approval_scope, "mentor_question", question)
-                              for question in ("Как проверить гипотезу?", "Иная задача")),
+                              for question in ("Как выбрать критерий?", "Иная задача")),
                         }
                     assert (await owner.post(path, json=payload)).status_code == 403
                     interpreter.assert_not_awaited()
@@ -438,6 +438,20 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             unreviewed = {**question, "question": "Unreviewed mentor question"}
                             assert (await owner.post(mentor + "/questions", json=unreviewed)).status_code == 403
                             mentor_model.assert_not_awaited()
+                            saved_admission = admission - {synthetic_input_digest(
+                                approval_scope, "mentor_question", "Как выбрать критерий?")}
+                            monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_PRIOR_MENTOR_CORPORA",
+                                                (frozenset(admission),))
+                            monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", saved_admission)
+                            revoked = {"question": "Иная задача", "request_key": question["request_key"][:-1] + "6"}
+                            assert (await owner.post(mentor + "/questions", json=revoked)).status_code == 403
+                            mentor_model.assert_not_awaited()
+                            added = synthetic_input_digest(approval_scope, "mentor_question", question["question"])
+                            monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", admission | {added})
+                            async with mvp_database() as db:
+                                source = await db.get(WorkspaceMessage, UUID(message_id))
+                                assert has_synthetic_record(source, mentor=True)
+                                assert not has_synthetic_record(source)
                         answer = await owner.post(mentor + "/questions", json=question)
                         assert answer.status_code == 200, answer.text
                         assert (await owner.post(mentor + "/questions", json=question)).json() == answer.json()
@@ -452,6 +466,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
                         assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
                         assert mentor_model.await_count == 2
+                        if live:
+                            monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", admission)
                 assert interpreter.await_count == 1
                 if live:
                     interpreter.side_effect = intent_model(IntentKind.CONVERSATION)

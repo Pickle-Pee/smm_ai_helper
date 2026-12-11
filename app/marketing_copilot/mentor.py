@@ -458,7 +458,8 @@ class CaseMentorService:
             coverage = None
             if self.structured_grounding:
                 catalog, coverage = prepare_evidence(packet, reply_format, quantity_check=structured_quantity_check)
-            boundary = (workspace_provider(self.sessions, actor.owner_id, actor) if isinstance(actor, WorkspaceScope)
+            boundary = (workspace_provider(self.sessions, actor.owner_id, actor, mentor=True)
+                        if isinstance(actor, WorkspaceScope)
                         else selected_brand_provider(actor, reference, sessions=self.sessions))
             with boundary:
                 if coverage is not None and coverage.factual_lookup:
