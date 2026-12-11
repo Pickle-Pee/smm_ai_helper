@@ -2,7 +2,9 @@ services:
   backend:
     environment:
       WEB_PRIVACY_ERASURE_JOURNAL: /var/lib/brenvio-privacy/erasure-journal
+      WEB_PRIVACY_ERASURE_MIRROR_SOCKET: /run/brenvio-privacy-mirror/journal.sock
     volumes:
+      - /run/brenvio-privacy-mirror:/run/brenvio-privacy-mirror:ro
       - ${BRENVIO_ERASURE_JOURNAL_DIRECTORY:?Set the independent erasure journal directory}:/var/lib/brenvio-privacy
 
   migrate:

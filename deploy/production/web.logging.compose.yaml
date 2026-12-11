@@ -1,0 +1,11 @@
+x-brenvio-logs: &brenvio-logs
+  syslog-address: unixgram:///run/brenvio-logs/docker.sock
+  cache-disabled: "true"
+
+services:
+  web:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-web

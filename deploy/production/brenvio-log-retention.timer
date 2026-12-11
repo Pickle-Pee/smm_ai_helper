@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply Brenvio journal retention daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=brenvio-log-retention.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Brenvio erasure journal durable mirror
+
+[Socket]
+ListenStream=/run/brenvio-privacy-mirror/journal.sock
+SocketUser=10001
+SocketGroup=10001
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

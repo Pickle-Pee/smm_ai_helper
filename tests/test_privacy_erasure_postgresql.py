@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import delete, select
 
 from app.auth_restore_fence import fence_restored_auth
@@ -17,7 +19,10 @@ from tests.postgresql_support import mvp_database
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-def test_erasure_removes_owned_account_and_reconciles_old_snapshot(mvp_database, configured, monkeypatch, tmp_path):
+@pytest.mark.parametrize("with_mirror", [False, True])
+def test_erasure_removes_owned_account_and_reconciles_old_snapshot(
+    mvp_database, configured, monkeypatch, tmp_path, with_mirror,
+):
     async def database():
         async with mvp_database() as db:
             yield db
@@ -28,6 +33,21 @@ def test_erasure_removes_owned_account_and_reconciles_old_snapshot(mvp_database,
     monkeypatch.setattr(settings, "WEB_PRIVACY_ERASURE_JOURNAL_KEY", SecretStr("local-privacy-journal-test-" * 2))
     monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path / "images"))
     email = f"erase-{uuid4().hex}@example.test"
+    socket_path = tmp_path / "mirror.sock"
+    if with_mirror:
+        monkeypatch.setattr(settings, "WEB_PRIVACY_ERASURE_MIRROR_SOCKET", str(socket_path))
+    records = []
+
+    async def record_erasure(reader, writer):
+        try:
+            record = await reader.read()
+            records.append(record)
+            writer.write(hashlib.sha256(record).hexdigest().encode("ascii") + b"\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
 
     async def run():
         async with mvp_database.begin() as db:
@@ -56,7 +76,16 @@ def test_erasure_removes_owned_account_and_reconciles_old_snapshot(mvp_database,
             assert (await browser.post(path, json={"confirm": True})).status_code == 503
             assert (await browser.get("/v2/auth/csrf")).status_code == 200
             journal.touch(mode=0o600)
-            erased = await browser.post(path, json={"confirm": True})
+            if with_mirror:
+                assert (await browser.post(path, json={"confirm": True})).status_code == 503
+                assert (await browser.get("/v2/auth/csrf")).status_code == 200
+                assert journal.read_bytes() == b""
+                server = await asyncio.start_unix_server(record_erasure, path=socket_path)
+                async with server:
+                    erased = await browser.post(path, json={"confirm": True})
+                assert records == [journal.read_bytes()]
+            else:
+                erased = await browser.post(path, json={"confirm": True})
             assert erased.status_code == 204, erased.text
             assert (await browser.get("/v2/auth/csrf")).status_code == 401
         assert not media.exists()

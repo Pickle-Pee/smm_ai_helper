@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import socket
 import stat
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,27 @@ _JOURNAL_RECORD_MAX_BYTES = 16 * 1024
 _MAX_PROJECTS = 128
 
 
+
+def _mirror_record(record: bytes) -> None:
+    path = settings.WEB_PRIVACY_ERASURE_MIRROR_SOCKET
+    if not path and settings.DEPLOYMENT_ENV != "production":
+        return
+    if not Path(path).is_absolute():
+        raise ErasureJournalUnavailable("Erasure journal mirror is unconfigured")
+    expected = hashlib.sha256(record).hexdigest().encode("ascii") + b"\n"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(35)
+            conn.connect(path)
+            conn.sendall(record)
+            conn.shutdown(socket.SHUT_WR)
+            with conn.makefile("rb") as stream:
+                acknowledged = stream.read(len(expected) + 1)
+    except OSError:
+        raise ErasureJournalUnavailable("Erasure journal mirror is unavailable") from None
+    if not hmac.compare_digest(expected, acknowledged):
+        raise ErasureJournalUnavailable("Erasure journal mirror did not confirm the record")
+
 def _journal(event=None, media_dirs=()):
     # Recovery and the application share this owner-only volume outside DB backups.
     # The release runtime is Linux, so no-follow and flock are available.
@@ -75,13 +97,21 @@ def _journal(event=None, media_dirs=()):
                 previous.setdefault((owner, datetime.fromisoformat(created)), set()).update(folders)
             except (TypeError, ValueError):
                 raise ErasureJournalUnavailable("Invalid erasure journal record") from None
-        if event is not None and (event not in previous or not set(media_dirs) <= previous[event]):
-            marker = json.dumps([event[0], event[1].isoformat(), sorted(media_dirs)],
+        if event is not None:
+            folders = set(media_dirs) | previous.get(event, set())
+            marker = json.dumps([event[0], event[1].isoformat(), sorted(folders)],
                                 separators=(",", ":")).encode("ascii")
             signature = hmac.new(key, marker, hashlib.sha256).hexdigest().encode("ascii")
-            journal.write(marker + b" " + signature + b"\n")
-            journal.flush()
-            os.fsync(descriptor)
+            record = marker + b" " + signature + b"\n"
+            if len(folders) > _MAX_PROJECTS or len(record) > _JOURNAL_RECORD_MAX_BYTES:
+                raise ErasureJournalUnavailable("Erasure journal record is too large")
+            # Confirm independent durability before the database commits. Retrying
+            # an already journaled event confirms coverage of the same identity and media.
+            _mirror_record(record)
+            if event not in previous or folders != previous[event]:
+                journal.write(record)
+                journal.flush()
+                os.fsync(descriptor)
         return previous
 
 

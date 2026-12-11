@@ -1,0 +1,41 @@
+x-brenvio-logs: &brenvio-logs
+  syslog-address: unixgram:///run/brenvio-logs/docker.sock
+  cache-disabled: "true"
+
+services:
+  backend:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-backend
+  worker:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-worker
+  bot:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-bot
+  migrate:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-migrate
+  db:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-db
+  redis:
+    logging: !override
+      driver: syslog
+      options:
+        <<: *brenvio-logs
+        tag: brenvio-redis
