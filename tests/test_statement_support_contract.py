@@ -45,14 +45,25 @@ def test_every_emitted_statement_schema_and_parser_agree(emitted_contract, local
     for name, definition in schema["$defs"].items():
         if "evidence_ids" not in definition.get("properties", {}):
             continue
-        statement_type = getattr(schemas, name, None) or getattr(intelligence_schemas, name)
+        keyed_market_output = name in {"MarketInterpretation", "MarketObservation"}
+        canonical_name = "MarketStatement" if keyed_market_output else name
+        statement_type = getattr(schemas, canonical_name, None) or getattr(intelligence_schemas, canonical_name)
         properties = definition["properties"]
         def literal(field):
             return field["const"] if "const" in field else field["enum"][0]
-        payload = dict(output_name=literal(properties["output_name"]), text="Synthetic finding",
-                       kind=literal(properties["kind"]), confidence="MEDIUM",
+        text = literal(schema["$defs"]["MarketObservationQuote"]) if name == "MarketObservation" else "Synthetic finding"
+        payload = dict(text=text, kind=literal(properties["kind"]), confidence="MEDIUM",
                        evidence_ids=[schema["$defs"].get("AllowedEvidenceId", {"enum": ["evd_unavailable"]})["enum"][0]] if local else [],
                        parent_claim_ids=[schema["$defs"].get("AllowedParentClaimId", {"enum": ["clm_unavailable"]})["enum"][0]] if parent else [])
+        if keyed_market_output or name == "CreatorStatement":
+            wire_outputs = schema["properties"]["outputs"]
+            assert "output_name" not in properties
+            assert wire_outputs["additionalProperties"] is False
+            assert set(wire_outputs["required"]) == set(wire_outputs["properties"])
+            output_name = wire_outputs["required"][0]
+        else:
+            output_name = literal(properties["output_name"])
+            payload["output_name"] = output_name
         if "items" in properties:
             payload["items"] = ["Synthetic priority"]
         if "numeric_context" in properties:
@@ -64,11 +75,12 @@ def test_every_emitted_statement_schema_and_parser_agree(emitted_contract, local
         assert validator.is_valid(payload) is ((local or parent) and (not local or available_local)
                                                 and (not parent or available_parent)
                                                 and (not parent_required or parent))
+        parsed_payload = dict(payload, output_name=output_name)
         if local or parent:
-            assert statement_type.model_validate_json(json.dumps(payload)).model_dump() == payload
+            assert statement_type.model_validate_json(json.dumps(parsed_payload)).model_dump() == parsed_payload
         else:
             with pytest.raises(ValidationError):
-                statement_type.model_validate_json(json.dumps(payload))
+                statement_type.model_validate_json(json.dumps(parsed_payload))
         # Strict-compatible anyOf objects preserve all inherited constraints.
         supports = [field for field, available in (("evidence_ids", available_local),
                                                   ("parent_claim_ids", available_parent)) if available]

@@ -148,6 +148,10 @@ class StrategySection(StrictDTO):
     numeric_context: list[Text] = Field(default_factory=list, max_length=3)
 
 
+class RoadmapSection(StrategySection):
+    items: list[Text] = Field(min_length=1, max_length=12)
+
+
 class Strategy(StrictDTO):
     strategic_diagnosis: StrategySection
     main_growth_constraint: StrategySection
@@ -155,7 +159,8 @@ class Strategy(StrictDTO):
     trade_offs: StrategySection
     resource_priorities: StrategySection
     strategic_bets: StrategySection
-    roadmap: StrategySection
+    roadmap: StrategySection | RoadmapSection
+    funnel_report: list[Text] = Field(default_factory=list, max_length=10, exclude_if=lambda value: not value)
     risks: StrategySection
     decision_triggers: StrategySection
     limitations: list[Text] = Field(default_factory=list, max_length=64)
@@ -287,7 +292,7 @@ class RunResponse(StrictDTO):
     status: RunStatus
     strategy: Strategy | None = None
     experiments: Experiments | None = None
-    details: list[Findings] = Field(default_factory=list, max_length=5)
+    details: list[Findings | Post] = Field(default_factory=list, max_length=6)
     evidence_coverage: Coverage | None = None
     limitations: list[Text] = Field(default_factory=list, max_length=64)
     failure: PublicFailure | None = None

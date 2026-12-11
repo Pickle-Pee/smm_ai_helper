@@ -1,0 +1,22 @@
+services:
+  staging-redis:
+    image: redis:8.4.10-alpine@sha256:964a825ecf0412f8fda013c6edb726f2d447ad3c283f5b25b8f523adcc01b5b1
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always",
+              "--maxmemory", "32mb", "--maxmemory-policy", "noeviction", "--aclfile", "/run/redis/users.acl"]
+    volumes:
+      - ${STAGING_REDIS_ACL_FILE:?Set the restricted staging Redis ACL file}:/run/redis/users.acl:ro
+    secrets: [redis-health-password]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis-health-password) redis-cli --user health PING"]
+
+  staging-backend:
+    environment:
+      REDIS_URL: ${STAGING_BACKEND_REDIS_URL:?Set the staging backend Redis URL}
+
+  staging-worker:
+    environment:
+      REDIS_URL: ${STAGING_WORKER_REDIS_URL:?Set the staging worker Redis URL}
+
+secrets:
+  redis-health-password:
+    file: ${STAGING_REDIS_HEALTH_PASSWORD_FILE:?Set the staging Redis health password file}

@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone
 
 from pydantic import ValidationError
-from sqlalchemy import String, and_, case, cast, exists, func, literal, select, text, union_all
+from sqlalchemy import String, and_, case, cast, exists, func, literal, or_, select, text, union_all
 from sqlalchemy.orm import aliased
 
 from app.models import Conversation, MarketingArtifact, MarketingRun, Message, OrchestrationPlanRecord, ProjectSession, Task, User
@@ -18,7 +18,9 @@ from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailabl
 from app.marketing_copilot.execution_store import RESPONSE, RETENTION, WORKFLOW_TYPE as RECEIPT_TYPE
 from app.marketing_copilot.mentor import COMPANION_TYPE, CaseMentorService, context_packet, explanation
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE as GRAPH_TYPE
+from app.services.workspace_execution import SCOPE_KEY
 from app.orchestration_runtime.errors import RuntimeContractError
+from app.services.telegram_brand_selection import require_generation_reference
 from app.workflows.schemas import RESULT_TYPES
 from app.workflows import quality as workflow_quality
 
@@ -38,6 +40,20 @@ def parse_public_id(value):
     if prefix in {"t", "c"} and int(identity) > (2**31 - 1 if prefix == "t" else 2**63 - 1):
         raise CopilotAPIError(404, "not_found")
     return {"g": "graph", "w": "workflow", "t": "task", "r": "receipt", "l": "legacy", "c": "conversation"}[prefix], identity
+
+
+def source_brand_reference(kind, source):
+    if kind == "graph":
+        return ((source.input_json or {}).get("telegram_brand") or {}).get("reference")
+    if kind in {"workflow", "receipt"}:
+        return (source.state_json or {}).get("web_brand_reference")
+    if kind == "task":
+        return source.web_brand_reference
+    return None
+
+
+def _archive_visibility(reference, proof):
+    return or_(reference.is_(None), reference["proof_key"].astext == proof)
 
 
 def short_text(value, limit=240):
@@ -97,7 +113,7 @@ class ProjectHistoryService:
         self.sessions, self.graph_reader, self.mentor = sessions, graph_reader, mentor
 
     @staticmethod
-    def projection(actor):
+    def projection(actor, *, archive_proof=None):
         """A single owner-filtered UNION, with no whole JSON/artifact payloads."""
         companion = aliased(MarketingRun)
         source_expr = companion.input_json["source_run_id"].astext
@@ -119,7 +135,8 @@ class ProjectHistoryService:
             func.greatest(MarketingRun.updated_at, latest.c.activity),
             and_(MarketingRun.status.in_(SUCCESS), plan_has_strategy),
         ).join(User, User.id == MarketingRun.user_id).outerjoin(latest, latest.c.source_id == MarketingRun.run_id).where(
-            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE)
+            User.telegram_id == actor, MarketingRun.workflow_type == GRAPH_TYPE,
+            MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True))
         workflow = select(literal("w:") + MarketingRun.run_id, literal("workflow"), MarketingRun.run_id,
             func.coalesce(func.nullif(func.left(MarketingRun.input_json["history_title"].astext, 200), ""),
                 literal("Маркетинговый проект — ") + func.coalesce(func.nullif(func.left(MarketingRun.input_json["product"].astext, 120), ""), "без названия")),
@@ -161,6 +178,11 @@ class ProjectHistoryService:
             func.coalesce(select(func.min(Message.created_at)).where(Message.user_id == Conversation.user_id).scalar_subquery(), Conversation.updated_at),
             Conversation.updated_at, literal(True)).where(
                 Conversation.user_id.op("~")(rf"^tg:{actor}:new:(0|[1-9][0-9]{{0,18}})$"))
+        if archive_proof is not None:
+            graph = graph.where(_archive_visibility(MarketingRun.input_json["telegram_brand"]["reference"], archive_proof))
+            workflow = workflow.where(_archive_visibility(MarketingRun.state_json["web_brand_reference"], archive_proof))
+            receipt = receipt.where(_archive_visibility(MarketingRun.state_json["web_brand_reference"], archive_proof))
+            task = task.where(_archive_visibility(Task.web_brand_reference, archive_proof))
         projected = union_all(graph, workflow, receipt, task, legacy, isolated).subquery()
         names = ("public_id", "source_type", "source_id", "title", "short_description", "status", "created_at", "last_activity_at", "resumable")
         base = select(*(column.label(name) for column, name in zip(projected.c, names))).subquery("source_history")
@@ -194,13 +216,25 @@ class ProjectHistoryService:
         return values
 
     async def recent(self, actor, *, limit=10, offset=0, source_type=None, status=None, query=None):
+        statement = self._recent_query(actor, limit, offset, source_type, status, query)
+        async with self.sessions() as session:
+            return await self._recent_page(session, statement, limit, offset)
+
+    @classmethod
+    async def recent_in_session(cls, session, actor, *, limit=10, offset=0, source_type=None, status=None, query=None,
+                                archive_proof=None):
+        statement = cls._recent_query(actor, limit, offset, source_type, status, query, archive_proof=archive_proof)
+        return await cls._recent_page(session, statement, limit, offset)
+
+    @classmethod
+    def _recent_query(cls, actor, limit, offset, source_type, status, query, *, archive_proof=None):
         if (type(actor) is not int or not 0 < actor < 2**63 or type(limit) is not int or not 1 <= limit <= 50
                 or type(offset) is not int or not 0 <= offset <= 10000
                 or source_type is not None and source_type not in SOURCE_TYPES
                 or status is not None and (not isinstance(status, str) or not re.fullmatch(r"[a-z_]{1,40}", status))
                 or query is not None and (not isinstance(query, str) or len(query) > 100)):
             raise CopilotAPIError(422, "invalid_request")
-        view = self.projection(actor)
+        view = cls.projection(actor, archive_proof=archive_proof)
         stmt = select(view)
         if source_type:
             stmt = stmt.where(view.c.source_type == source_type)
@@ -215,11 +249,18 @@ class ProjectHistoryService:
             # Prefix search only, on already bounded scalar titles. Escape SQL wildcards.
             prefix = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             stmt = stmt.where(view.c.title.ilike(prefix + "%", escape="\\"))
-        stmt = stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
-        async with self.sessions() as session:
-            rows = (await session.execute(stmt)).mappings().all()
-        return {"items": [self.metadata(row) for row in rows[:limit]],
+        return stmt.order_by(view.c.last_activity_at.desc(), view.c.public_id).offset(offset).limit(limit + 1)
+
+    @classmethod
+    async def _recent_page(cls, session, statement, limit, offset):
+        rows = (await session.execute(statement)).mappings().all()
+        return {"items": [cls.metadata(row) for row in rows[:limit]],
                 "next_offset": offset + limit if len(rows) > limit and offset + limit <= 10000 else None}
+
+    @staticmethod
+    async def conversation_messages(db, conversation, *, limit=50):
+        return (await db.scalars(select(Message).where(Message.user_id == conversation.user_id)
+                .order_by(Message.created_at.desc(), Message.id.desc()).limit(limit))).all()
 
     async def _selected(self, session, actor, public_id, *, lock=False):
         kind, identity = parse_public_id(public_id)
@@ -231,7 +272,8 @@ class ProjectHistoryService:
         else:
             query, table = select(MarketingRun).join(User).where(MarketingRun.run_id == identity,
                 User.telegram_id == actor, MarketingRun.workflow_type == {
-                    "graph": GRAPH_TYPE, "workflow": "marketing_mvp.v1", "receipt": RECEIPT_TYPE}[kind]), MarketingRun
+                    "graph": GRAPH_TYPE, "workflow": "marketing_mvp.v1", "receipt": RECEIPT_TYPE}[kind],
+                MarketingRun.input_json.has_key(SCOPE_KEY).is_not(True)), MarketingRun
         if lock:
             query = query.with_for_update(read=True, key_share=True, of=table)
         source = await session.scalar(query)
@@ -244,6 +286,10 @@ class ProjectHistoryService:
     async def authorize(self, session, actor, public_id, *, lock=False):
         """Lightweight owner check; optional key lock fences source deletion."""
         return await self._selected(session, actor, public_id, lock=lock)
+
+    async def generation_source(self, session, actor, public_id):
+        kind, source = await self.authorize(session, actor, public_id)
+        return await require_generation_reference(session, actor, source_brand_reference(kind, source))
 
     async def _graph_case(self, session, source):
         graph = self.mentor.graph if self.mentor is not None else self.graph_reader.graph if self.graph_reader is not None else None
@@ -342,8 +388,7 @@ class ProjectHistoryService:
                 except (ValidationError, KeyError, TypeError):
                     pass
             else:
-                rows = (await session.scalars(select(Message).where(Message.user_id == source.user_id)
-                    .order_by(Message.created_at.desc(), Message.id.desc()).limit(50))).all()
+                rows = await self.conversation_messages(session, source)
                 item["result"] = {"messages": [{"role": r.role, "text": r.text[:4000]} for r in reversed(rows)],
                                   "older_messages_omitted": len(rows) == 50}
             return item

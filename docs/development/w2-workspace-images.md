@@ -1,0 +1,9 @@
+# W2-B06 Web image generation
+
+The normal Workspace submit endpoint accepts an optional `image` object with `platform`, `use_case` and `variants`. An image submission sends revision 1, the 1–4000-character prompt and the Workspace request key. It uses the existing Workspace daily limit and same-key payload comparison. Enable it independently with `WEB_WORKSPACE_IMAGES_ENABLED=true` on a Web Workspace candidate.
+
+Admission in PostgreSQL commits the message, fixed workflow run, marketing job and claim marker together. The normal Redis lane only wakes the fixed worker. It scans PostgreSQL for recoverable work and retains the existing no-retry fence when a standalone image attempt might have reached a provider. The worker verifies the project's membership and frozen brand before work and at acceptance. The Web run uses a distinct workflow type and writes no Telegram deliveries.
+
+The existing request, thread and result reads report lifecycle state and a completed `IMAGE` snapshot. The saved representation includes the fixed-workflow run ID, image artifact identifiers, preset and dimensions. `GET /v2/messages/{message_id}/artifacts/{artifact_id}` returns a private, no-store PNG after validating project read access and the immutable snapshot. The API and worker share the existing private image volume. Web bytes use a hashed directory scoped to project and author. The Web API never exposes storage paths.
+
+The three PostgreSQL/Redis acceptance scenarios use a fake image brief and provider binary, a real fixed worker and the production storage and delivery adapter. They cover restarts without a Redis hint, stale brands, ambiguous expired claims, same-key duplicates, foreign and revoked access, and reads without provider work. Live image provider calls require separate authorization.

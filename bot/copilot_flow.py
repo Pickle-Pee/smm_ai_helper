@@ -11,7 +11,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from pydantic import ValidationError
 
 from bot import copilot_contracts as dto, copilot_rendering as render
-from bot.backend import ONBOARDING_REQUIRED
+from bot.backend import ONBOARDING_REQUIRED, WEB_BRAND_ERRORS
 from bot.copilot_client import CopilotClient, CopilotError, RUN_ID
 from bot.rendering import send_text, split_text
 
@@ -162,6 +162,7 @@ async def prompt_confirmation(message, state, pending, owned):
 
 
 ERRORS = {
+    **WEB_BRAND_ERRORS,
     "onboarding_required": ONBOARDING_REQUIRED,
     "presentation": "Не удалось обновить сообщение. Запрос ещё не отправлен. Повторите действие.",
     "unavailable": "Не удалось получить подтверждение сервера. Запрос мог быть принят. Кнопка «Повторить» восстановит сохранённый ответ с тем же ключом, если выполнение завершено. Статус стратегий доступен в /copilot_runs. Если исход неизвестен, повторная генерация автоматически не запускается.",
@@ -246,8 +247,9 @@ async def execute(message, actor, state, pending, *, processing_text=None):
         else:
             pending["phase"] = "rewrite"
             await save(state, pending, renew=True)
-            groups = ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
-                      for group in response.alternatives]
+            groups = (response.actions if response.code == "strategy_resources_unclear" else
+                      ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
+                       for group in response.alternatives])
             text = "Чтобы продолжить, пришлите уточнённый запрос:\n" + "\nИЛИ\n".join(groups)
             if any(k in {"budget", "traffic", "cpl", "cpc"} for group in response.alternatives for k in group):
                 text += "\nНапример: Рассчитай лиды при бюджете 10000 и CPL 500"

@@ -219,3 +219,31 @@ The pytest PostgreSQL fixtures executed `alembic upgrade head` before integratio
 checks. Existing deprecation warnings remain. Diff review covered versioned
 persistence, execution authorization, source scoping, complete claim acceptance,
 terminal barriers, lock/fencing behavior and unchanged production boundaries.
+
+### Required deliverables in Telegram strategy results
+
+The existing interpreter can identify a weekly roadmap, a ready-to-publish
+text post, and historical funnel calculations within a strategy request. The
+planner records the roadmap horizon and the server-computed funnel report
+in the compiled context, and adds a required Creator node for a requested
+post. The server validates the literal horizon excerpt and supports one to
+twelve weeks. Virtual CMO must return a distinct action for each requested
+week, and presentation numbers the actions. Telegram displays the accepted
+Creator headline, body and call to action.
+
+Funnel calculations use a single reported historical cohort. Costs and
+conversions distinguish leads, bookings, actual visits and sales. Missing or
+inconsistent inputs produce a named clarification. The report has its own
+presentation field and supplies no grounding claims to Virtual CMO.
+
+A required Market Analysis node completes after the quality gates accept
+an observation tied to a matching external source excerpt. The result
+identifies the source alongside the observation. Missing accepted
+observations use the existing blocked-run clarification. Standard strategies
+can still use optional research.
+
+Historical plan fingerprints and saved results retain their original
+shape. The run response accepts existing strategy sections and can also
+carry the expanded roadmap and the existing post representation. New
+strategies with these deliverables require the coordinated backend, worker
+and bot revision.

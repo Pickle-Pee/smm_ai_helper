@@ -7,6 +7,7 @@ from typing import Any, Dict
 
 from app.config import settings
 from app.llm.openai_text import chat as openai_chat
+from app.llm.staging_policy import StagingProviderDenied
 from app.prompts.assistant_prompts import QC_SYSTEM_PROMPT
 from app.services.assistant_normalizer import normalize_assistant_payload
 
@@ -59,6 +60,8 @@ async def qc_shorten(assistant_payload: Dict[str, Any]) -> Dict[str, Any]:
             max_output_tokens=700,
             response_format={"type": "json_object"},  # заставляем JSON-объект
         )
+    except StagingProviderDenied:
+        raise
     except Exception as e:
         log.error("qc_shorten: OpenAI call failed error_type=%s", type(e).__name__)
         return _fallback_from_raw(base, f"openai_call:{type(e).__name__}")

@@ -5,7 +5,9 @@ import json
 import httpx
 import pytest
 
+from app.agents.base import _default_temperature_for_model
 from app.config import settings
+from app.model_generation_policy import ModuleOutputBudget
 from app.module_execution import ModuleExecutorDispatcher
 from app.module_execution.executors import ExecutorOutputError
 from app.orchestration_runtime.composition import build_production_graph_runtime
@@ -42,6 +44,69 @@ def test_adapter_preserves_schema_bound_and_raw_text(monkeypatch):
     assert seen[0]["text"]["format"] == {"type": "json_schema", "name": "module_output", "strict": True, "schema": schema}
     assert seen[0]["max_output_tokens"] == 4000
     assert all(c.is_closed for c in clients)
+
+
+@pytest.mark.parametrize(
+    ("model", "market_effort", "review_effort", "expected_efforts"),
+    [("gpt-6-luna", "medium", "low", ("medium", "low", "low")),
+     ("gpt-6-luna", "low", "medium", ("low", "medium", "low")),
+     ("gpt-5.6-luna", "medium", "medium", ("low", "low", "low"))],
+)
+def test_role_effort_uses_same_model_and_keeps_both_request_caps(
+    monkeypatch, model, market_effort, review_effort, expected_efforts,
+):
+    posted = []
+
+    def respond(request):
+        posted.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": "completed", "output_text": "{}"})
+
+    install_transport(monkeypatch, respond)
+    monkeypatch.setattr(settings, "DEFAULT_TEXT_MODEL_HARD", model)
+    monkeypatch.setattr(settings, "GPT6_LUNA_MARKET_REASONING_EFFORT", market_effort)
+    monkeypatch.setattr(settings, "GPT6_LUNA_POSITIONING_VERIFIER_REASONING_EFFORT", review_effort)
+    monkeypatch.setattr(settings, "POSITIONING_DURABLE_VERIFICATION_ENABLED", True)
+    monkeypatch.setattr(settings, "RESPONSES_WORKFLOW_GOVERNANCE_ENABLED", True)
+    runtime = build_production_graph_runtime(queue=queue(), analyzer=analyzer())
+    assert runtime.service.positioning_verifier is not production_model_call
+
+    async def execute():
+        arguments = dict(instruction="a", text="b", response_schema={"type": "object"})
+        await production_model_call(**arguments, output_budget=ModuleOutputBudget.MARKET_ANALYSIS)
+        await runtime.service.positioning_verifier(**arguments)
+        await production_model_call(**arguments)
+
+    asyncio.run(execute())
+    assert [payload["model"] for payload in posted] == [model] * 3
+    assert [payload["reasoning"]["effort"] for payload in posted] == list(expected_efforts)
+    assert [payload["max_output_tokens"] for payload in posted] == [4000] * 3
+
+
+@pytest.mark.parametrize(("details", "value", "state"), [
+    ({}, None, "missing"),
+    ({"cached_tokens": 0}, 0, "reported_zero"),
+    ({"cached_tokens": 9}, 9, "reported"),
+    ({"cached_tokens": 13}, None, "unknown"),
+    ({"cached_tokens": True}, None, "unknown"),
+])
+def test_cached_usage_is_bounded_and_logged_separately(monkeypatch, caplog, details, value, state):
+    def respond(_):
+        return httpx.Response(200, json={"status": "completed", "output_text": "{}",
+            "usage": {"input_tokens": 12, "input_tokens_details": details, "output_tokens": 3,
+                      "output_tokens_details": {"reasoning_tokens": 1}}})
+
+    install_transport(monkeypatch, respond)
+    caplog.set_level("INFO", "app.llm.openai_text")
+    asyncio.run(production_model_call(instruction="example", text="example", response_schema={}))
+    event, = (r for r in caplog.records if getattr(r, "event", None) == "finished")
+    assert getattr(event, "cached_tokens", None) == value
+    assert event.cached_tokens_usage_state == state
+    assert event.reasoning_tokens == 1 and event.token_usage_state == "reported"
+
+
+def test_luna_as_light_model_does_not_get_legacy_sampling_default(monkeypatch):
+    monkeypatch.setattr(settings, "DEFAULT_TEXT_MODEL_LIGHT", "gpt-6-luna")
+    assert _default_temperature_for_model("gpt-6-luna") is None
 
 
 @pytest.mark.parametrize("mode,retryable", [

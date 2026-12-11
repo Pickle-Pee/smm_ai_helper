@@ -5,11 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation, paragraphs
 from app.marketing_copilot.mentor_contracts import MentorQuestion
 from app.module_registry import ModuleId
+from app.services import telegram_brand_selection as selection
 from tests.test_strategy_intelligence import run, valid_request, positioning
 
 
@@ -61,15 +63,34 @@ def case():
     ("Сравнивайте качество заявок по каналам.", True),
     ("Начните с текущего канала. Затем сравните качество заявок.", False),
 ])
-def test_mentor_enforces_new_format_before_saving_answer(reply, accepted):
-    question = MentorQuestion(request_key="format-change", question="Дай один совет одним предложением.")
+@pytest.mark.parametrize("lane", ["native", "selected", "revoked"])
+@pytest.mark.parametrize("question_text,single_action", [
+    ("Теперь ответь одним предложением.", False),
+    ("Дай один совет одним предложением.", True),
+])
+def test_mentor_enforces_new_format_before_saving_answer(
+    reply, accepted, lane, question_text, single_action, monkeypatch, caplog,
+):
+    question = MentorQuestion(request_key="format-change", question=question_text)
     model = AsyncMock(return_value=json.dumps({"focus": "verification", "paragraphs": [reply],
                                              "source_sections": ["verification"], "unknowns": []}))
     service = CaseMentorService(None, None, model_call=model)
     plan, saved = case()
-    service._claim_question = AsyncMock(return_value=context_packet(explanation("a" * 64, plan, saved),
-                                                                    [], [], question.question))
+    packet = context_packet(explanation("a" * 64, plan, saved), [], [], question.question)
+    reference = None if lane == "native" else {
+        "project_id": "fixture", "brand_version": 3, "proof_key": "link:fixture",
+    }
+    admission = AsyncMock(side_effect=selection.SelectionUnavailable() if lane == "revoked" else None)
+    monkeypatch.setattr(selection, "_recheck_generation_reference", admission)
+    service._claim_question = AsyncMock(return_value=(packet, reference))
     service._finish_question = AsyncMock()
+    if lane == "revoked":
+        with pytest.raises(selection.SelectionUnavailable):
+            asyncio.run(service.question(1, "a" * 64, question))
+        admission.assert_awaited_once()
+        model.assert_not_awaited()
+        assert service._finish_question.await_args.args[-1] is None
+        return
     if accepted:
         result = asyncio.run(service.question(1, "a" * 64, question))
         assert result.paragraphs == [reply]
@@ -78,10 +99,80 @@ def test_mentor_enforces_new_format_before_saving_answer(reply, accepted):
         with pytest.raises(ProviderUnavailable):
             asyncio.run(service.question(1, "a" * 64, question))
         assert service._finish_question.await_args.args[-1] is None
+        assert "Case Mentor answer rejected stage=requested_reply_format" in caplog.messages
     instruction = model.await_args.kwargs["instruction"]
     assert "Use exactly one sentence" in instruction
-    assert "State exactly one action the user can take" in instruction
-    assert "recommend one next action to resolve the uncertainty" in instruction
+    assert ("State exactly one action the user can take" in instruction) is single_action
+    assert ("recommend one next action to resolve the uncertainty" in instruction) is single_action
+    model.assert_awaited_once()
+    assert json.loads(model.await_args.kwargs["text"]) == packet
+    assert admission.await_count == (0 if lane == "native" else 1)
+
+
+@pytest.mark.parametrize("reply,accepted", [
+    ("Поставщик А берёт заказы от 100 единиц, о поставщике Б известен только регион.", True),
+    ("Поставщик А принимает заказы от 100 единиц, у поставщика Б указан лишь регион.", False),
+    ("Для поставщика А сохраните известное ограничение на партию, а для поставщика Б укажите только регион.", True),
+])
+def test_mentor_one_sentence_instruction_matches_whole_line_quantity_gate(reply, accepted, caplog):
+    question = MentorQuestion(
+        request_key="format-quantity",
+        question="Поставщик А берёт заказы от 100 единиц, о поставщике Б известен только регион. "
+                 "Обнови сравнение одним предложением, без пояснений.",
+    )
+    model = AsyncMock(return_value=json.dumps({"focus": "evidence", "paragraphs": [reply],
+                                             "source_sections": ["inputs"], "unknowns": []}))
+    service = CaseMentorService(None, None, model_call=model)
+    plan, saved = case()
+    service._claim_question = AsyncMock(return_value=(context_packet(explanation("b" * 64, plan, saved),
+                                                                    [], [], question.question), None))
+    service._finish_question = AsyncMock()
+    if accepted:
+        result = asyncio.run(service.question(1, "b" * 64, question))
+        assert result.paragraphs == [reply]
+        assert service._finish_question.await_args.args[-1] is result
+    else:
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(service.question(1, "b" * 64, question))
+        assert service._finish_question.await_args.args[-1] is None
+        assert "Case Mentor answer rejected stage=quantity_grounding" in caplog.messages
+    model.assert_awaited_once()
+    instruction = model.await_args.kwargs["instruction"]
+    assert "Copy the whole quantified line verbatim" in instruction
+    assert "current_question" in instruction and 'accepted_case section keyed "inputs"' in instruction
+    assert "a single verbatim excerpt answers the question on its own" in instruction
+    assert "Otherwise answer qualitatively" in instruction
+    assert json.loads(model.await_args.kwargs["text"])["current_question"] == question.question
+
+
+@pytest.mark.parametrize("formatted", [False, True])
+def test_mentor_provider_unknowns_match_the_requested_format(formatted, caplog):
+    prompt = "Что важно для проверки?"
+    if formatted:
+        prompt += " Ответь одним предложением, без пояснений."
+    question = MentorQuestion(request_key="format-scope", question=prompt)
+    wire = {"focus": "verification", "paragraphs": ["Проверьте качество заявок."],
+            "source_sections": ["verification"], "unknowns": ["Период ещё не определён."]}
+    model = AsyncMock(return_value=json.dumps(wire))
+    service = CaseMentorService(None, None, model_call=model)
+    plan, saved = case()
+    service._claim_question = AsyncMock(return_value=(context_packet(explanation("b" * 64, plan, saved),
+                                                                    [], [], question.question), None))
+    service._finish_question = AsyncMock()
+    if formatted:
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(service.question(1, "b" * 64, question))
+        assert service._finish_question.await_args.args[-1] is None
+    else:
+        result = asyncio.run(service.question(1, "b" * 64, question))
+        assert len(result.paragraphs) == 2
+        assert service._finish_question.await_args.args[-1] is result
+    validator = Draft202012Validator(model.await_args.kwargs["response_schema"])
+    assert validator.is_valid(wire) is not formatted
+    assert validator.is_valid({**wire, "unknowns": []})
+    if formatted:
+        assert "Case Mentor answer rejected stage=requested_reply_format" in caplog.messages
+    assert wire["unknowns"][0] not in caplog.text
     model.assert_awaited_once()
 
 

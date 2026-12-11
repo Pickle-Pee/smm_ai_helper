@@ -1,0 +1,17 @@
+[Unit]
+Description=Brenvio project log retention routing
+Requires=systemd-journald@brenvio-operations.socket systemd-journald@brenvio-security.socket
+After=systemd-journald@brenvio-operations.socket systemd-journald@brenvio-security.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /etc/brenvio/log-retention/brenvio_log_relay.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+Restart=on-failure

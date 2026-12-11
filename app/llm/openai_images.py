@@ -4,13 +4,22 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import time
+from uuid import uuid4
 from typing import Any, Dict, Optional
 
 import httpx
 
 from app.config import settings
+from app.llm import monetary_guard, usage_observer
+from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_payload import reject_service_credentials
+from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
+from app.llm.telemetry import correlation_fields, safe_provider_id
+from app.services.safe_http import fetch_public
 
 log = logging.getLogger(__name__)
+MAX_IMAGE_DOWNLOAD_BYTES = 16 * 1024 * 1024
 
 
 class ImageGenerationOutcomeUnknown(httpx.HTTPError):
@@ -27,11 +36,57 @@ def _is_verification_error(resp_text: str) -> bool:
     return "must be verified" in t and "verify organization" in t
 
 
-async def _download_image(url: str, timeout: httpx.Timeout) -> bytes:
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.get(url)
-        r.raise_for_status()
-        return r.content
+def _log_staging_result(response, model, started):
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    usage = data.get("usage") if isinstance(data, dict) else None
+    tokens = {name: usage.get(name) for name in ("input_tokens", "output_tokens")
+              if isinstance(usage, dict) and type(usage.get(name)) is int and usage[name] >= 0}
+    log.info("Staging image model=%s status=%s request_id=%s elapsed_ms=%d usage=%s",
+             model, response.status_code, safe_provider_id(response.headers.get("x-request-id"), "request"),
+             round((time.monotonic() - started) * 1000), tokens)
+
+
+async def _download_image(url: str) -> bytes:
+    response = await fetch_public(url, max_bytes=MAX_IMAGE_DOWNLOAD_BYTES, https_only=True, accept="image/*")
+    response.raise_for_status()
+    return response.content
+
+
+async def _observed_image_post(model, send, *, spend_payload=None):
+    call_id = uuid4().hex
+    observed = await usage_observer.started(call_id, "image", model, correlation_fields())
+    response = None
+    sent = False
+    spend_reserved = False
+    try:
+        if observed:
+            await check_provider_admission()
+        if spend_payload is not None and monetary_guard.required():
+            await monetary_guard.reserve(call_id, "image", spend_payload)
+            spend_reserved = True
+            await check_provider_admission()
+        sent = True
+        response = await send()
+        return response
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        sent = False
+        raise
+    finally:
+        if observed or spend_reserved:
+            status = response.status_code if response is not None else None
+            try:
+                data = response.json() if response is not None else None
+            except ValueError:
+                data = None
+            outcome = "unknown" if status is None or status == 408 or status >= 500 else (
+                "success" if response.is_success else "http_error")
+            if spend_reserved:
+                await monetary_guard.settle(call_id, status, data, sent=sent)
+            if observed:
+                await usage_observer.finished(call_id, status, data, sent=sent, outcome=outcome)
 
 
 async def generate_image(
@@ -52,13 +107,15 @@ async def generate_image(
 
     timeout = httpx.Timeout(settings.HTTP_TIMEOUT)
 
+    staging = live_staging_enabled()
+
     async def _call(model_to_use: str) -> bytes:
         payload: Dict[str, Any] = {
             "model": model_to_use,
             "prompt": prompt,
             "size": size,
         }
-        if user:
+        if user and not staging:
             payload["user"] = user
 
         if _is_gpt_image_model(model_to_use):
@@ -78,11 +135,30 @@ async def generate_image(
             else:
                 payload["quality"] = "standard"
 
-        retries = max(0, settings.HTTP_RETRIES)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        retries = 0 if staging else max(0, settings.HTTP_RETRIES)
+        reject_service_credentials(payload)
+        client_options = {"trust_env": False} if staging else {}
+        async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
             for attempt in range(retries + 1):
+                await check_provider_admission()
                 try:
-                    resp = await client.post(url, headers=headers, json=payload)
+                    if staging:
+                        request = client.build_request("POST", url, headers=headers, json=payload)
+                        reservation = await reserve_staging_post(url, payload, len(request.content))
+                        await check_provider_admission()
+                        started = time.monotonic()
+                        try:
+                            log_staging_post(request, reservation)
+                            resp = await _observed_image_post(model_to_use, lambda: client.send(request))
+                        except httpx.TransportError:
+                            log.warning("Staging image response unknown model=%s", model_to_use)
+                            raise
+                        _log_staging_result(resp, model_to_use, started)
+                        await record_staging_response(resp, reservation)
+                    else:
+                        resp = await _observed_image_post(
+                            model_to_use, lambda: client.post(url, headers=headers, json=payload), spend_payload=payload,
+                        )
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
                     # These failures occur before the request can be sent.
                     if attempt == retries:
@@ -104,11 +180,13 @@ async def generate_image(
             item = resp.json()["data"][0]
             if "b64_json" in item:
                 image = base64.b64decode(item["b64_json"], validate=True)
+            elif not staging:
+                image = await _download_image(item["url"])
             else:
-                image = await _download_image(item["url"], timeout=timeout)
+                image = b""
             if image:
                 return image
-        except (ValueError, TypeError, LookupError, httpx.HTTPError):
+        except (ValueError, TypeError, LookupError, OSError, httpx.HTTPError):
             pass
         raise ImageGenerationOutcomeUnknown("Provider did not return a usable image")
 
@@ -117,7 +195,7 @@ async def generate_image(
     except httpx.HTTPStatusError as exc:
         response = exc.response
         fallback_model = settings.FALLBACK_IMAGE_MODEL.strip()
-        if (fallback_model and fallback_model != model and response.status_code == 403
+        if (not staging and fallback_model and fallback_model != model and response.status_code == 403
                 and _is_verification_error(response.text)):
             log.warning("Falling back to %s because org is not verified for %s", fallback_model, model)
             return await _call(fallback_model)

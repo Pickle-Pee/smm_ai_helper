@@ -19,7 +19,7 @@ class StoredNumericContext(NumericContext):
 class StrategyClaim(StrictOutput):
     model_config = ConfigDict(**{**StrictOutput.model_config, "str_strip_whitespace": False})
     summary: Text
-    items: list[ShortText] = Field(min_length=1, max_length=3)
+    items: list[ShortText] = Field(min_length=1, max_length=12)
     numeric_context: list[StoredNumericContext] = Field(default_factory=list, max_length=3)
 
 

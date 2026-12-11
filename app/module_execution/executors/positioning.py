@@ -17,6 +17,7 @@ from .positioning_assurance import (
     supports_no_equipment_purchase,
 )
 from .intelligence_common import require_supported_numbers, supported_text
+from .positioning_strategy import BOUND_OFFER_OUTPUTS, CURRENT_BOUND_OFFER_VERSION, bound_offer_choices, strategy_evidence
 from .claim_support import assertion_support
 from .schemas import (
     PositioningOutput, PositioningWithoutAlternativeOutput, PositioningWithoutJobOutput,
@@ -260,6 +261,8 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             data["positioning_strategy_selection_usage"] = (
                 "For every output except offer and RTB select text mode STRATEGY and its request-scoped key. "
                 "The server renders the exact proposed text and binds its required sources. Never paraphrase. "
+                "For JTBD_frame, prefer a practical task tied to the supplied situation and product "
+                "over a choice that only repeats the audience description. "
                 "Offer and RTB require SOURCE keys preserving complete owner conditions. "
                 "Assess the actual proposals for usefulness; membership alone is not semantic acceptance.")
         else:
@@ -300,7 +303,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             aliases = {key: value for key, value in aliases.items() if value not in product_literals}
             if aliases:
                 data["positioning_source_assertions"] = {
-                    "usage": "For a quoted SOURCE assertion, select its key from the schema enum. "
+                    "usage": "For a SOURCE assertion listed here, select its key from the schema enum. "
                              "The key represents the entire mapped text and requires its actual citation.",
                     "values": aliases,
                 }
@@ -425,13 +428,29 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if statement.output_name in PRODUCT_OUTPUTS:
             if not any(local[e].input_key in PRODUCT_CATEGORIES for e in statement.evidence_ids):
                 raise StatementSemanticsError(SemanticRule.PRODUCT_CLAIM_REQUIRES_TRUTH)
-        require_supported_numbers(statement.text, supported_text(statement, local, parents))
-        if statement.output_name == "RTB" or has_product_assurance(statement.text):
+        matching_bound_offer = False
+        if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
+            evidence = strategy_evidence(local.values())
+            choices = [bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
+                       for version in range(3, CURRENT_BOUND_OFFER_VERSION + 1)]
+            if statement.output_name == "positioning_statement":
+                choices.extend(bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
+                               for version in (1, 2))
+            matching_bound_offer = any(choice and statement.text == choice["text"]
+                                       and set(choice["required_source_ids"]).issubset(statement.evidence_ids)
+                                       for choice in choices)
+        if not matching_bound_offer:
+            require_supported_numbers(statement.text, supported_text(statement, local, parents))
+        if statement.output_name == "RTB" or _ASSURANCE.search(statement.text):
             proof = statement.model_copy(update={
                 "evidence_ids": [e for e in statement.evidence_ids if local[e].input_key in PRODUCT_CATEGORIES],
                 "parent_claim_ids": [],
             })
-            if not any(statement.text in source for source in supported_text(proof, local, parents)):
+            owner_sources = supported_text(proof, local, parents)
+            needs_quote = statement.output_name == "RTB" or has_product_assurance(
+                statement.text, product_sources=owner_sources,
+            )
+            if needs_quote and not any(statement.text in source for source in owner_sources):
                 rule = (SemanticRule.RTB_QUOTE_REQUIRED if statement.output_name == "RTB"
                         else SemanticRule.PRODUCT_ASSURANCE_SUPPORT_REQUIRED)
                 raise StatementSemanticsError(rule)

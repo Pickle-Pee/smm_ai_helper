@@ -66,6 +66,14 @@ def analyzer():
     }])))
 
 
+def encode_module_fixture(result, kwargs):
+    if kwargs["response_schema"]["properties"]["outputs"]["type"] == "object":
+        result["outputs"] = {statement["output_name"]: {
+            key: value for key, value in statement.items() if key != "output_name"
+        } for statement in result["outputs"]}
+    return json.dumps(result)
+
+
 class FakeModel:
     def __init__(self, mutate=None, use_parents=False):
         self.calls = []
@@ -73,6 +81,9 @@ class FakeModel:
         self.use_parents = use_parents
 
     async def __call__(self, **kwargs):
+        return encode_module_fixture(self.result(**kwargs), kwargs)
+
+    def result(self, **kwargs):
         self.calls.append(kwargs)
         data = json.loads(kwargs["text"])
         local = data["local_evidence"]
@@ -92,7 +103,7 @@ class FakeModel:
             result["post"] = {"headline": "Plan your next post", "body": "Use the supplied product to prepare your content.", "cta": "Learn more"}
         if self.mutate:
             self.mutate(result, data)
-        return json.dumps(result)
+        return result
 
 
 def dispatch(req, model=None, site=None):
@@ -279,6 +290,57 @@ def test_positioning_uses_competitor_lineage_and_clamps_to_weakest_parent():
     assert all(item["confidence"] == "LOW" for item in result.payload["outputs"])
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_creator_provider_contract_requires_exact_named_deliverables(missing):
+    from jsonschema import Draft202012Validator
+
+    expected = ("CTA", "creative_strategy")
+
+    class CreatorModel(FakeModel):
+        async def __call__(self, **kwargs):
+            payload = json.loads(await super().__call__(**kwargs))
+            validator = Draft202012Validator(kwargs["response_schema"])
+            assert validator.is_valid(payload)
+            if missing:
+                payload["outputs"].pop("CTA")
+                assert not validator.is_valid(payload)
+            else:
+                extra = {**payload["outputs"], "hooks": payload["outputs"]["CTA"]}
+                assert not validator.is_valid({**payload, "outputs": extra})
+                repeated_name = {**payload["outputs"]["CTA"], "output_name": "creative_strategy"}
+                assert not validator.is_valid({**payload, "outputs": {**payload["outputs"], "CTA": repeated_name}})
+            return json.dumps(payload)
+
+    invocation = request(ModuleId.CREATOR, outputs=expected)
+    if missing:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(invocation, CreatorModel())
+    else:
+        result = dispatch(invocation, CreatorModel())
+        assert tuple(row["output_name"] for row in result.payload["outputs"]) == expected
+        assert set(result.payload["post"]) == {"headline", "body", "cta"}
+
+
+def test_creator_provider_contract_rejects_observation_as_a_creative_choice():
+    from jsonschema import Draft202012Validator
+
+    class ModelReturningAnObservation(FakeModel):
+        async def __call__(self, **kwargs):
+            payload = json.loads(await super().__call__(**kwargs))
+            validator = Draft202012Validator(kwargs["response_schema"])
+            concept = payload["outputs"]["concepts"]
+            for kind in ("INFERENCE", "HYPOTHESIS", "RECOMMENDATION"):
+                concept["kind"] = kind
+                assert validator.is_valid(payload)
+            concept["kind"] = "OBSERVATION"
+            assert not validator.is_valid(payload)
+            return json.dumps(payload)
+
+    invocation = request(ModuleId.CREATOR, outputs=("concepts",))
+    with pytest.raises(ExecutorOutputError):
+        dispatch(invocation, ModelReturningAnObservation())
+
+
 def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     positioning = dispatch(request(ModuleId.POSITIONING))
     upstream = (UpstreamExecutionResult(producer_node_id="positioning", result=positioning),)
@@ -287,6 +349,45 @@ def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     assert result.payload["post"]["body"]
     assert all(c.lineage_type is ClaimLineageType.DERIVES for c in result.normalized_result.claims)
     assert "image_id" not in json.dumps(dict(result.payload["post"]))
+
+
+@pytest.mark.parametrize("invalid", [None, "missing", "unknown_audience", "duplicate_audience", "duplicate_text"])
+def test_creator_requires_distinct_grounded_messages_without_changing_persisted_post(invalid):
+    from app.marketing_orchestrator.strategy import AUDIENCE_MESSAGE_COUNT
+    from app.marketing_copilot.presentation import module_presentation
+
+    audiences = ("Families with photo archives", "Local history clubs")
+    messages = ["Digitize the negatives in your family archive.", "Preserve your club's photo negatives."]
+    facts = tuple(f if f.label != "target_or_target_hypothesis"
+                  else replace(f, value="; ".join(audiences)) for f in facts_for_module(ModuleId.CREATOR))
+    facts += (fact(AUDIENCE_MESSAGE_COUNT, 2),)
+
+    def variants(result, data):
+        assert AUDIENCE_MESSAGE_COUNT not in {row["input_key"] for row in data["local_evidence"]}
+        result["post"]["body"] = [{"audience": audience, "text": text}
+                                  for audience, text in zip(audiences, messages, strict=True)]
+        if invalid == "missing":
+            result["post"]["body"].pop()
+        elif invalid == "unknown_audience":
+            result["post"]["body"][1]["audience"] = "Corporate collectors"
+        elif invalid == "duplicate_audience":
+            result["post"]["body"][1]["audience"] = audiences[0]
+        elif invalid == "duplicate_text":
+            result["post"]["body"][1]["text"] = messages[0]
+
+    model = FakeModel(mutate=variants)
+    req = request(ModuleId.CREATOR, facts=facts)
+    if invalid:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+        return
+    created = dispatch(req, model)
+    wire_body = model.calls[0]["response_schema"]["$defs"]["TextPost"]["properties"]["body"]
+    assert wire_body["minItems"] == wire_body["maxItems"] == 2
+    assert len(model.calls) == 1
+    post = module_presentation(created)
+    assert post.body == "\n\n".join(f"{audience}\n{text}"
+                                    for audience, text in zip(audiences, messages, strict=True))
 
 
 def test_creator_cannot_omit_lineage_when_upstream_supplies_required_context():

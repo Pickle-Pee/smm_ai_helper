@@ -18,11 +18,18 @@ from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
 from app.services.job_persistence_service import JobPersistenceService
+from app.services.telegram_brand_selection import require_generation_reference
+from app.services.workspace_execution import SCOPE_KEY, require_scope
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.module_execution import ModuleExecutionRequest, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
+from app.module_execution.executors.market_analysis import market_observation_sources
+from app.module_execution.executors.virtual_cmo import qualified_lead_definition_delivered, weekly_measurement_delivered
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
-from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
+from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, EvaluationBatch
+from app.marketing_orchestrator.strategy import (
+    LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING, requested_lead_definition, weekly_measurement_requested,
+)
 from app.module_registry import ModuleId, ModuleResultStatus
 from .compiler import validate_compiled_plan
 from .contracts import ARTIFACT_SCHEMA, JOB_KIND, WORKFLOW_TYPE, GraphWorkItem, artifact_key, module_job_id, validate_identity, optional, hard_predecessors, CompiledExecutionPlanV2
@@ -117,7 +124,7 @@ class GraphExecutionService:
         validate_compiled_plan(plan, self.executors)
         return row.revision, plan
 
-    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan):
+    async def start_compiled_run(self, *, owner_id: int, run_id: str, plan, telegram_brand=None, workspace_scope=None):
         # Caller owns authorization. Revalidate before opening any DB session.
         validate_identity(run_id, 1, "start")
         if type(owner_id) is not int or owner_id <= 0:
@@ -126,13 +133,24 @@ class GraphExecutionService:
         plan = plan_from_json(raw)
         validate_compiled_plan(plan, self.executors)
         async with self.sessions() as session, session.begin():
-            if await session.get(User, owner_id) is None:
+            owner = await session.get(User, owner_id)
+            if owner is None:
                 raise RuntimeContractError("owner not found")
+            if workspace_scope is not None:
+                if telegram_brand is not None:
+                    raise RuntimeContractError("graph must use only one channel")
+                await require_scope(session, owner_id, workspace_scope)
+            if telegram_brand is not None:
+                if owner.telegram_id != telegram_brand["actor"]:
+                    raise RuntimeContractError("Telegram actor does not own graph")
+                await require_generation_reference(session, owner.telegram_id, telegram_brand["reference"])
             # ON CONFLICT waits for concurrent start, then exact identity is checked.
             created = await session.scalar(insert(MarketingRun).values(
                 run_id=run_id, user_id=owner_id, workflow_type=WORKFLOW_TYPE, status="queued",
                 input_json={
                     "history_title": history_title(plan),
+                    **({"telegram_brand": telegram_brand} if telegram_brand else {}),
+                    **({SCOPE_KEY: workspace_scope} if workspace_scope is not None else {}),
                     **({"positioning_verification": VERIFICATION_OPERATION}
                        if self.positioning_verifier is not None else {}),
                     **({"responses_retry": new_policy(len(plan.nodes), self.responses_output_budget)}
@@ -151,7 +169,8 @@ class GraphExecutionService:
                 await session.flush()
             else:
                 _, existing = await self._plan(session, run_id)
-                if plan != existing:
+                if (plan != existing or run.input_json.get("telegram_brand") != telegram_brand
+                        or run.input_json.get(SCOPE_KEY) != workspace_scope):
                     raise StartIdentityConflict("run identity has a different plan")
             wake = await self._advance_locked(session, run)
         await self._wake(wake)
@@ -237,7 +256,15 @@ class GraphExecutionService:
         limitations.extend({"code": "optional_node_failed", "node_id": n.node_id,
                             "reason": jobs[n.node_id].error if jobs[n.node_id].error in safe_codes else "execution_invalid"}
                            for n in failures)
-        from app.module_registry import ModuleId
+        for node in plan.nodes:
+            if node.node_id not in accepted or node.module_id is not ModuleId.VIRTUAL_CMO:
+                continue
+            result = accepted[node.node_id].normalized_result
+            if requested_lead_definition(node.context_packet) and not qualified_lead_definition_delivered(result):
+                limitations.append({"code": LEAD_DEFINITION_MISSING, "node_id": node.node_id})
+            if (weekly_measurement_requested(node.objective, node.context_packet)
+                    and not weekly_measurement_delivered(result)):
+                limitations.append({"code": WEEKLY_MEASUREMENT_MISSING, "node_id": node.node_id})
         competitors = [n for n in plan.nodes if n.module_id is ModuleId.COMPETITOR_ANALYSIS]
         successful = sum(n.node_id in accepted for n in competitors)
         if competitors and all(n.node_id in accepted or n in failures for n in competitors) and successful == 1:
@@ -268,7 +295,9 @@ class GraphExecutionService:
                 wake.append(job_id)
         failed_optional = sum(optional(n) and n.node_id in jobs and jobs[n.node_id].status is JobStatus.FAILED for n in plan.nodes)
         complete = len(accepted) + failed_optional == len(plan.nodes)
-        run.status = ("completed_with_limitations" if failed_optional else "completed") if complete else (
+        missing_deliverable = any(item["code"] in {LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING}
+                                  for item in (coverage or {}).get("limitations", ()))
+        run.status = ("completed_with_limitations" if failed_optional or missing_deliverable else "completed") if complete else (
             "running" if any(j.status is JobStatus.RUNNING for j in jobs.values()) else "queued")
         if complete:
             run.error = None
@@ -286,6 +315,8 @@ class GraphExecutionService:
         """
         anchor = await session.scalar(select(Job.job_id).where(
             Job.marketing_run_id == run.run_id, Job.kind == JOB_KIND).order_by(Job.job_id).limit(1))
+        if SCOPE_KEY in run.input_json:
+            return
         actor = await session.scalar(select(User.telegram_id).where(User.id == run.user_id))
         if anchor is None or actor is None:
             return
@@ -343,7 +374,8 @@ class GraphExecutionService:
             record_attempt(session, job.job_id, lease.claim_token)
             run.status, run.current_step = "running", job.workflow_step
             # Revision comes from immutable routing, validated before external I/O.
-            return GraphWorkItem(job.job_id, run.run_id, 1, job.workflow_step, lease.claim_token, lease.attempts)
+            return GraphWorkItem(job.job_id, run.run_id, 1, job.workflow_step, lease.claim_token, lease.attempts,
+                                 run.input_json.get("telegram_brand"), run.input_json.get(SCOPE_KEY), run.user_id)
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.claim_token)
@@ -394,11 +426,13 @@ class GraphExecutionService:
                                 response_text=None, payload=None):
         # Lock run -> lease -> Job before reserving or storing private state.
         names = ("provider_call_id", "graph_attempt_id", "graph_attempt", "module_execution_id",
-                 "node_id", "model", "schema_fingerprint", "max_output_tokens", "retry_owner", "retry_decision")
+                 "node_id", "model", "schema_fingerprint", "max_output_tokens", "reasoning_effort",
+                 "retry_owner", "retry_decision")
         if finished:
             names += ("outcome", "outcome_unknown", "status", "request_id", "response_id", "incomplete_reason", "failure_reason",
                       "usage_state", "token_usage_state", "input_tokens", "output_tokens", "reasoning_tokens",
-                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state", "duration_ms", "http_status")
+                      "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state",
+                      "cached_tokens", "cached_tokens_usage_state", "duration_ms", "http_status")
         receipt = {name: fields[name] for name in names if name in fields}
         async with self.sessions() as session, session.begin():
             active = await self._active(session, item)
@@ -542,11 +576,18 @@ class GraphExecutionService:
             node = next(n for n in plan.nodes if n.node_id == item.node_id)
             if not self._ready(plan, node, jobs, accepted):
                 raise RuntimeContractError("dependency barrier is not satisfied")
+            if SCOPE_KEY in run.input_json:
+                await require_scope(session, run.user_id, run.input_json[SCOPE_KEY])
             expected_quality = evaluate_result(item.job_id, result, self._upstream(plan, node, accepted))
             if (result.module_id is not node.module_id or quality != expected_quality
                     or not fully_accepted(result, quality["accepted_result_ids"], quality["accepted_claim_ids"])
                     or result.normalized_result.module_status is ModuleResultStatus.BLOCKED):
                 raise RuntimeContractError("result is not accepted")
+            if (isinstance(plan, CompiledExecutionPlanV2) and node.module_id is ModuleId.MARKET_ANALYSIS
+                    and not optional(node) and not market_observation_sources(result.normalized_result)):
+                await self._terminal(session, run, job, lease, "external_observation_missing", blocked=True,
+                                     reasons=(BlockingReason.MISSING_BLOCKING_INPUT.value,))
+                return False
             if self._verification_required(run, job):
                 row = await session.get(PositioningVerification, item.job_id)
                 if (row is None or row.state != "verified"

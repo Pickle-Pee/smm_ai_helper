@@ -6,10 +6,9 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.config import settings
+from app.redis_keys import FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
 
 log = logging.getLogger(__name__)
-FIXED_WAKEUP_KEY = "smm:marketing:wakeups:v1"
-GRAPH_WAKEUP_KEY = "smm:orchestration:wakeups:v1"
 
 
 class RedisWakeups:

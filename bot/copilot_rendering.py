@@ -34,6 +34,8 @@ FIELDS = {
     "competitor_or_category_scope": "Пришлите ссылку на конкурента и укажите её роль кнопкой.",
     "one_competitor_url": "Пришлите одну ссылку на конкурента и укажите её роль кнопкой.",
     "up_to_three_valid_competitor_urls": "Пришлите до трёх ссылок на конкурентов и укажите их роли кнопками.",
+    "external_research_source": "Пришлите ссылку на конкурента или источник о рынке и выберите её роль кнопкой.",
+    "market_research_source": "Пришлите источник о рынке и выберите его роль кнопкой.",
     "budget": "Какой бюджет?",
     "cpl": "Какова стоимость одного лида?",
     "cpc": "Какова стоимость одного клика?",
@@ -46,6 +48,12 @@ ALIASES = {"target_or_target_hypothesis": "target", "target_segment": "target",
 TOPICS = dict(zip(
     "competitor_set direct_competitors indirect_competitors substitutes observable_positioning offers proof strengths weaknesses patterns contradictions market_gaps differentiation_hypotheses category frame_of_reference target demand_context JTBD_frame value_proposition differentiation points_of_parity points_of_difference RTB positioning_statement USP_directions offer message_hierarchy claim_risks validation_plan market_definition category_structure market_size_if_supported demand_drivers demand_barriers segments segment_attractiveness JTBD CEP alternatives audience_findings market_opportunities white_spaces research_gaps".split(),
     ["Конкуренты", "Прямые конкуренты", "Косвенные конкуренты", "Заменители", "Наблюдаемое позиционирование", "Предложения", "Подтверждения", "Сильные стороны", "Слабые стороны", "Закономерности", "Противоречия", "Пробелы рынка", "Гипотезы отличий", "Категория", "Контекст выбора", "Аудитория", "Контекст спроса", "Задача клиента", "Ценность", "Отличия", "Общие черты", "Отличительные черты", "Основания доверия", "Позиционирование", "Направления УТП", "Предложение", "Иерархия сообщений", "Риски утверждений", "План проверки", "Определение рынка", "Структура категории", "Оценка размера рынка", "Драйверы спроса", "Барьеры спроса", "Сегменты", "Привлекательность сегментов", "Задачи клиентов", "Ситуации покупки", "Альтернативы", "Наблюдения об аудитории", "Возможности рынка", "Свободные ниши", "Пробелы исследования"], strict=True))
+BLOCKED_CONTEXT_MESSAGES = {
+    "No cited external observation was accepted for the requested market research.":
+        "По предоставленным источникам не удалось подтвердить наблюдение о рынке.",
+}
+
+
 TRANSLATIONS = {
     "Additional context or an accessible source is required.": "Нужны дополнительные сведения или доступный источник.",
     "Review the supplied context and sources, then submit a new request key.": "Проверьте сведения и источники, затем начните новый запрос: /new",
@@ -60,6 +68,7 @@ TRANSLATIONS = {
     "Experiments are temporarily disabled.": "План экспериментов временно не формируется: эта часть отключена на время доработки. Позиционирование и стратегия сформированы как обычно.",
     "An optional result is unavailable.": "Один из дополнительных результатов недоступен.",
     "Evidence coverage is limited.": "Исследование охватывает не все источники.",
+    "The requested qualified lead definition is missing.": "В результате нет запрошенного определения квалифицированной заявки.",
     "Public page; published assertions are not independently verified": "Публичная страница; её утверждения независимо не проверены",
     "Supplied business context; not independently verified": "Предоставленные сведения о бизнесе; независимо не проверены",
     "Caller-supplied source excerpt; not independently verified": "Предоставленная выдержка из источника; независимо не проверена",
@@ -100,7 +109,8 @@ def calculation(value: dto.Calculation) -> list[str]:
 
 def module(value: dto.Post | dto.Findings) -> list[str]:
     if isinstance(value, dto.Post):
-        return [value.headline, value.body, "Призыв к действию\n" + value.cta] + limits(value.limitations)
+        cta = ["Призыв к действию\n" + value.cta] if value.cta.strip() else []
+        return [value.headline, value.body, *cta] + limits(value.limitations)
     messages = [{"competitor_analysis": "Анализ конкурента", "market_analysis": "Анализ рынка",
                  "positioning": "Позиционирование"}[value.kind]]
     kinds = {"OBSERVATION": "Наблюдение", "INFERENCE": "Вывод", "HYPOTHESIS": "Гипотеза", "RECOMMENDATION": "Рекомендация"}
@@ -130,17 +140,24 @@ def run(value: dto.RunResponse) -> list[str]:
         if value.failure and value.failure.code == "context_required":
             return [
                 "Нужно уточнить запрос.",
-                "Нужны дополнительные сведения или доступный источник.",
+                BLOCKED_CONTEXT_MESSAGES.get(
+                    value.failure.message, "Нужны дополнительные сведения или доступный источник.",
+                ),
                 "Проверьте сведения и источники, затем начните новый запрос: /new",
             ]
         return ["Нужно уточнить запрос. Начните новый запрос: /new"]
-    messages = ["Стратегия готова." if value.strategy else "Результат готов."]
+    if value.status == dto.RunStatus.COMPLETED_WITH_LIMITATIONS:
+        messages = ["Результат готов с ограничениями."]
+    else:
+        messages = ["Стратегия готова." if value.strategy else "Результат готов."]
     if value.strategy:
         messages[0] += "\n\n" + STRATEGY_NOTICE
         for key, label in SECTIONS.items():
             section = getattr(value.strategy, key)
             context = "\n" + bullets(section.numeric_context) if section.numeric_context else ""
             messages.append(f"{label}\n{section.text}\n{bullets(section.items)}{context}")
+    if value.strategy and value.strategy.funnel_report:
+        messages.append("Расчёт по воронке\n" + bullets(value.strategy.funnel_report))
     if value.experiments:
         messages.append("Эксперименты — отдельный план проверки гипотез")
         for experiment in value.experiments.designs:

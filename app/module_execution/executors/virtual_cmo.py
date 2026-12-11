@@ -2,8 +2,16 @@
 from dataclasses import replace
 from copy import deepcopy
 import logging
+import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
+from app.marketing_orchestrator.strategy import (
+    AUDIENCE_SEGMENTS_REQUEST, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+    OPERATING_SCHEDULE, RESOURCE_LIMITS,
+    requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
+    strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
+)
+from app.marketing_tools.strategy_resources import labelled_plan_items, named_spending_uses
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -13,16 +21,16 @@ from .common import (
 )
 from .support_schema import SupportRequirement, support_response_schema
 from .intelligence_common import IntelligenceExecutor
-from .intelligence_schemas import StrategyOutput
+from .intelligence_schemas import CalendarStrategyOutput, StrategyOutput
 from .numeric_grounding import (
     validate_numeric_context, context_attribution, numeric_quote_catalog,
     bind_numeric_context_citations,
 )
-from .claim_support import StrategyClaim, StoredNumericContext
+from .claim_support import StrategyClaim, StoredNumericContext, strategy_claim
 from .downstream_fidelity import FIDELITY_INSTRUCTION
 from .provider_language import language_projection, with_output_language
 from .numeric_diagnostics import observe
-from .cmo_provider_contract import cmo_provider_schema
+from .cmo_provider_contract import cmo_provider_schema, share_cmo_text_definitions
 from .cmo_source_selection import owner_terms_catalog, source_selection_catalog
 from .cmo_support_wire import (
     WIRE_VERSION, support_selection_catalog, support_selection_wire_schema, decode_support_selection_wire,
@@ -30,6 +38,50 @@ from .cmo_support_wire import (
 
 
 log = logging.getLogger(__name__)
+_LEAD_DEFINITION_LABELS = (
+    ("Предлагаемое определение. Кто — ", "Задача — ", "Подтверждение — "),
+    ("Proposed qualification. Who — ", "Need — ", "Confirmation — "),
+)
+_PLACEHOLDER = re.compile(
+    r"^(?:не\s+(?:ясно|определ\w+|извест\w+|указан\w+)|нет\s+(?:данных|информаци\w+)|"
+    r"(?:нужно|требуется)\s+уточн\w+|уточнить|определить|unknown|unclear|unspecified|tbd|"
+    r"no\s+(?:data|information)|to\s+be\s+(?:confirmed|defined)|define\s+later)\b",
+    re.IGNORECASE,
+)
+_WEEKLY_MEASUREMENT = re.compile(r"(?:[.!?]\s+|;\s+)(?:Измерение|Measure)\s*[—–:]\s*(.+)", re.IGNORECASE)
+
+
+def _has_definition(summary):
+    for heading, need, confirmation in _LEAD_DEFINITION_LABELS:
+        _, separator, definition = summary.rpartition(heading)
+        parts = definition.rstrip(".").split(". ")
+        if not separator or len(parts) != 3 or not parts[1].startswith(need) or not parts[2].startswith(confirmation):
+            continue
+        values = (parts[0], parts[1][len(need):], parts[2][len(confirmation):])
+        if all(re.search(r"[^\W\d_]", value) and not _PLACEHOLDER.match(value.strip()) for value in values):
+            return True
+    return False
+
+
+def qualified_lead_definition_delivered(result):
+    for claim in result.claims:
+        if claim.declared_output_name == "decision_triggers.":
+            strategy = strategy_claim(claim.value)
+            return strategy is not None and _has_definition(strategy.summary)
+    return False
+
+
+def weekly_measurement_delivered(result):
+    for claim in result.claims:
+        if claim.declared_output_name != "roadmap":
+            continue
+        strategy = strategy_claim(claim.value)
+        if strategy is None or not strategy.items:
+            return False
+        checks = [_WEEKLY_MEASUREMENT.search(item) for item in strategy.items]
+        return all(check and re.search(r"[^\W\d_]", check[1]) and not _PLACEHOLDER.match(check[1].strip())
+                   for check in checks)
+    return False
 
 
 class VirtualCMOExecutor(IntelligenceExecutor):
@@ -44,8 +96,14 @@ Every material finding needs first-party support or parent claims. When upstream
 findings are available, cite material parents in each strategic output.
 Give one main_growth_constraint hypothesis with exactly one item, and at most three
 items per other output: priorities, trade-offs, resource priorities, bets, roadmap,
-risks and decision triggers. Roadmap items are hypotheses/recommendations supported
+risks and decision triggers. When the server supplies requested_calendar_weeks, return
+exactly that many distinct chronological roadmap items. The three-item limit still applies
+to other outputs. Budget, time and business goal constrain proposed actions. The server
+adds week numbers. Roadmap items are hypotheses/recommendations supported
 by the same cited parents and assumptions. No generic catalogue of marketing advice.
+When a separate deliverable asks for a fixed number of messages or creative variants,
+refer to the messages or variants in the plan without copying their count into prose.
+Use ordinary spelling and keep the action and checkpoint specific.
 Missing economics means unknown profitability and resource affordability, not a
 license to invent budgets or unit economics. No new market/economic facts.
 Only HYPOTHESIS or RECOMMENDATION kinds. Keep text and items qualitative, with no
@@ -136,7 +194,85 @@ TERMS bet); never restate, shorten or negate it. To plan clarifying equipment
 terms in an item, choose one exact listed equipment-plan sentence.
 Keep all original strategy, numerical grounding and uncertainty requirements."""
 
+    def output_type_for(self, request, evidence):
+        if requested_calendar_weeks(request.context_packet) is not None:
+            return CalendarStrategyOutput
+        return super().output_type_for(request, evidence)
+
     def model_input_for(self, request, data, evidence, parents):
+        data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
+                                         if fact["label"] not in {
+                                             FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
+                                             RESOURCE_LIMITS,
+                                         }]
+        objective = request.objective.casefold()
+        specific_deliverables = []
+        if AUDIENCE_SEGMENTS_REQUEST.search(objective):
+            specific_deliverables.append(
+                "Use one strategic_priorities item per requested customer segment. Name each distinct segment and "
+                "give its proposed audience, observable buying trigger and a fitting first action. "
+                "Supply the segments themselves. Treat conjectured triggers as hypotheses."
+            )
+        if re.search(r"\b(?:две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", objective):
+            specific_deliverables.append(
+                "Use one strategic_priorities item per requested positioning hypothesis. Give each a distinct "
+                "testable angle and an observable comparison signal. Preserve the limits on strategic_bets."
+            )
+        if re.search(r"\bконтрол\w*\s+качества\s+заказ\w*\b", objective):
+            specific_deliverables.append(
+                "Specify a quality signal, source of measurement and action separately from the acquisition signal."
+            )
+        if specific_deliverables:
+            data["required_strategic_deliverables"] = specific_deliverables
+        if historical_funnel := strategy_funnel_report(request.context_packet):
+            data["server_historical_funnel"] = historical_funnel
+            data["historical_funnel_instruction"] = (
+                "The server presents these historical measures separately from your recommendations. "
+                "Do not recalculate them in prose or describe these supplied inputs and measures as missing. "
+                "For a stop condition, explain which observed measure to compare and when to review it "
+                "without inventing a target or claiming that different cohorts are comparable."
+            )
+        requirements = strategy_operating_requirements(request.context_packet)
+        if requirements:
+            directions = {
+                "resources": "Fit the work and stop conditions inside the supplied operating limits. They are planning constraints, not evidence for a new factual claim.",
+                "budget_allocation": "In resource priorities choose distinct spend uses or ordered paid stages. Start each item with the specific use or stage name and a colon, then explain its action. Put the reserve policy and measurable release checkpoint in the resource summary or decision triggers. A reserve is not a spending item. The server handles amounts.",
+                "weekly_schedule": "In the roadmap specify one concrete work block, its output, and a checkpoint in each week. Prioritize work that fits the available hours. Leave out lower-priority work.",
+                "role_acquisition": "In strategic priorities map each requested role to a named channel and an initial outreach action in that channel, then give its message, qualifying question and next action. State how to reach each role before suggesting an interview. A shared channel is fine when each role has its own approach. Use one concrete item per role up to the item bound and put additional roles in the summary.",
+                "channel_pilot": "Choose the requested number of specific channels in resource priorities, one item per channel. Start each item with the channel name followed by a colon, then give a reason, an initial action and its audience. Do not list alternatives instead of choosing. If asked to test alternatives, specify in the roadmap what existing option to compare, what evidence to collect and how to use it. Treat unverified alternatives as hypotheses. Leave strategic bets to the existing owner-evidence tests.",
+                "success_and_stop": "In decision triggers give observable signals for continuing, stopping, and changing the work. State when to check each signal without inventing numerical targets.",
+            }
+            data["operating_limits"] = strategy_resource_report(request.context_packet)
+            data["operating_deliverables"] = [directions[key] for key in requirements]
+            if (schedule := strategy_operating_schedule(request.context_packet)) is not None:
+                data["requested_pilot_channel_count"] = schedule.pilot_channels
+                data["specified_pilot_weeks"] = schedule.pilot_weeks
+        if requested_lead_definition(request.context_packet):
+            frames = [". ".join(label + "<observable criterion>" for label in labels) + "."
+                      for labels in _LEAD_DEFINITION_LABELS]
+            data["lead_definition_requirement"] = (
+                "Keep the decision trigger summary and items. Append the provided frame to the end of the "
+                "text field of the decision trigger output, using the frame for the answer language. Write concrete "
+                "checks against the supplied audience and scope of the offer. Say what the lead must "
+                "confirm in the inquiry or initial conversation. Propose a working definition for this "
+                "campaign; do not claim these are existing business rules or promise future work on "
+                "the definition. Keep all existing quantitative and evidence rules."
+            )
+            data["lead_definition_frames"] = frames
+        horizon = requested_calendar_weeks(request.context_packet)
+        if horizon is not None:
+            checkpoints = "Include practical checkpoints where possible."
+            if weekly_measurement_requested(request.objective, request.context_packet):
+                checkpoints = (
+                    "Every week must contain a distinct concrete action followed by a full stop and "
+                    "an observable count, rate, or other measurable check tied to that action. "
+                    "Start the check with «Измерение —» for Russian output or ‘Measure —’ for English. "
+                    "Keep the existing numerical grounding rules and leave out unsupported targets."
+                )
+            data = {**data, "requested_calendar_weeks": horizon,
+                    "calendar_requirement": "Give one distinct chronological roadmap action per requested week, "
+                    "overriding the three-item limit for that section only. Respect the user's budget, time and goal. "
+                    f"{checkpoints} The server numbers the weeks."}
         if self._support_selection_wire:
             evidence = tuple(evidence)
             aliases = support_selection_catalog((e.record.evidence_id for e in evidence), parents)
@@ -173,7 +309,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         return support_selection_wire_schema(validation_schema, request.expected_outputs,
             (e.record.evidence_id for e in evidence), parents, catalog,
             source_selection_catalog(evidence, aliases["evidence"]),
-            owner_terms_catalog(evidence, aliases["evidence"], catalog))
+            owner_terms_catalog(evidence, aliases["evidence"], catalog),
+            calendar_weeks=requested_calendar_weeks(request.context_packet))
 
     def decode_wire_payload(self, request, payload, evidence):
         evidence = tuple(evidence)
@@ -185,15 +322,19 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         aliases = support_selection_catalog(evidence_ids, parents)
         return decode_support_selection_wire(payload, canonical, request.expected_outputs,
             evidence_ids, parents, catalog, source_selection_catalog(evidence, aliases["evidence"]),
-            owner_terms_catalog(evidence, aliases["evidence"], catalog))
+            owner_terms_catalog(evidence, aliases["evidence"], catalog),
+            calendar_weeks=requested_calendar_weeks(request.context_packet))
 
     def provider_schema_for(self, request, validation_schema):
         if self._support_selection_wire:
             # Provider-only narrowing to the request language; the wire schema stays authoritative.
-            return language_projection(deepcopy(validation_schema), request)
+            projected = language_projection(validation_schema, request)
+            if projected is validation_schema:
+                return deepcopy(validation_schema)
+            return share_cmo_text_definitions(projected)
         # Reuse the exact quotation selector without enabling catalog advice or
         # citation binding. The original local schema/gates remain authoritative.
-        evidence = first_party_evidence(request, scoped_facts(request))
+        evidence = first_party_evidence(request, self.business_facts(request))
         catalog = numeric_quote_catalog({e.record.evidence_id: e for e in evidence}, parent_claims(request))
         return cmo_provider_schema(validation_schema, catalog)
 
@@ -218,12 +359,18 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         early = self.prepare(request)
         if early is not None:
             return early
-        facts = scoped_facts(request)
+        facts = self.business_facts(request)
         if not facts_for(facts, "business_goal"):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, "Explicit business_goal required")
         if not any(facts_for(facts, k) for k in ("known_business_context", "known_business_context.", "product", "product_or_category")):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, "Known business/product decision object required")
         return await self.generate(request, first_party_evidence(request, facts))
+
+    @staticmethod
+    def business_facts(request):
+        return tuple(f for f in scoped_facts(request)
+                     if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+                                        OPERATING_SCHEDULE, RESOURCE_LIMITS})
 
     def build_result(self, request, output, evidence, parents):
         from .downstream_fidelity import (
@@ -231,7 +378,25 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         )
 
         local = {item.record.evidence_id: item for item in evidence}
+        horizon = requested_calendar_weeks(request.context_packet)
+        operating = strategy_operating_requirements(request.context_packet)
+        schedule = strategy_operating_schedule(request.context_packet)
         for statement in output.outputs:
+            if statement.output_name == "roadmap" and horizon is not None:
+                if len(statement.items) != horizon or len({item.strip().casefold() for item in statement.items}) != horizon:
+                    raise ValueError("Roadmap must contain one distinct action per requested week")
+            elif len(statement.items) > 3:
+                raise ValueError("Unexpected extended strategic action list")
+            if statement.output_name == "resource_priorities" and "channel_pilot" in operating:
+                target = schedule.pilot_channels if schedule is not None else None
+                if target is None or target <= 3:
+                    names = labelled_plan_items(statement.items)
+                    if not names or target not in (None, len(names)):
+                        raise ValueError("The pilot must choose distinct named channels and give an action for each")
+            if (statement.output_name == "resource_priorities" and "budget_allocation" in operating
+                    and "channel_pilot" not in operating and schedule is not None and schedule.spending_limit is not None
+                    and len(named_spending_uses(statement.items)) < 2):
+                raise ValueError("The proposed budget requires distinct named spending uses separate from the reserve")
             owner, demo = selected_sources(statement, local)
             comparisons = comparison_quotes(request, statement)
             for text in (statement.text, *statement.items):

@@ -1,0 +1,7 @@
+services:
+  backend:
+    env_file: &email_environment
+      - path: .env.smtp
+        format: raw
+  worker:
+    env_file: *email_environment

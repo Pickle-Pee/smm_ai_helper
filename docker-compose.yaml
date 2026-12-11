@@ -1,3 +1,13 @@
+x-application-security: &application-security
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options: {max-size: "20m", max-file: "3"}
+
 services:
   db:
     image: postgres:15
@@ -27,8 +37,11 @@ services:
       retries: 10
 
   migrate:
+    <<: *application-security
     build: .
     command: alembic upgrade head
+    mem_limit: 256m
+    cpus: 0.50
     env_file: .env
     depends_on:
       db:
@@ -36,8 +49,11 @@ services:
     restart: "no"
 
   backend:
+    <<: *application-security
     build: .
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    mem_limit: ${BRENVIO_BACKEND_MEM_LIMIT:-768m}
+    cpus: ${BRENVIO_BACKEND_CPUS:-1.0}
     env_file:
       - .env
     depends_on:
@@ -59,8 +75,11 @@ services:
       retries: 5
 
   worker:
+    <<: *application-security
     build: .
     command: python -m app.worker
+    mem_limit: ${BRENVIO_WORKER_MEM_LIMIT:-1024m}
+    cpus: ${BRENVIO_WORKER_CPUS:-1.0}
     env_file: .env
     volumes:
       - smm_images:/data/images
@@ -70,8 +89,11 @@ services:
     restart: unless-stopped
 
   bot:
+    <<: *application-security
     build: .
     command: python -m bot.main
+    mem_limit: ${BRENVIO_BOT_MEM_LIMIT:-256m}
+    cpus: ${BRENVIO_BOT_CPUS:-0.50}
     env_file:
       - .env
     depends_on:

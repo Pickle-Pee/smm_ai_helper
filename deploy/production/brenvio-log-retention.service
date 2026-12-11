@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply Brenvio journal retention in project namespaces
+After=brenvio-log-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/journalctl --namespace=brenvio-operations --rotate --vacuum-time=30d
+ExecStart=/usr/bin/journalctl --namespace=brenvio-security --rotate --vacuum-time=90d

@@ -18,6 +18,7 @@ from app.schemas import (
 from app.services.agent_registry import AgentRegistry
 from app.services.task_history_service import TaskHistoryService
 from app.services.task_pipeline import TaskPipelineService
+from app.services.telegram_brand_selection import SelectedBrandContext
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/tasks", tags=["tasks"], dependencies=[Depends(authorize_legacy_request)])
@@ -52,7 +53,7 @@ async def get_tasks_by_user(
 async def start_task(
     payload: TaskStartRequest,
     session: AsyncSession = Depends(get_session),
-    brand_context: dict = Depends(require_ready_profile),
+    brand_context: dict | SelectedBrandContext = Depends(require_ready_profile),
 ):
     if not AgentRegistry.is_supported(payload.agent_type):
         raise HTTPException(status_code=404, detail="Unknown agent type")
@@ -76,11 +77,14 @@ async def start_task(
 async def answer_task(
     payload: TaskAnswerRequest,
     session: AsyncSession = Depends(get_session),
-    brand_context: dict = Depends(require_ready_profile),
+    brand_context: dict | SelectedBrandContext = Depends(require_ready_profile),
 ):
     session_data = await task_pipeline.get_session(session, payload.session_id)
     if not session_data:
         raise HTTPException(status_code=404, detail="Unknown session")
+    current_reference = brand_context.reference if isinstance(brand_context, SelectedBrandContext) else None
+    if session_data.web_brand_reference != current_reference:
+        raise HTTPException(status_code=409, detail="web_brand_changed")
 
     response = await task_pipeline.answer(
         db_session=session,

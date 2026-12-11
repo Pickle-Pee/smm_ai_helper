@@ -13,15 +13,19 @@ import json
 import uuid
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
+from app.services.telegram_brand_selection import SelectionUnavailable
+from app.services.workspace_execution import SCOPE_KEY, WorkspaceAccessChanged, require_scope
 from app.telegram_request_identity import COPILOT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
+from app.web_workspace_dto import WebChatReply
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
 REJECTED_TYPE = "copilot_admission_rejected.v1"
+WORKSPACE_RECEIPT = "web_copilot_execution.v1"
 RETENTION = timedelta(days=30)
 RESPONSE = TypeAdapter(ExecuteResponse)
 
@@ -41,7 +45,7 @@ class ExecutionStore:
     def identity(owner, key):
         return execution_record_id(WORKFLOW_TYPE, owner, key)
 
-    async def _validate_admission(self, session, owner, payload, actor):
+    async def _validate_admission(self, session, owner, payload, actor, reference):
         # A completed Copilot receipt can delegate CONVERSATION to ordinary
         # chat. The reverse direction must never create a new Copilot execution.
         from app.services.chat_execution_service import ChatExecutionService
@@ -59,6 +63,11 @@ class ExecutionStore:
             reserved_version = draft.input_json.get("context_version")
             if version != reserved_version:
                 raise CopilotAPIError(409, "stale_context")
+            from app.services.project_history_service import ProjectHistoryService
+
+            selected = await ProjectHistoryService(None).generation_source(session, actor, draft.state_json["source"]["public_id"])
+            if (selected.reference if selected else None) != reference:
+                raise SelectionUnavailable()
         if version is not None:
             binding = await session.scalar(select(ActiveProjectBinding).where(
                 ActiveProjectBinding.actor_id == actor, ActiveProjectBinding.chat_id == actor).with_for_update())
@@ -71,8 +80,9 @@ class ExecutionStore:
             if stale:
                 raise CopilotAPIError(409, "stale_context")
 
-    async def claim(self, owner, payload):
+    async def claim(self, owner, payload, *, reference=None):
         rid, mark, token = self.identity(owner, payload.request_key), fingerprint(payload), uuid.uuid4().hex
+        brand = {"web_brand_reference": reference} if reference is not None else {}
         deadline = asyncio.get_running_loop().time() + self.wait_seconds
         while True:
             admission_error = None
@@ -92,12 +102,12 @@ class ExecutionStore:
                     if existing.input_json != {"fingerprint": mark}:
                         # Preserve source-draft version errors even if an old
                         # client omits the reserved epoch on redelivery.
-                        await self._validate_admission(session, owner, payload, actor)
+                        await self._validate_admission(session, owner, payload, actor, reference)
                         raise CopilotAPIError(409, "request_conflict")
                     raise CopilotAPIError(409, "stale_context")
                 if existing is None or (existing.status == "needs_input" and existing.input_json != {"fingerprint": mark}):
                     try:
-                        await self._validate_admission(session, owner, payload, actor)
+                        await self._validate_admission(session, owner, payload, actor, reference)
                     except CopilotAPIError as exc:
                         if exc.code != "stale_context" or existing is not None:
                             raise
@@ -111,7 +121,7 @@ class ExecutionStore:
                 if admission_error is None:
                     won = await session.scalar(insert(MarketingRun).values(run_id=rid, user_id=owner,
                         workflow_type=WORKFLOW_TYPE, status="running", input_json={"fingerprint": mark},
-                        state_json={"token": token}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
+                        state_json={"token": token, **brand}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
                         .returning(MarketingRun.run_id))
                     if won:
                         return token, None
@@ -119,10 +129,12 @@ class ExecutionStore:
                                                .with_for_update())
                     if row.user_id != owner or row.workflow_type != WORKFLOW_TYPE:
                         raise CopilotAPIError(409, "request_conflict")
+                    if row.status == "needs_input" and row.state_json.get("web_brand_reference") != reference:
+                        raise SelectionUnavailable()
                     if row.input_json != {"fingerprint": mark}:
                         if row.status != "needs_input":
                             raise CopilotAPIError(409, "request_conflict")
-                        row.input_json, row.state_json, row.status = {"fingerprint": mark}, {"token": token}, "running"
+                        row.input_json, row.state_json, row.status = {"fingerprint": mark}, {"token": token, **brand}, "running"
                         return token, None
                     if row.status in {"completed", "needs_input"}:
                         return None, RESPONSE.validate_python(row.state_json["response"])
@@ -135,25 +147,86 @@ class ExecutionStore:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
 
-    async def finish(self, owner, payload, token, response=None):
+    @staticmethod
+    def workspace_identity(owner, key, revision):
+        return execution_record_id(WORKSPACE_RECEIPT, owner, f"{key}:{revision}")
+
+    @staticmethod
+    def decode_workspace_response(value):
+        if isinstance(value, dict) and value.get("kind") == "CHAT_REPLY":
+            return WebChatReply.model_validate(value)
+        return RESPONSE.validate_python(value)
+
+    async def claim_workspace(self, scope, payload):
+        owner = scope.owner_id
+        rid = self.workspace_identity(owner, payload.request_key, scope.revision)
+        mark, token = fingerprint(payload), uuid.uuid4().hex
+        provenance = scope.model_dump(mode="json")
+        expected = {"fingerprint": mark, SCOPE_KEY: provenance}
         async with self.sessions() as session, session.begin():
+            await require_scope(session, owner, scope)
+            created = await session.scalar(insert(MarketingRun).values(
+                run_id=rid, user_id=owner, workflow_type=WORKSPACE_RECEIPT, status="running",
+                input_json=expected, state_json={"token": token},
+            ).on_conflict_do_nothing(index_elements=[MarketingRun.run_id]).returning(MarketingRun.run_id))
+            if created:
+                updated = await session.execute(update(WorkspaceMessage).where(
+                    WorkspaceMessage.id == scope.message_id, WorkspaceMessage.core_claimed.is_(False),
+                    WorkspaceMessage.generation_context["aborted"].astext.is_(None),
+                ).values(core_claimed=True))
+                if updated.rowcount != 1:
+                    # A lost or deleted receipt is never permission to re-execute.
+                    raise ProviderUnavailable()
+                return token, None
+            row = await session.get(MarketingRun, rid)
+            if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
+                raise CopilotAPIError(409, "request_conflict")
+            if row.status in {"completed", "needs_input"}:
+                return None, self.decode_workspace_response(row.state_json["response"])
+            # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
+            raise ProviderUnavailable()
+
+    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None):
+        from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
+
+        rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
+               self.workspace_identity(owner, payload.request_key, workspace_scope.revision))
+        workflow_type = WORKFLOW_TYPE if workspace_scope is None else WORKSPACE_RECEIPT
+        expected = {"fingerprint": fingerprint(payload)}
+        if workspace_scope is not None:
+            expected[SCOPE_KEY] = workspace_scope.model_dump(mode="json")
+        access_changed = False
+        async with self.sessions() as session, session.begin():
+            delegated_reply = (isinstance(workspace_scope, (TelegramWorkspaceScope, LinkedHistoryWorkspaceScope))
+                               and response is not None)
+            if delegated_reply or (workspace_scope is not None and getattr(response, "kind", None) == "CHAT_REPLY"):
+                try:
+                    await require_scope(session, owner, workspace_scope)
+                except WorkspaceAccessChanged:
+                    access_changed, response = True, None
             row = await session.scalar(select(MarketingRun).where(
-                MarketingRun.run_id == self.identity(owner, payload.request_key)).with_for_update())
-            if (row is None or row.user_id != owner or row.workflow_type != WORKFLOW_TYPE
-                    or row.input_json != {"fingerprint": fingerprint(payload)}
+                MarketingRun.run_id == rid).with_for_update())
+            if (row is None or row.user_id != owner or row.workflow_type != workflow_type
+                    or row.input_json != expected
                     or row.status != "running" or row.state_json.get("token") != token):
                 raise CopilotAPIError(409, "request_conflict")
             if response is None:
                 row.status, row.state_json = "ambiguous", {}
             else:
                 wire = response.model_dump(mode="json")
-                RESPONSE.validate_python(wire)
+                if workspace_scope is None:
+                    RESPONSE.validate_python(wire)
+                else:
+                    self.decode_workspace_response(wire)
                 row.status = "needs_input" if response.kind == "NEEDS_INPUT" else "completed"
                 # Keep the exact fingerprint-only input contract unchanged. Display metadata
                 # is immutable receipt state and never becomes model instructions.
                 message = getattr(payload, "message", "")
                 title = " ".join(message.split())[:140] if isinstance(message, str) else ""
-                row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос"}
+                brand = {k: row.state_json[k] for k in ("web_brand_reference",) if k in row.state_json}
+                row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос", **brand}
+        if access_changed:
+            raise WorkspaceAccessChanged()
 
     async def get(self, owner, key):
         async with self.sessions() as session:

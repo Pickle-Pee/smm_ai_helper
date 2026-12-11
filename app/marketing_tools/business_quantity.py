@@ -1,0 +1,131 @@
+"""Parse selected numeric expressions without inferring their business meaning."""
+import re
+import unicodedata
+from decimal import Decimal
+
+
+_WORDS = {
+    word: value
+    for value, spellings in enumerate((
+        "zero ноль нуля", "one один одна одно одну одного", "two два две двух",
+        "three три трех", "four четыре четырех", "five пять пяти", "six шесть шести",
+        "seven семь семи", "eight восемь восьми", "nine девять девяти", "ten десять десяти",
+        "eleven одиннадцать", "twelve двенадцать", "thirteen тринадцать", "fourteen четырнадцать",
+        "fifteen пятнадцать", "sixteen шестнадцать", "seventeen семнадцать",
+        "eighteen восемнадцать", "nineteen девятнадцать",
+    ))
+    for word in spellings.split()
+}
+_TENS = {
+    word: value
+    for value, spellings in (
+        (20, "twenty двадцать двадцати"), (30, "thirty тридцать тридцати"),
+        (40, "forty сорок сорока"), (50, "fifty пятьдесят"),
+        (60, "sixty шестьдесят"), (70, "seventy семьдесят"),
+        (80, "eighty восемьдесят"), (90, "ninety девяносто"),
+    )
+    for word in spellings.split()
+}
+_SCALE = {
+    "тыс": 1000, "тысяча": 1000, "тысячи": 1000, "тысяч": 1000,
+    "thousand": 1000, "k": 1000, "млн": 1000000, "миллион": 1000000,
+    "миллиона": 1000000, "миллионов": 1000000, "million": 1000000,
+}
+_CURRENCIES = {
+    "₽": "₽", "руб": "₽", "рубль": "₽", "рубля": "₽", "рублей": "₽",
+    "rub": "₽", "rubles": "₽", "usd": "USD", "us$": "USD",
+    "доллар": "USD", "доллара": "USD", "долларов": "USD",
+    "eur": "EUR", "€": "EUR", "евро": "EUR", "euros": "EUR",
+}
+_QUALIFIER = r"(?:не более|максимум|до|at most|up to|max(?:imum)?|no more than) "
+_WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
+_WEEK_ADJECTIVE = re.compile(
+    r"\b([0-9]{1,3})[-‐‑]недельн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)\b", re.I,
+)
+_CHANNEL_ADJECTIVE = re.compile(
+    r"(?:(одно|двух|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)|([0-9]{1,2})[-‐‑])"
+    r"канальн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)"
+)
+_UNITS = {
+    "weekly_hours": rf"(?:(?:час(?:а|ах|ов)?|ч\.?)\s*(?:специалиста\s+)?|(?:hours?|hrs?\.?|h)\s*){_WEEK}",
+    "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
+    "weekly_visits": rf"(?:выезд(?:а|ов)?(?: на замер)?|(?:on-site )?(?:visits?|trips?))\s*{_WEEK}",
+    "calendar_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
+    "pilot_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
+    "pilot_channels": r"(?:канал(?:а|ов)?|channels?)",
+}
+
+
+_NO_PAID_BUDGET = re.compile(
+    r"(?:платного бюджета нет|нет платного бюджета|бюджета на платн(?:ое продвижение|ую рекламу) нет"
+    r"|без (?:платной рекламы|платного бюджета)|(?:no|zero) (?:paid|advertising|ad) budget)"
+)
+
+
+def _normalized(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё", "е").split())
+
+
+def _number(text):
+    text = text.strip().rstrip(".")
+    if re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?", text):
+        return Decimal(text.replace(",", "."))
+    if re.fullmatch(r"[0-9]{1,3}(?: [0-9]{3}){1,2}(?:[.,][0-9]{1,2})?", text):
+        return Decimal(text.replace(" ", "").replace(",", "."))
+    if re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3}){1,2}(?:\.[0-9]{1,2})?", text):
+        return Decimal(text.replace(",", ""))
+    if match := re.fullmatch(r"(.+?)\s*([a-zа-я]+)", text):
+        if scale := _SCALE.get(match[2]):
+            coefficient = _number(match[1]) if match[1] not in _SCALE else None
+            if coefficient is not None and coefficient < scale:
+                return coefficient * scale
+    if text in _WORDS:
+        return Decimal(_WORDS[text])
+    if text in _TENS:
+        return Decimal(_TENS[text])
+    tens, *ones = re.split("[ -]", text)
+    if tens in _TENS and len(ones) == 1 and 1 <= _WORDS.get(ones[0], 0) <= 9:
+        return Decimal(_TENS[tens] + _WORDS[ones[0]])
+    return None
+
+
+def week_adjective_values(text):
+    return {int(match[1]) for match in _WEEK_ADJECTIVE.finditer(text)}
+
+
+def parse_resource_quantity(field, quote):
+    text = re.sub(rf"^{_QUALIFIER}", "", _normalized(quote)).strip()
+    if field in {"calendar_weeks", "pilot_weeks"} and (adjective := _WEEK_ADJECTIVE.fullmatch(text)):
+        weeks = int(adjective[1])
+        return weeks if 1 <= weeks <= (12 if field == "calendar_weeks" else 52) else None
+    if field == "pilot_channels" and (adjective := _CHANNEL_ADJECTIVE.fullmatch(text)):
+        count = _number(adjective[1] or adjective[2])
+        return int(count) if count is not None and 1 <= count <= 99 else None
+    if field == "budget":
+        if _NO_PAID_BUDGET.fullmatch(text.rstrip(".")):
+            return Decimal(0), None
+        currencies = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, reverse=True))
+        match = re.fullmatch(rf"(.+?)\s*({currencies})\.?", text)
+        if match:
+            amount, unit = match.groups()
+        else:
+            match = re.fullmatch(rf"({currencies})\.?\s*(.+)", text)
+            if not match:
+                return None
+            unit, amount = match.groups()
+        value = _number(amount)
+        if value is not None and 0 <= value <= 999999999 and value == value.quantize(Decimal("0.01")):
+            return value, _CURRENCIES[unit]
+        return None
+    match = re.fullmatch(rf"(.+?)(?:\s+|(?<=[0-9])){_UNITS[field]}", text)
+    if not match:
+        return None
+    value = _number(match[1])
+    maximum = {"weekly_hours": 168, "booking_capacity": 999, "weekly_visits": 99,
+               "calendar_weeks": 12, "pilot_weeks": 52, "pilot_channels": 99}[field]
+    minimum = 1 if field in {"calendar_weeks", "pilot_weeks", "pilot_channels"} else 0
+    if value is None or not minimum <= value <= maximum:
+        return None
+    if field == "weekly_hours":
+        return value if value == value.quantize(Decimal("0.01")) else None
+    return int(value) if value == value.to_integral_value() else None

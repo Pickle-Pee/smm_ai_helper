@@ -18,7 +18,10 @@ from app.models import BrandProfile, Job, JobExecution, JobStatus, MarketingArti
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
 from app.services.telegram_onboarding import next_step
+from app.services.telegram_brand_selection import SelectedBrandContext, require_generation_reference
 from app.services.job_persistence_service import JobPersistenceService
+from app.services.workspace_execution import SCOPE_KEY, require_scope
+from app.workflows.workspace_image import WORKSPACE_IMAGE, run_id as workspace_image_id
 from app.services.worker_drain_service import claim_admitted, record_attempt, end_attempt, release_attempt
 from app.telegram_request_identity import CHAT_EXECUTION, COPILOT_EXECUTION, IMAGE_WORKFLOW, execution_record_id, image_workflow_id
 from app.workflows.schemas import BusinessInput, StartImageRequest, StartRequest
@@ -70,6 +73,8 @@ class WorkItem:
     token: str
     snapshot: dict
     artifacts: dict
+    web_brand_reference: dict | None = None
+    workspace_scope: dict | None = None
 
 
 class MarketingWorkflowService:
@@ -115,7 +120,7 @@ class MarketingWorkflowService:
         if self.queue and job_id:
             await self.queue.wake(job_id)  # best effort; DB scan is authoritative
 
-    async def start(self, actor: int, request: StartRequest):
+    async def start(self, actor: int, request: StartRequest, *, selected=None):
         job_id = None
         async with self.sessions() as session, session.begin():
             user = await self._user(session, actor)
@@ -126,19 +131,24 @@ class MarketingWorkflowService:
                 if run.state_json.get("request") != raw:
                     raise WorkflowError("Ключ запроса уже использован с другими данными.")
             else:
-                profile = await BrandProfileService.get_by_user_id(session, user.id)
-                brand = BrandProfileService.to_context(profile)
+                reference = selected.reference if selected else None
+                await require_generation_reference(session, actor, reference)
+                if selected is not None:
+                    brand = selected.fields
+                else:
+                    profile = await BrandProfileService.get_by_user_id(session, user.id)
+                    brand = BrandProfileService.to_context(profile)
                 snapshot = {
                     "schema_version": "business_snapshot.v1", "telegram_id": actor,
                     "competitor_url": request.competitor_url,
-                    "product": request.product or brand.get("product_description", ""),
-                    "audience": request.audience or brand.get("audience", ""),
-                    "goal": request.goal or "; ".join(brand.get("goals", []) or []),
+                    "product": (request.product if selected is None else None) or brand.get("product_description", ""),
+                    "audience": (request.audience if selected is None else None) or brand.get("audience", ""),
+                    "goal": (request.goal if selected is None else None) or "; ".join(brand.get("goals", []) or []),
                     "brand": brand, "captured_at": self.clock().isoformat(),
                 }
                 run = MarketingRun(run_id=run_id, user_id=user.id, workflow_type=FIXED_WORKFLOW,
                                    status="needs_input", current_step="analysis", input_json=snapshot,
-                                   state_json={"request": raw})
+                                   state_json={"request": raw, **({"web_brand_reference": reference} if reference else {})})
                 session.add(run)
                 await session.flush()
                 if not self.missing(snapshot):
@@ -146,12 +156,33 @@ class MarketingWorkflowService:
         await self._wake(job_id)
         return await self.status(actor, run_id)
 
-    async def start_image(self, actor: int, request: StartImageRequest, brand: dict):
+    async def enqueue_workspace_image(self, db, message, context, payload: StartImageRequest):
+        """The Web caller holds the admission locks and commits the message and job together."""
+        scope = context.scope
+        await require_scope(db, scope.owner_id, scope)
+        provenance = scope.model_dump(mode="json")
+        identifier = workspace_image_id(scope.owner_id, scope.request_key)
+        raw = payload.model_dump(mode="json", exclude={"request_key"}, exclude_none=True)
+        run = MarketingRun(run_id=identifier, user_id=scope.owner_id, workflow_type=WORKSPACE_IMAGE,
+                           status="queued", input_json={**raw, "brand": context.brand, SCOPE_KEY: provenance},
+                           state_json={"request": raw})
+        db.add(run)
+        await db.flush()
+        job_id = await self._enqueue(db, run, "image")
+        message.core_claimed = True
+        return job_id
+
+    async def wake_workspace_image(self, job_id):
+        await self._wake(job_id)
+
+    async def start_image(self, actor: int, request: StartImageRequest, brand: dict | SelectedBrandContext):
         job_id = None
         async with self.sessions() as session, session.begin():
             user = await self._user(session, actor)
             key = request.request_key
             run_id = image_workflow_id(user.id, key)
+            selected = brand if isinstance(brand, SelectedBrandContext) else None
+            reference = selected.reference if selected else None
             raw = request.model_dump(mode="json", exclude={"request_key"}, exclude_none=True)
             run = await session.get(MarketingRun, run_id)
             if run is None:
@@ -163,13 +194,16 @@ class MarketingWorkflowService:
                     ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == key).limit(1))
                 if prior_run is not None or prior_turn is not None:
                     raise WorkflowError("Ключ запроса уже использован для другого действия.")
-                snapshot = {"telegram_id": actor, "brand": brand, **raw}
+                await require_generation_reference(session, actor, reference)
+                snapshot = {"telegram_id": actor, "brand": selected.fields if selected else brand, **raw}
+                state = {"request": raw, **({"web_brand_reference": reference} if reference else {})}
                 run = MarketingRun(run_id=run_id, user_id=user.id, workflow_type=IMAGE_WORKFLOW,
-                                   status="queued", input_json=snapshot, state_json={"request": raw})
+                                   status="queued", input_json=snapshot, state_json=state)
                 session.add(run)
                 await session.flush()
                 job_id = await self._enqueue(session, run, "image")
-            elif run.user_id != user.id or run.workflow_type != IMAGE_WORKFLOW or run.state_json.get("request") != raw:
+            elif (run.user_id != user.id or run.workflow_type != IMAGE_WORKFLOW
+                  or run.state_json.get("request") != raw):
                 raise WorkflowError("Ключ запроса уже использован с другими данными.")
         await self._wake(job_id)
         return await self.status(actor, run_id)
@@ -183,6 +217,7 @@ class MarketingWorkflowService:
                 if any(v and run.input_json.get(k) != v for k, v in values.model_dump().items()):
                     raise WorkflowError("Контекст выполняемого проекта уже зафиксирован.")
             else:
+                await require_generation_reference(session, actor, run.state_json.get("web_brand_reference"))
                 run.input_json = {**run.input_json, **{k: v for k, v in values.model_dump().items() if v}}
                 if not self.missing(run.input_json):
                     job_id = await self._enqueue(session, run, "analysis")
@@ -246,6 +281,8 @@ class MarketingWorkflowService:
             ))
             if exists is None:
                 raise WorkflowError("Сначала завершите предыдущий шаг.")
+            if await session.get(Job, stable_id(f"{run_id}:{action}")) is None:
+                await require_generation_reference(session, actor, run.state_json.get("web_brand_reference"))
             job_id = await self._enqueue(session, run, action)
         await self._wake(job_id)
         return await self.status(actor, run_id)
@@ -322,7 +359,9 @@ class MarketingWorkflowService:
             run.status, run.current_step = "running", job.workflow_step
             artifacts = (await session.scalars(select(MarketingArtifact).where(MarketingArtifact.run_id == run.run_id))).all()
             return WorkItem(job.job_id, run.run_id, job.workflow_step, lease.claim_token,
-                            copy.deepcopy(run.input_json), {a.artifact_key: copy.deepcopy(a.payload_json) for a in artifacts})
+                            copy.deepcopy(run.input_json), {a.artifact_key: copy.deepcopy(a.payload_json) for a in artifacts},
+                            copy.deepcopy(run.state_json.get("web_brand_reference")),
+                            copy.deepcopy(run.input_json[SCOPE_KEY]) if run.workflow_type == WORKSPACE_IMAGE else None)
 
     async def release_attempt(self, item):
         await release_attempt(self.sessions, item.job_id, item.token)
@@ -397,6 +436,8 @@ class MarketingWorkflowService:
             if active is None:
                 return False
             lease, job, run = active
+            if run.workflow_type == WORKSPACE_IMAGE:
+                await require_scope(session, run.user_id, run.input_json[SCOPE_KEY])
             session.add(MarketingArtifact(run_id=item.run_id, artifact_key=item.step,
                                            artifact_type=artifact["schema_version"], step=item.step, payload_json=artifact))
             await self.jobs.transition_job(session, job.job_id, job.version, JobStatus.SUCCEEDED,
@@ -405,7 +446,8 @@ class MarketingWorkflowService:
                           "mentor": "completed", "image": "completed"}[item.step]
             run.error, run.updated_at = None, self.clock().replace(tzinfo=None)
             lease.claim_token = lease.lease_until = None
-            self._deliveries(session, job.job_id, parts)
+            if run.workflow_type != WORKSPACE_IMAGE:
+                self._deliveries(session, job.job_id, parts)
         return True
 
     async def _fail_locked(self, session, lease, job, run, message):
@@ -413,7 +455,8 @@ class MarketingWorkflowService:
         run.status, run.error = "failed", message
         run.updated_at = self.clock().replace(tzinfo=None)
         lease.claim_token = lease.lease_until = None
-        self._deliveries(session, job.job_id, [{"kind": "text", "text": f"Проект {run.run_id}: {message}"}])
+        if run.workflow_type != WORKSPACE_IMAGE:
+            self._deliveries(session, job.job_id, [{"kind": "text", "text": f"Проект {run.run_id}: {message}"}])
 
     async def fail(self, item, *, retryable: bool, message: str):
         async with self.sessions() as session, session.begin():

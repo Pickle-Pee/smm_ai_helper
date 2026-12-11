@@ -10,14 +10,15 @@ from app.schemas import BrandProfileUpdate
 from app.services.telegram_onboarding import current_progress
 from sqlalchemy.exc import SQLAlchemyError
 from app.telegram_admission import require_ready_profile
-from app.security import require_actor, require_bot
+from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
+from app.security import require_actor, require_bot, require_delivery_bot
 from app.workflows.delivery import DeliveryService
 from app.workflows.queue import RedisWakeups
 from app.workflows.schemas import BusinessInput, ContinueRequest, StartImageRequest, StartRequest, WorkflowStep
 from app.workflows.service import MarketingWorkflowService, WorkflowError
 
 router = APIRouter(prefix="/workflows", tags=["marketing-workflow"])
-delivery_router = APIRouter(prefix="/internal/delivery", tags=["bot-delivery"], dependencies=[Depends(require_bot)])
+delivery_router = APIRouter(prefix="/internal/delivery", tags=["bot-delivery"], dependencies=[Depends(require_delivery_bot)])
 workflow = MarketingWorkflowService(queue=RedisWakeups())
 delivery = DeliveryService()
 OpaqueId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$", max_length=32)]
@@ -27,18 +28,20 @@ TelegramMessageId = Annotated[int, Field(gt=0, lt=2**63, strict=True)]
 async def call(operation):
     try:
         return await operation
+    except SelectionUnavailable:
+        raise HTTPException(409, "web_brand_context_unavailable") from None
     except WorkflowError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-@router.post("", status_code=202, dependencies=[Depends(require_ready_profile)])
-async def start(payload: StartRequest, actor: int = Depends(require_actor)):
-    return await call(workflow.start(actor, payload))
+@router.post("", status_code=202)
+async def start(payload: StartRequest, actor: int = Depends(require_actor), brand=Depends(require_ready_profile)):
+    return await call(workflow.start(actor, payload, selected=brand if isinstance(brand, SelectedBrandContext) else None))
 
 
 @router.post("/image", status_code=202)
 async def start_image(payload: StartImageRequest, actor: int = Depends(require_actor),
-                      brand: dict = Depends(require_ready_profile)):
+                      brand=Depends(require_ready_profile)):
     return await call(workflow.start_image(actor, payload, brand))
 
 

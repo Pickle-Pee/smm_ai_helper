@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -98,6 +99,11 @@ class ExternalIdentity(Base):
             name="ck_external_identities_subject",
         ),
         Index("ix_external_identities_user_id", "user_id"),
+        Index("uq_external_identities_email_user", "user_id", unique=True, postgresql_where=text("provider = 'email'")),
+        CheckConstraint(
+            """provider <> 'email' OR (subject COLLATE "C" ~ '^[!-~]{3,254}$' AND subject = lower(subject COLLATE "C"))""",
+            name="ck_external_identities_email_subject",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -109,6 +115,152 @@ class ExternalIdentity(Base):
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class EmailCredential(Base):
+    """Password credential for an existing, verified canonical email identity."""
+
+    __tablename__ = "email_credentials"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["identity_provider", "email"], ["external_identities.provider", "external_identities.subject"],
+            name="fk_email_credentials_verified_identity", ondelete="CASCADE",
+        ),
+        CheckConstraint("identity_provider = 'email'", name="ck_email_credentials_provider"),
+        CheckConstraint("password_hash LIKE '$argon2id$%'", name="ck_email_credentials_argon2id"),
+    )
+
+    email: Mapped[str] = mapped_column(String(254), primary_key=True)
+    identity_provider: Mapped[str] = mapped_column(String(64), server_default="email")
+    password_hash: Mapped[str] = mapped_column(String(512))
+    password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    telegram_attachment: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class EmailAuthProof(Base):
+    __tablename__ = "email_auth_proofs"
+    __table_args__ = (
+        CheckConstraint(
+            "(kind = 'verify' AND browser_hash IS NOT NULL AND display_name IS NOT NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'reset' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NOT NULL AND telegram_session_id IS NULL) "
+            "OR (kind = 'attach' AND browser_hash IS NULL AND display_name IS NULL "
+            "AND credential_at IS NULL AND telegram_session_id IS NOT NULL)",
+            name="ck_email_proof_purpose",
+        ),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '30 minutes'",
+                        name="ck_email_proof_ttl"),
+        Index("ix_email_auth_proof_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    email: Mapped[str] = mapped_column(String(254))
+    browser_hash: Mapped[str | None] = mapped_column(String(64))
+    display_name: Mapped[str | None] = mapped_column(String(120))
+    credential_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telegram_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_sessions.id", ondelete="CASCADE", name="fk_email_proof_telegram_session"), index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailDeliveryJob(Base):
+    __tablename__ = "email_delivery_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "(state = 'pending' AND ciphertext IS NOT NULL AND lease_until IS NULL) "
+            "OR (state IN ('preparing', 'sending') AND ciphertext IS NOT NULL AND lease_until IS NOT NULL) "
+            "OR (state IN ('accepted', 'rejected', 'unknown', 'expired', 'exhausted', 'suppressed') "
+            "AND ciphertext IS NULL AND lease_until IS NULL)",
+            name="ck_email_delivery_state",
+        ),
+        CheckConstraint("attempts BETWEEN 0 AND 4", name="ck_email_delivery_attempts"),
+        Index("ix_email_delivery_due", "state", "available_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    proof_hash: Mapped[str] = mapped_column(
+        ForeignKey("email_auth_proofs.token_hash", ondelete="CASCADE"), unique=True,
+    )
+    state: Mapped[str] = mapped_column(String(12))
+    ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    attempts: Mapped[int]
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure: Mapped[str | None] = mapped_column(String(32))
+
+
+class AccountLink(Base):
+    """Audit record joining two existing owners. Their resources stay with them."""
+
+    __tablename__ = "account_links"
+    __table_args__ = (
+        CheckConstraint("email_user_id <> telegram_user_id", name="ck_account_link_distinct_owners"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    email_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    telegram_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActiveAccountLink(Base):
+    """An owner can participate in only one active link, regardless of channel."""
+
+    __tablename__ = "active_account_links"
+    __table_args__ = (Index("ix_active_account_links_link", "link_id"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True, autoincrement=False)
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id"))
+
+
+class AccountLinkChallenge(Base):
+    __tablename__ = "account_link_challenges"
+    __table_args__ = (
+        CheckConstraint("direction IN ('email', 'telegram')", name="ck_link_challenge_direction"),
+        CheckConstraint("created_at < expires_at AND expires_at <= created_at + interval '10 minutes'",
+                        name="ck_link_challenge_ttl"),
+        CheckConstraint("(email_user_id IS NULL) = (email_session_id IS NULL) "
+                        "AND (email_user_id IS NULL) = (password_at IS NULL)", name="ck_link_challenge_email_proof"),
+        CheckConstraint("first_telegram_actor IS NULL OR (direction = 'email' AND first_telegram_actor > 0 "
+                        "AND telegram_user_id IS NULL AND email_user_id IS NOT NULL)",
+                        name="ck_link_challenge_first_telegram"),
+        Index("ix_account_link_challenges_expiry", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(8))
+    email_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    telegram_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    first_telegram_actor: Mapped[int | None] = mapped_column(BigInteger)
+    email_session_id: Mapped[int | None] = mapped_column(ForeignKey("web_sessions.id", ondelete="CASCADE"))
+    password_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    previewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FirstTelegramAttachment(Base):
+    __tablename__ = "first_telegram_attachments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "telegram_id"], ["users.id", "users.telegram_id"],
+            name="fk_first_telegram_attachment_owner", ondelete="CASCADE", deferrable=True, initially="DEFERRED",
+        ),
+        CheckConstraint("telegram_id > 0", name="ck_first_telegram_attachment_actor"),
+    )
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OwnedProductSnapshotRecord(Base):
@@ -150,6 +302,7 @@ class Task(Base):
     task_description: Mapped[str] = mapped_column(Text)
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(
         String(32), default="done"
     )  # done / error / running
@@ -488,6 +641,7 @@ class TaskSessionRecord(Base):
     task_description: Mapped[str] = mapped_column(Text)
     mode: Mapped[str] = mapped_column(String(32), default="text")
     answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    web_brand_reference: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     questions_asked: Mapped[int] = mapped_column(Integer, default=0)
     request_id: Mapped[str] = mapped_column(String(64), default="-")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -686,10 +840,13 @@ class WebSession(Base):
         CheckConstraint("created_at < idle_expires_at AND idle_expires_at <= absolute_expires_at",
                         name="ck_web_session_ttl"),
         Index("ix_web_sessions_idle_expiry", "idle_expires_at"),
+        Index("ix_web_sessions_user_id", "user_id"),
+        CheckConstraint("proof_method IN ('telegram', 'email')", name="ck_web_session_proof_method"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    proof_method: Mapped[str] = mapped_column(String(8), server_default="telegram")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -756,6 +913,94 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class WorkspaceThread(Base):
+    __tablename__ = "workspace_threads"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        UniqueConstraint("created_by", "request_key"),
+        CheckConstraint("kind = 'copilot'", name="ck_workspace_thread_kind"),
+        CheckConstraint("title IS NULL OR length(btrim(title)) > 0", name="ck_workspace_thread_title"),
+        CheckConstraint("(request_key IS NULL) = (request_hash IS NULL)", name="ck_workspace_thread_request"),
+        Index("ix_workspace_threads_project_updated", "project_id", text("updated_at DESC"), "id",
+              postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[uuid.UUID]
+    org_id: Mapped[uuid.UUID]
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    kind: Mapped[str] = mapped_column(String(8))
+    title: Mapped[str | None] = mapped_column(String(200))
+    request_key: Mapped[uuid.UUID | None]
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkspaceMessage(Base):
+    __tablename__ = "workspace_messages"
+    __table_args__ = (
+        UniqueConstraint("thread_id", "seq"),
+        UniqueConstraint("author_id", "request_key", "revision"),
+        UniqueConstraint("id", "thread_id", name="uq_workspace_message_thread"),
+        CheckConstraint("seq >= 1 AND revision BETWEEN 1 AND 20", name="ck_workspace_message_sequence"),
+        CheckConstraint("jsonb_typeof(input_json) = 'object'", name="ck_workspace_message_input"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_threads.id", ondelete="CASCADE"))
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    seq: Mapped[int] = mapped_column(BigInteger)
+    request_key: Mapped[str] = mapped_column(String(38))
+    revision: Mapped[int]
+    input_json: Mapped[dict] = mapped_column(JSONB)
+    generation_context: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    core_claimed: Mapped[bool] = mapped_column(server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+
+class WorkspaceResultSnapshot(Base):
+    __tablename__ = "workspace_result_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(["request_id", "thread_id"], ["workspace_messages.id", "workspace_messages.thread_id"],
+                             ondelete="CASCADE"),
+        UniqueConstraint("thread_id", "seq"),
+        CheckConstraint("seq >= 1", name="ck_workspace_snapshot_sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    assistant_id: Mapped[uuid.UUID] = mapped_column(unique=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(unique=True)
+    thread_id: Mapped[uuid.UUID]
+    seq: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    schema_version: Mapped[str] = mapped_column(String(64))
+    writer_version: Mapped[str] = mapped_column(String(80))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    run_id: Mapped[str | None] = mapped_column(String(64))
+    source_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LinkedTelegramBrandSelection(Base):
+    __tablename__ = "linked_telegram_brand_selections"
+
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account_links.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+
+
+class PrincipalTelegramBrandSelection(Base):
+    __tablename__ = "principal_telegram_brand_selections"
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    proof_key: Mapped[str] = mapped_column(String(96))
+
+
 class ProjectBrand(Base):
     __tablename__ = "project_brands"
     __table_args__ = (
@@ -779,3 +1024,164 @@ class ProjectBrand(Base):
     imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectDocument(Base):
+    __tablename__ = "project_documents"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        UniqueConstraint("created_by", "request_key"),
+        CheckConstraint("length(btrim(title)) > 0 AND version >= 1", name="ck_project_documents_current"),
+        CheckConstraint("(source_result_id IS NULL) = (source_payload_sha256 IS NULL)",
+                        name="ck_project_documents_source"),
+        Index("ix_project_documents_project_updated", "project_id", text("updated_at DESC"), "id",
+              postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[uuid.UUID]
+    org_id: Mapped[uuid.UUID]
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    title: Mapped[str] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
+    request_key: Mapped[uuid.UUID]
+    request_hash: Mapped[str] = mapped_column(String(64))
+    source_result_id: Mapped[uuid.UUID | None]
+    source_payload_sha256: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectDocumentRevision(Base):
+    __tablename__ = "project_document_revisions"
+    __table_args__ = (
+        ForeignKeyConstraint(["document_id", "restored_from"], ["project_document_revisions.document_id",
+                             "project_document_revisions.version"]),
+        CheckConstraint("version >= 1 AND (restored_from IS NULL OR restored_from < version)",
+                        name="ck_project_document_revisions_version"),
+        CheckConstraint("length(btrim(title)) > 0 AND length(markdown) <= 100000",
+                        name="ck_project_document_revisions_content"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project_documents.id", ondelete="CASCADE"),
+                                                  primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    markdown: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", deferrable=True, initially="DEFERRED"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    restored_from: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class OrganizationEntitlement(Base):
+    __tablename__ = "organization_entitlements"
+    __table_args__ = (
+        CheckConstraint("daily_requests IS NULL OR daily_requests >= 0", name="ck_entitlement_requests"),
+        CheckConstraint("daily_images IS NULL OR daily_images >= 0", name="ck_entitlement_images"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    daily_requests: Mapped[int | None]
+    daily_images: Mapped[int | None]
+    require_member_beta: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class ProviderSpendBudget(Base):
+    """The operator-authorized spending envelope shared by all production lanes."""
+
+    __tablename__ = "provider_spend_budgets"
+    __table_args__ = (
+        CheckConstraint(
+            "id = 1 AND limit_microusd >= 0 AND held_microusd >= 0 AND charged_microusd >= 0",
+            name="ck_provider_spend_budget_amounts",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    limit_microusd: Mapped[int] = mapped_column(BigInteger)
+    held_microusd: Mapped[int] = mapped_column(BigInteger)
+    charged_microusd: Mapped[int] = mapped_column(BigInteger)
+    blocked: Mapped[bool]
+
+
+class ProviderSpendReservation(Base):
+    """One physical provider POST with its own immutable pricing snapshot."""
+
+    __tablename__ = "provider_spend_reservations"
+    __table_args__ = (
+        CheckConstraint(
+            "max_microusd > 0 AND (charged_microusd IS NULL OR charged_microusd >= 0)",
+            name="ck_provider_spend_reservation_amounts",
+        ),
+    )
+
+    call_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(5))
+    model: Mapped[str] = mapped_column(String(120))
+    max_microusd: Mapped[int] = mapped_column(BigInteger)
+    input_rate: Mapped[int | None] = mapped_column(BigInteger)
+    output_rate: Mapped[int | None] = mapped_column(BigInteger)
+    charged_microusd: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WorkspaceProviderUsage(Base):
+    __tablename__ = "workspace_provider_usage"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "org_id"], ["projects.id", "projects.org_id"], ondelete="CASCADE"),
+        Index("ix_workspace_usage_org_started", "org_id", "started_at"),
+        CheckConstraint("kind IN ('text','image')", name="ck_workspace_usage_kind"),
+        CheckConstraint("origin_channel IN ('web', 'telegram')", name="ck_workspace_usage_channel"),
+    )
+
+    call_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    org_id: Mapped[uuid.UUID]
+    project_id: Mapped[uuid.UUID]
+    request_id: Mapped[uuid.UUID]
+    user_id: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(8))
+    origin_channel: Mapped[str] = mapped_column(String(8), server_default="web")
+    execution_route: Mapped[str | None] = mapped_column(String(128))
+    requested_model: Mapped[str | None] = mapped_column(String(128))
+    actual_model: Mapped[str | None] = mapped_column(String(128))
+    run_id: Mapped[str | None] = mapped_column(String(128))
+    execution_id: Mapped[str | None] = mapped_column(String(128))
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cached_input_tokens: Mapped[int | None]
+    image_outputs: Mapped[int | None]
+    state: Mapped[str] = mapped_column(String(24), server_default="started")
+    http_status: Mapped[int | None]
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationSubscription(Base):
+    __tablename__ = "organization_subscriptions"
+    __table_args__ = (
+        CheckConstraint("plan = 'beta'", name="ck_subscription_plan"),
+        CheckConstraint("state IN ('active', 'paused', 'ended')", name="ck_subscription_state"),
+        CheckConstraint("revision >= 1", name="ck_subscription_revision"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    plan: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    last_command_id: Mapped[uuid.UUID]
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationMemberBetaGrant(Base):
+    __tablename__ = "organization_member_beta_grants"
+    __table_args__ = (
+        ForeignKeyConstraint(["org_id", "user_id"], ["memberships.org_id", "memberships.user_id"],
+                             ondelete="CASCADE"),
+        CheckConstraint("membership_version >= 1", name="ck_beta_grant_membership_version"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    membership_version: Mapped[int] = mapped_column(BigInteger)

@@ -8,8 +8,9 @@ import pytest
 from PIL import Image
 
 from app.config import settings
+from app.llm import openai_images
 from app.llm.openai_images import ImageGenerationOutcomeUnknown, generate_image
-from app.services import image_orchestrator
+from app.services import image_orchestrator, safe_http, telegram_brand_selection as selection
 from app.worker import transient_provider_failure
 from tests.test_graph_model_adapter import install_transport
 
@@ -82,11 +83,57 @@ def test_ambiguous_generation_never_sends_another_post(monkeypatch, failure):
         }
         return httpx.Response(200, json={"data": images[failure]})
 
+    if failure == "download_timeout":
+        async def download(url, **options):
+            return respond(httpx.Request("GET", url))
+
+        monkeypatch.setattr(openai_images, "fetch_public", download)
     install_transport(monkeypatch, respond)
     with pytest.raises(ImageGenerationOutcomeUnknown) as caught:
         asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1"))
     assert requests == (["POST", "GET"] if failure == "download_timeout" else ["POST"])
     assert not transient_provider_failure(caught.value)
+
+
+@pytest.mark.parametrize("outcome", ["accepted", "oversize", "insecure_redirect"])
+def test_provider_media_uses_bounded_https_transport(monkeypatch, outcome):
+    artifact = png("green")
+    media_requests = []
+
+    def media_response(request):
+        media_requests.append(request)
+        if outcome == "insecure_redirect":
+            return httpx.Response(302, headers={"location": "http://cdn.test/artifact"})
+        return httpx.Response(200, stream=ArtifactStream())
+
+    class ArtifactStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield artifact[:20]
+            yield artifact[20:]
+
+    def provider_response(request):
+        assert request.method == "POST"
+        return httpx.Response(200, json={"data": [{"url": "https://cdn.test/artifact"}]})
+
+    original_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        kwargs.setdefault("transport", httpx.MockTransport(provider_response))
+        return original_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(safe_http, "PublicHTTPTransport", lambda: httpx.MockTransport(media_response))
+    if outcome == "oversize":
+        monkeypatch.setattr(openai_images, "MAX_IMAGE_DOWNLOAD_BYTES", len(artifact) - 1)
+
+    if outcome == "accepted":
+        assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1")) == artifact
+    else:
+        with pytest.raises(ImageGenerationOutcomeUnknown, match="usable image"):
+            asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1"))
+    assert len(media_requests) == 1
+    assert media_requests[0].headers["accept"] == "image/*"
+    assert "authorization" not in media_requests[0].headers
 
 
 def test_connect_timeout_before_send_can_retry(monkeypatch):
@@ -103,6 +150,34 @@ def test_connect_timeout_before_send_can_retry(monkeypatch):
     monkeypatch.setattr(settings, "HTTP_BACKOFF", 0)
     assert asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-1")) == b"x"
     assert attempts == ["POST", "POST"]
+
+
+@pytest.mark.parametrize("first_outcome", ["safe_connect_failure", "verification_rejection"])
+def test_revocation_prevents_second_image_post(monkeypatch, first_outcome):
+    reference = {"project_id": "fixture", "brand_version": 3, "proof_key": "link:fixture"}
+    admission = AsyncMock(side_effect=[None, selection.SelectionUnavailable()])
+    monkeypatch.setattr(selection, "_recheck_generation_reference", admission)
+    monkeypatch.setattr(settings, "HTTP_RETRIES", 1)
+    monkeypatch.setattr(settings, "HTTP_BACKOFF", 0)
+    monkeypatch.setattr(settings, "FALLBACK_IMAGE_MODEL", "dall-e-3")
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.method)
+        if first_outcome == "safe_connect_failure":
+            raise httpx.ConnectTimeout("synthetic connect timeout", request=request)
+        return httpx.Response(403, text="must be verified: verify organization")
+
+    install_transport(monkeypatch, respond)
+
+    async def run():
+        with selection.selected_brand_provider(123, reference):
+            with pytest.raises(selection.SelectionUnavailable):
+                await generate_image("prompt", "1024x1024", "gpt-image-1")
+
+    asyncio.run(run())
+    assert attempts == ["POST"]
+    assert admission.await_count == 2
 
 
 def test_explicit_verification_rejection_allows_existing_fallback(monkeypatch):

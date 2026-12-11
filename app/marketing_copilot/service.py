@@ -11,6 +11,10 @@ from app.marketing_orchestrator import AuthorizedContextFact, PlanningInputKey, 
 from app.marketing_orchestrator.errors import InvalidInterpretationError
 from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
 from app.marketing_orchestrator.quality_gates.errors import QualityGateContractError
+from app.marketing_orchestrator.strategy import (
+    SCENARIO as STRATEGY_SCENARIO, explicitly_requests_external_basis,
+    explicitly_requests_market_research, explicitly_requests_researched_strategy, external_research_nodes,
+)
 from app.marketing_tools import ToolInputNeeded
 from app.module_execution import ModuleExecutionRequest
 from app.module_execution.acceptance import fully_accepted
@@ -20,6 +24,7 @@ from app.services.safe_http import UnsafeURL
 from .application_contracts import (
     Clarification, CopilotExecutionResult, CopilotRequest, ResultKind, WorkflowStarted,
 )
+from .orchestrator_adapter import explicit_calendar_weeks
 from .context_resolver import ContextEntry
 from .context_projection import InterpretedRequest, merge_projected_context, validate_interpreted_request
 from .contracts import CopilotContractError, ExecutionMode, IntentKind, ReasonCode
@@ -46,7 +51,8 @@ class MarketingCopilotService:
         self.metadata, self.dispatcher, self.evaluator = metadata, dispatcher, evaluator
         self.graph_service, self.tools = graph_service, tools
 
-    async def execute(self, request: CopilotRequest, *, interpreted: InterpretedRequest | None = None) -> CopilotExecutionResult:
+    async def execute(self, request: CopilotRequest, *, interpreted: InterpretedRequest | None = None,
+                      telegram_brand=None, workspace_scope=None) -> CopilotExecutionResult:
         if type(request) is not CopilotRequest:
             raise CopilotContractError("Expected CopilotRequest")
         request.__post_init__()
@@ -55,6 +61,14 @@ class MarketingCopilotService:
                 interpreted = await self.interpreter.interpret_request(request.message)
         interpreted = validate_interpreted_request(interpreted, request.message)
         intent = interpreted.intent
+        if (
+            intent.kind in {IntentKind.MARKETING_STRATEGY, IntentKind.COMPETITOR_ANALYSIS,
+                            IntentKind.COMPARATIVE_POSITIONING}
+            and explicitly_requests_researched_strategy(request.message)
+        ):
+            intent = intent.model_copy(update={
+                "kind": IntentKind.MARKETING_STRATEGY, "ambiguous": False, "external_evidence_required": True,
+            })
         entries = list(merge_projected_context(
             source_entries(request.current_request), interpreted.projection, request.message,
             request_scoped=frozenset(entry.semantic_key for entry in request.owned_site_context)))
@@ -118,7 +132,18 @@ class MarketingCopilotService:
                 return needs("invalid_calculation_range", (("valid_numeric_parameters",),))
             return result(ResultKind.DIRECT_RESULT, direct_result=output)
 
-        interpretation, scoped = self.adapter.adapt(decision, context)
+        strategy_evidence = None
+        if decision.scenario_key == STRATEGY_SCENARIO:
+            if interpreted.strategy is not None:
+                strategy_evidence = interpreted.strategy.resolve(request.message, intent.actual_funnel)
+                if strategy_evidence.missing:
+                    fields = tuple(f"strategy_{field}" for field in strategy_evidence.missing)
+                    return needs("strategy_resources_unclear", (fields,), strategy_evidence.questions)
+            duration = explicit_calendar_weeks(intent)
+            if duration is not None and not 1 <= duration <= 12:
+                return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
+        interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
+                                                     strategy_evidence=strategy_evidence)
         try:
             plan = self.planner.plan(interpretation, scoped)
         except InvalidInterpretationError:
@@ -129,8 +154,18 @@ class MarketingCopilotService:
             questions = tuple(q.input_key.value for q in plan.blocking_questions)
             return needs("planning_" + plan.planning_status.value.lower(), (questions or ("supported_request",),))
         if decision.mode is ExecutionMode.WORKFLOW:
+            required_research = frozenset()
+            if decision.scenario_key == STRATEGY_SCENARIO:
+                market_required = explicitly_requests_market_research(request.message)
+                external_required = intent.external_evidence_required and explicitly_requests_external_basis(request.message)
+                if market_required or external_required:
+                    required_research = external_research_nodes(plan.nodes, market_only=market_required)
+                    if not required_research:
+                        field = "market_research_source" if market_required else "external_research_source"
+                        return needs(ReasonCode.EXTERNAL_EVIDENCE_REQUIRED.value, ((field,),))
             try:
-                compiled = self.compiler.compile(plan)
+                compiled = (self.compiler.compile(plan, required_research=required_research)
+                            if required_research else self.compiler.compile(plan))
             except CompilationError:
                 return needs("unsupported_execution_plan")
             if self.graph_service is None:
@@ -138,7 +173,10 @@ class MarketingCopilotService:
             # Identity deliberately excludes plan: the graph service compares persisted
             # compiled identity and raises conflict for another plan under this key.
             run_id = identity("copilot.run.v1", request.actor_id, request.request_id)
-            await self.graph_service.start_compiled_run(owner_id=request.actor_id, run_id=run_id, plan=compiled)
+            options = {"telegram_brand": telegram_brand} if telegram_brand else {}
+            if workspace_scope is not None:
+                options["workspace_scope"] = workspace_scope
+            await self.graph_service.start_compiled_run(owner_id=request.actor_id, run_id=run_id, plan=compiled, **options)
             return result(ResultKind.WORKFLOW_STARTED, workflow=WorkflowStarted(run_id, compiled.source_plan_id))
 
         node = plan.nodes[0]

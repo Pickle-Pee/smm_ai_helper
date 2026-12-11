@@ -1,0 +1,22 @@
+[Unit]
+Description=Brenvio off-host erasure record writer
+After=network-online.target
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/brenvio/privacy-mirror/restic.env
+ExecStart=/usr/bin/python3 /etc/brenvio/privacy-mirror/erasure_journal_mirror.py serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=32s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

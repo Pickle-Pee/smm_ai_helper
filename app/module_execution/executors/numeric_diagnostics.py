@@ -4,10 +4,12 @@ from dataclasses import dataclass, fields
 from enum import Enum
 import json
 import logging
+import re
 import unicodedata
 
-from .common import SemanticRule, StatementSemanticsError
+from .common import NumericLocation, SemanticRule, StatementSemanticsError
 from .numeric_grounding import context_units, parent_context_units
+from .numeric_quantity import has_numeric_quantity
 
 log = logging.getLogger(__name__)
 POLICY_VERSION = "numeric_diagnostics.v1"
@@ -16,6 +18,7 @@ MAX_NODES = 2048
 MAX_CHARACTERS = 65536
 MAX_DEPTH = 32
 MAX_UNITS = 256
+_WEEK_LABEL = re.compile(r"(?:week|неделя) ([1-9][0-9]?)\s*[:.\-–—]\s*", re.IGNORECASE)
 
 
 class Observation(str, Enum):
@@ -182,13 +185,37 @@ def classify(payload, output, local, parents, error):
     )
 
 
+def _qualitative_observation(output, error):
+    location = error.numeric_location
+    if location not in (NumericLocation.TEXT, NumericLocation.ITEMS) or error.output_index is None:
+        return None
+    statement = output.outputs[error.output_index]
+    parts = enumerate(statement.items) if location is NumericLocation.ITEMS else ((None, statement.text),)
+    for index, item in parts:
+        if not has_numeric_quantity(item):
+            continue
+        label = _WEEK_LABEL.match(item) if index is not None and statement.output_name == "roadmap" else None
+        if label and not has_numeric_quantity(item[label.end():]):
+            kind = "week_label_in_order" if int(label[1]) == index + 1 else "week_label_out_of_order"
+        elif any(char.isdecimal() and not char.isascii() for char in item):
+            kind = "non_ascii_decimal"
+        elif any("0" <= char <= "9" for char in item):
+            kind = "ascii_decimal"
+        else:
+            kind = "spelled_quantity"
+        return {"item_index": index, "quantity_form": kind}
+    return None
+
+
 def observe(request, payload, output, evidence, parents, error, *, catalog_enabled):
     """Discard diagnostic exceptions, including messages, chains and tracebacks."""
     if (not isinstance(error, StatementSemanticsError)
             or error.rule is not SemanticRule.NUMERICAL_SUPPORT_REQUIRED):
         return
     summary = Summary()
+    qualitative = None
     try:
+        qualitative = _qualitative_observation(output, error)
         # evidence is the authoritative tuple from first_party_evidence. Bound
         # map construction too, not just the later source/unit traversal.
         if len(evidence) <= MAX_SOURCES:
@@ -210,6 +237,8 @@ def observe(request, payload, output, evidence, parents, error, *, catalog_enabl
         "units_scanned": summary.units_scanned, "other_raw_exact": summary.other_raw_exact.value,
         "other_parsed_exact": summary.other_parsed_exact.value,
     }
+    if qualitative is not None:
+        data["qualitative"] = qualitative
     for prefix, relations in (("selected_raw", summary.selected_raw), ("selected_parsed", summary.selected_parsed)):
         for field in fields(Relations):
             data[prefix + "_" + field.name] = getattr(relations, field.name).value

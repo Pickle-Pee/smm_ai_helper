@@ -261,7 +261,7 @@ def test_dockerfile_copies_registry_resource_into_repository_deployment():
     root = Path(__file__).resolve().parents[1]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     assert "WORKDIR /app" in dockerfile
-    assert "COPY . ." in dockerfile
+    assert "COPY app ./app" in dockerfile
     assert (root / "app/module_registry/v1.0.0.json").is_file()
     assert not any(root.glob("pyproject.toml"))
 

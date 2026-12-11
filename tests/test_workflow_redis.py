@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,7 +9,9 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError
 
+from app.redis_keys import EMAIL_AUTH_PREFIX, EMAIL_WAKEUP_KEY
 from app.workflows.queue import RedisWakeups, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
+from scripts.render_redis_acl import render_acl
 
 
 def test_redis_outage_does_not_fail_a_committed_request():
@@ -107,3 +110,42 @@ def test_lane_shutdown_when_cancel_races_with_redis_send_completion():
             await pool.aclose()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not os.getenv("REDIS_TEST_URL"), reason="REDIS_TEST_URL is not configured")
+@pytest.mark.parametrize("staging", [False, True])
+def test_email_outbox_wakeup_uses_scoped_redis_roles(tmp_path, staging):
+    roles = ["backend", "worker", "health"]
+    if staging:
+        roles.append("ledger_operator")
+    credential_files = {}
+    for role in roles:
+        credential_file = tmp_path / role
+        credential_file.write_text(uuid.uuid4().hex)
+        credential_file.chmod(0o600)
+        credential_files[role] = credential_file
+    rendered = render_acl(credential_files, staging=staging).splitlines()
+
+    async def verify_acl():
+        async with Redis.from_url(os.environ["REDIS_TEST_URL"]) as redis:
+            backend = f"test-email-backend-{uuid.uuid4().hex}"
+            worker = f"test-email-worker-{uuid.uuid4().hex}"
+            names = {"backend": backend, "worker": worker}
+            try:
+                for rule in rendered:
+                    _, role, permissions = rule.split(maxsplit=2)
+                    if role in names:
+                        tokens = re.findall(r"\([^)]*\)|\S+", permissions)
+                        await redis.execute_command("ACL", "SETUSER", names[role], *tokens)
+                for command in (("RPUSH", EMAIL_WAKEUP_KEY, "job"), ("LTRIM", EMAIL_WAKEUP_KEY, "-10", "-1")):
+                    for username in (backend, worker):
+                        assert await redis.execute_command("ACL", "DRYRUN", username, *command) == b"OK"
+                assert await redis.execute_command("ACL", "DRYRUN", worker, "BLPOP", EMAIL_WAKEUP_KEY, "1") == b"OK"
+                push_only = await redis.execute_command("ACL", "DRYRUN", backend, "BLPOP", EMAIL_WAKEUP_KEY, "1")
+                foreign_key = await redis.execute_command("ACL", "DRYRUN", worker, "GET", EMAIL_AUTH_PREFIX + "foreign")
+                assert b"permission" in push_only.lower()
+                assert b"permission" in foreign_key.lower()
+            finally:
+                await redis.execute_command("ACL", "DELUSER", backend, worker)
+
+    asyncio.run(verify_acl())

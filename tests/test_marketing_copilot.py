@@ -166,7 +166,7 @@ def test_combined_interpretation_validates_literal_excerpts_in_one_call():
     interpreter = MarketingIntentInterpreter(model)
     assert asyncio.run(interpreter.interpret_request("Курс фотографии для начинающих")) == response
     model.assert_awaited_once()
-    assert set(model.call_args.kwargs["response_schema"]["properties"]) == {"intent", "projection"}
+    assert set(model.call_args.kwargs["response_schema"]["properties"]) == {"intent", "projection", "strategy"}
     assert asyncio.run(interpreter.interpret_request("Придумай продукт")).projection.facts == ()
     # The trusted internal boundary remains strict even though provider conversion drops facts.
     with pytest.raises(CopilotContractError, match="literal"):
@@ -267,7 +267,11 @@ def test_interpreter_uses_injected_model_and_returns_only_strict_semantics():
     assert parameters["text"].startswith("Analyze")
     assert parameters["response_schema"]["additionalProperties"] is False
     assert "executor" not in parameters["response_schema"]["properties"]
-    assert "chain-of-thought" in parameters["instruction"]
+    instruction = parameters["instruction"]
+    assert "chain-of-thought" in instruction
+    assert "A request for a research outline, a plan to check alternatives" in instruction
+    assert '"Составь структуру анализа конкурентов и перечисли источники для проверки" means false' in instruction
+    assert '"Проведи анализ конкурентов по их публичным страницам и обоснуй выводы" means true' in instruction
     assert type(result.provided_urls) is tuple
 
 
@@ -559,6 +563,22 @@ def test_every_provider_slot_requires_literal_current_request_excerpt(key):
         assert asyncio.run(interpreter.interpret_request(text)).projection.facts == ()
 
 
+def test_positioning_projection_can_retain_customer_task_in_the_supplied_audience():
+    audience = "Руководители небольших складов, готовящие переход на адресное хранение"
+    customer_task = "готовящие переход на адресное хранение"
+    text = f"Цель бизнеса — получить заявки. Аудитория — {audience}."
+    wire = ProviderInterpretedRequest(intent=intent(IntentKind.POSITIONING),
+        projection=ProviderContextProjection(target_or_target_hypothesis=audience,
+                                             customer_job_or_need=customer_task))
+    model = AsyncMock(return_value=wire.model_dump_json())
+    interpreted = asyncio.run(MarketingIntentInterpreter(model).interpret_request(text))
+
+    assert {fact.key: fact.value for fact in interpreted.projection.facts} == {
+        "target_or_target_hypothesis": audience, "customer_job_or_need": customer_task,
+    }
+    assert "also copy that complete literal goal or task" in model.call_args.kwargs["instruction"]
+
+
 @pytest.mark.parametrize("projection", [{}, {key: None for key in CANONICAL_PROJECTION_FIELDS}])
 def test_null_and_absent_provider_facts_never_enter_authorized_context(projection):
     model = AsyncMock(return_value=json.dumps({"intent": intent().model_dump(mode="json"),
@@ -622,6 +642,28 @@ def test_production_strategy_stray_calculation_flag_reaches_planner_without_inve
     plan = MarketingOrchestratorPlanner().plan(request, resolved)
     assert {q.input_key.value for q in plan.blocking_questions} == {
         "business_goal", "product_truth"}
+
+
+def test_qualification_baseline_reaches_strategy_plan_when_provider_omits_it():
+    message = (
+        "Предложи органический план на 8 недель, напиши пост и определи квалифицированную заявку.\n"
+        "На контент есть 3 часа специалиста в неделю.\n"
+        "Исходные метрики: Прошлые 8 недель: 10 входящих заявок, из них 3 соответствовали критериям. "
+        "Источник заявок не размечен."
+    )
+    semantic = intent(IntentKind.MARKETING_STRATEGY, ready_post_requested=True, calendar_horizon="8 недель",
+                      requested_output="Органический план на 8 недель и готовый пост")
+    wire = ProviderInterpretedRequest(intent=semantic, projection=ProviderContextProjection())
+    model = AsyncMock(return_value=wire.model_dump_json())
+    interpreted = asyncio.run(MarketingIntentInterpreter(model).interpret_request(message))
+    context = ContextResolver().resolve()
+    decision = ExecutionPolicy().decide(interpreted.intent, context)
+    adapted, _ = OrchestratorAdapter().adapt(decision, context, message=message)
+    assert adapted.calendar_weeks == 8
+    assert adapted.ready_post_requested
+    assert adapted.qualified_lead_definition_requested
+    assert any("30% (3 ÷ 10 × 100%)" in line for line in adapted.funnel_report)
+    model.assert_awaited_once()
 
 
 def test_production_strategy_wire_contract_cannot_repeat_semantic_keys(monkeypatch):

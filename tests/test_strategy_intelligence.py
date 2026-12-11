@@ -13,8 +13,12 @@ from app.module_registry import ModuleId, ModuleRegistry, ModuleRegistryError, M
 from app.module_execution import ModuleExecutorDispatcher, UpstreamExecutionResult
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.executors import build_module_executor_registry, ExecutorOutputError
+from app.module_execution.executors.common import LocalEvidence, OutputFailureStage
+from app.module_execution.executors.market_analysis import MarketAnalysisExecutor, market_observation_sources
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
-from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch, Confidence, EvidenceSourceClass
+from app.marketing_orchestrator.quality_gates.contracts import (
+    EvaluationBatch, Confidence, EvidenceRecord, EvidenceSourceClass,
+)
 from app.orchestration_runtime.serialization import result_from_json, result_to_json, plan_to_json, plan_from_json
 from app.orchestration_runtime import PlanCompiler
 from tests.test_module_executors import fact, request, FakeModel, analyzer, dispatch
@@ -30,6 +34,41 @@ def market_facts(source_class="EXTERNAL_PRIMARY"):
     }]))
 
 
+def test_captured_market_reply_rejects_quote_ids_in_hypotheses_and_accepts_bound_observations(caplog):
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "market_analysis_qa_biz_08_research.json")
+                         .read_text(encoding="utf-8"))
+    raw = json.loads(fixture["raw_output"])
+    evidence = tuple(LocalEvidence(EvidenceRecord(
+        e["evidence_id"], EvidenceSourceClass(e["source_class"]), e["provenance"],
+    ), e["value"], Confidence(e["confidence"]), e["input_key"]) for e in fixture["evidence"])
+    req = request(ModuleId.MARKET_ANALYSIS, facts=(), outputs=tuple(raw["outputs"]))
+    model = AsyncMock(return_value=fixture["raw_output"])
+    executor = MarketAnalysisExecutor(model_call=model)
+    with pytest.raises(ExecutorOutputError) as rejected:
+        asyncio.run(executor.generate(req, evidence))
+    assert rejected.value.stage is OutputFailureStage.STATEMENT_SEMANTICS_INVALID
+    assert "rule=numerical_support_required" in caplog.text
+    assert "Never append a quote ID to prose" in model.await_args.kwargs["instruction"]
+
+    async def observations(**kwargs):
+        data = json.loads(kwargs["text"])
+        choices = data["external_market_observation_choices"]
+        for output, (source, options) in zip(("category_structure", "alternatives"), choices.items(), strict=True):
+            raw["outputs"][output].update(kind="OBSERVATION", text=options[0], evidence_ids=[source])
+        return json.dumps(raw)
+
+    model.side_effect = observations
+    result = asyncio.run(executor.generate(req, evidence))
+    normalized = result.normalized_result
+    citations = market_observation_sources(normalized)
+    assert set(citations) == {"category_structure", "alternatives"}
+    assert "protolabs.com" in citations["category_structure"][0].provenance
+    assert "radfordim.com" in citations["alternatives"][0].provenance
+    manifest = QualityGateEvaluator().evaluate(EvaluationBatch(batch_id="bat_market_replay",
+        results=(normalized,))).synthesis_manifest
+    assert fully_accepted(result, manifest.accepted_result_ids, manifest.accepted_claim_ids)
+
+
 def cmo_facts():
     return (fact("business_goal", "Grow qualified demand"), fact("product", "Scheduling software"))
 
@@ -43,8 +82,8 @@ def upstream(*results):
 
 
 class IntelligenceModel(FakeModel):
-    async def __call__(self, **kwargs):
-        raw = json.loads(await super().__call__(**kwargs))
+    def result(self, **kwargs):
+        raw = super().result(**kwargs)
         data = json.loads(kwargs["text"])
         # The inherited fake invokes mutate too early for structured additions.
         for statement in raw["outputs"]:
@@ -66,7 +105,7 @@ class IntelligenceModel(FakeModel):
             }]
         if getattr(self, "change", None):
             self.change(raw, data)
-        return json.dumps(raw)
+        return raw
 
 
 def run(req, change=None, model=None, site=None):
@@ -84,6 +123,16 @@ def valid_request(module):
     if module is ModuleId.VIRTUAL_CMO:
         return request(module, facts=cmo_facts(), upstream=upstream(positioning()))
     return request(module, facts=(), upstream=upstream(positioning()))
+
+
+def test_standalone_market_uses_the_authorized_product_from_workspace():
+    _, supplied_sources = market_facts()
+    model = IntelligenceModel(use_parents=True)
+    result = run(request(ModuleId.MARKET_ANALYSIS,
+                         facts=(fact("product", "Scheduling software"), supplied_sources)), model=model)
+
+    assert result.normalized_result.claims
+    assert model.calls
 
 
 @pytest.mark.parametrize("module", MODULES)
@@ -130,6 +179,151 @@ def test_first_party_only_limited_and_size_not_fabricated():
             next(s for s in raw["outputs"] if s["output_name"] == "market_size_if_supported").update(kind=kind, text=text)
         with pytest.raises(ExecutorOutputError):
             run(req, mutate)
+
+
+@pytest.mark.parametrize("text,accepted", [
+    ("Reported category revenue is 100 million dollars.", True),
+    ("The cited category generates $100 million in revenue.", False),
+])
+def test_sourced_market_quantity_requires_the_exact_statement(text, accepted):
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_size_if_supported",))
+    model = IntelligenceModel()
+
+    def select(raw, data):
+        source, = (row for row in data["local_evidence"] if row["input_key"] == "market_sources")
+        raw["outputs"][0].update(
+            kind="OBSERVATION" if accepted else "HYPOTHESIS", text=text, evidence_ids=[source["evidence_id"]],
+        )
+
+    if accepted:
+        result = run(req, select, model=model)
+        assert result.payload["outputs"][0]["text"] == text
+    else:
+        with pytest.raises(ExecutorOutputError) as rejected:
+            run(req, select, model=model)
+        assert rejected.value.stage.value == "statement_semantics_invalid"
+    assert "exact contiguous quote" in model.calls[0]["instruction"]
+
+
+@pytest.mark.parametrize("text,kind,accepted", [
+    ("Рабочее определение рынка: B2B-заказ мелких партий по чертежам заказчика.", "HYPOTHESIS", True),
+    ("Исследовать интерес к планированию встреч в сегменте B2C.", "HYPOTHESIS", True),
+    ("Гипотеза: в B2B-сегменте есть 200 заказчиков.", "HYPOTHESIS", False),
+    ("По описанию прошлых восьми недель поступали запросы.", "HYPOTHESIS", False),
+    ("За указанный в отчёте период поступали запросы.", "HYPOTHESIS", True),
+    ("B2B-продавцы сообщили об одинаковом росте.", "OBSERVATION", False),
+])
+def test_market_labels_do_not_disguise_quantities_or_observations(text, kind, accepted):
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
+
+    def select(raw, data):
+        source, = (row for row in data["local_evidence"] if row["input_key"] == "market_sources")
+        raw["outputs"][0].update(kind=kind, text=text, evidence_ids=[source["evidence_id"]])
+
+    if accepted:
+        assert run(req, select).payload["outputs"][0]["text"] == text
+    else:
+        with pytest.raises(ExecutorOutputError):
+            run(req, select)
+
+
+def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay():
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
+    model = IntelligenceModel()
+
+    def select(raw, _data):
+        raw["outputs"][0].update(kind="INFERENCE", text="Рабочее определение: B2B-рынок изготовления креплений.")
+
+    with pytest.raises(ExecutorOutputError) as rejected:
+        run(req, select, model=model)
+    assert rejected.value.stage.value == "schema_invalid"
+    fields = model.calls[0]["response_schema"]["$defs"]
+    assert fields["MarketObservation"]["properties"]["kind"]["enum"] == ["OBSERVATION"]
+    assert fields["MarketInterpretation"]["properties"]["kind"]["enum"] == ["HYPOTHESIS", "RECOMMENDATION"]
+
+
+def test_market_wire_requires_each_output_key_once_and_restores_canonical_result():
+    from jsonschema import Draft202012Validator, ValidationError
+
+    names = ("category_structure", "alternatives", "research_gaps.")
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=names)
+    model = IntelligenceModel()
+
+    def select(raw, data):
+        evidence_id, = data["external_market_observation_choices"]
+        raw["outputs"][1].update(kind="OBSERVATION",
+                                 text=data["external_market_observation_choices"][evidence_id][0],
+                                 evidence_ids=[evidence_id], parent_claim_ids=[])
+
+    result = run(req, select, model=model)
+    assert tuple(claim.declared_output_name for claim in result.normalized_result.claims) == names
+    call, = model.calls
+    schema = Draft202012Validator(call["response_schema"])
+    assert schema.schema["properties"]["outputs"]["required"] == list(names)
+    canonical = result_to_json(result)["payload"]
+    wire = {**canonical, "outputs": {statement["output_name"]: {
+        key: value for key, value in statement.items() if key != "output_name"
+    } for statement in canonical["outputs"]}}
+    schema.validate(wire)
+    # A provider cannot spend a second slot on alternatives at the expense of research_gaps.
+    wire["outputs"].pop("research_gaps.")
+    with pytest.raises(ValidationError, match="research_gaps"):
+        schema.validate(wire)
+
+
+def test_market_observation_wire_exposes_only_verbatim_attributed_choices():
+    req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
+    model = IntelligenceModel()
+
+    def select(raw, _data):
+        raw["outputs"][0].update(
+            kind="OBSERVATION",
+            text="Рабочее определение рынка: промышленные предприятия в Уральском федеральном округе.",
+        )
+
+    with pytest.raises(ExecutorOutputError) as rejected:
+        run(req, select, model=model)
+    assert rejected.value.stage.value == "schema_invalid"
+    fields = model.calls[0]["response_schema"]["$defs"]
+    allowed = fields["MarketObservationQuote"]["enum"]
+    assert "Reported category revenue is 100 million dollars." in allowed
+    assert "Local businesses describe scheduling delays. Reported category revenue is 100 million dollars." in allowed
+    assert fields["MarketObservation"]["properties"]["text"] == {"$ref": "#/$defs/MarketObservationQuote"}
+
+
+@pytest.mark.parametrize("multiline", [False, True])
+def test_market_observation_choices_bind_verbatim_option_to_matching_external_source(multiline):
+    supply = "A supplier fabricates brackets from customer drawings."
+    alternative = "A second supplier publishes its sheet metal fabrication process."
+    supplied = [
+        {"source_reference": "Supplier offer", "source_class": "EXTERNAL_PRIMARY",
+         "excerpt": f"{supply}\nQuotes depend on the drawings." if multiline else supply},
+        {"source_reference": "Industry analysis", "source_class": "EXTERNAL_SECONDARY",
+         "excerpt": alternative},
+    ]
+    req = request(ModuleId.MARKET_ANALYSIS, facts=(
+        fact("product_or_category", "Made-to-order brackets"),
+        fact("research", "Internal customer feedback"),
+        fact("market_sources", supplied),
+    ), outputs=("alternatives",))
+
+    def select(raw, data):
+        primary, secondary = [item["evidence_id"] for item in data["local_evidence"]
+                              if item["input_key"] == "market_sources"]
+        choices = data["external_market_observation_choices"]
+        assert set(choices) == {primary, secondary}
+        aliases = data.get("market_observation_quotes", {})
+        assert [aliases.get(value, value) for value in choices[primary]] == (
+            [f"{supply}\nQuotes depend on the drawings.", "Quotes depend on the drawings."]
+            if multiline else [supply]
+        )
+        assert [aliases.get(value, value) for value in choices[secondary]] == [alternative]
+        raw["outputs"][0].update(kind="OBSERVATION", text=choices[primary][0],
+                                 evidence_ids=[primary], parent_claim_ids=[])
+
+    result = run(req, select)
+    finding, = result.normalized_result.claims
+    assert finding.value == supplied[0]["excerpt"]
 
 
 def test_source_url_requires_capability_and_fake_safe_fetch():

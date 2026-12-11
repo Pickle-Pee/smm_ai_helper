@@ -3,6 +3,9 @@ import logging
 
 class ContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+            peer, method, _target, protocol, status = record.args
+            record.args = (peer, method, "[redacted target]", protocol, status)
         if record.exc_info:
             # Framework exception rendering can include SQL parameters, complete
             # Telegram updates or chained provider envelopes. Keep the type only.

@@ -1,0 +1,95 @@
+name: Security regressions
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - sale-ready
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-regression:
+    name: Offline security regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
+        env:
+          POSTGRES_DB: smm_mvp_test_security_ci
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: local-security-fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U fixture -d smm_mvp_test_security_ci"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgresql+asyncpg://fixture:local-security-fixture@localhost:5432/smm_mvp_test_security_ci
+      MVP_TEST_DATABASE_URL: postgresql+asyncpg://fixture:local-security-fixture@localhost:5432/smm_mvp_test_security_ci
+      REDIS_TEST_URL: redis://localhost:6379/15
+      TELEGRAM_BOT_TOKEN: fixture-telegram-token
+      BOT_BACKEND_TOKEN: fixture-bot-service-token
+      OPENAI_API_KEY: offline-security-fixture
+      OPENAI_BASE_URL: http://127.0.0.1:9
+      IMAGE_STORAGE_PATH: /tmp/brenvio-security-fixture-images
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install runtime and document fonts
+        run: |
+          python -m pip install -r requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-extra
+      - name: Verify the disposable database migration
+        run: |
+          alembic upgrade head
+          alembic check
+      - name: Run authentication, tenant, provider and file regressions
+        run: |
+          set -euo pipefail
+          python -m pytest -q --tb=short --junitxml="$RUNNER_TEMP/security.xml" \
+            tests/test_http_security.py tests/test_safe_http.py \
+            tests/test_web_auth_postgresql.py tests/test_web_session_http.py tests/test_web_session_http_postgresql.py \
+            tests/test_email_auth_http.py tests/test_email_credential_postgresql.py tests/test_email_outbox_postgresql.py \
+            tests/test_account_linking_postgresql.py tests/test_telegram_web_confirmation.py \
+            tests/test_web_projects_postgresql.py tests/test_web_documents_postgresql.py \
+            tests/test_web_shared_history_postgresql.py tests/test_web_workspace_postgresql.py \
+            tests/test_web_workspace_requests_postgresql.py tests/test_web_workspace_images_postgresql.py \
+            tests/test_web_workspace_graph_postgresql.py tests/test_web_usage_postgresql.py \
+            tests/test_responses_transport_hardening.py tests/test_workspace_staging_policy.py \
+            tests/test_provider_spend_postgresql.py tests/test_auth_restore_fence_postgresql.py \
+            tests/test_privacy_erasure_postgresql.py tests/test_workflow_redis.py
+          python - "$RUNNER_TEMP/security.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).getroot().findall("testsuite")
+          cases = sum(int(suite.attrib["tests"]) for suite in suites)
+          skipped = sum(int(suite.attrib["skipped"]) for suite in suites)
+          if cases == 0 or skipped:
+              raise SystemExit(f"Security evidence incomplete: {cases} cases, {skipped} skipped")
+          print(f"{cases} security regressions completed with zero skips")
+          PY

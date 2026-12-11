@@ -1,0 +1,12 @@
+services:
+  staging-backend:
+    environment:
+      WEB_PRIVACY_ERASURE_JOURNAL: /var/lib/brenvio-privacy/erasure-journal
+    volumes:
+      - ${STAGING_ERASURE_JOURNAL_DIRECTORY:?Set the independent staging journal directory}:/var/lib/brenvio-privacy
+
+  staging-migrate:
+    environment:
+      WEB_PRIVACY_ERASURE_JOURNAL: /var/lib/brenvio-privacy/erasure-journal
+    volumes:
+      - ${STAGING_ERASURE_JOURNAL_DIRECTORY:?Set the independent staging journal directory}:/var/lib/brenvio-privacy

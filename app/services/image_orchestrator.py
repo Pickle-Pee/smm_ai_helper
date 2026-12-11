@@ -1,7 +1,6 @@
 # app/services/image_orchestrator.py
 from __future__ import annotations
 
-import hashlib
 import io
 import logging
 import re
@@ -16,7 +15,9 @@ from app.agents.image_brief_agent import ImageBriefAgent
 from app.config import settings
 from app.images.presets import resolve_preset
 from app.images.template_renderer import TemplateRenderer
+from app.llm.provider_admission import check_provider_admission
 from app.llm.openai_images import generate_image
+from app.services.image_storage import opaque_owner_directory, resolve_telegram_image_path
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ class ImageOrchestrator:
         image_id = uuid.uuid4().hex
         owner = user_id.removeprefix("tg:")
         if not owner.isascii() or not owner.isdecimal():
-            owner = hashlib.sha256(user_id.encode()).hexdigest()
+            owner = opaque_owner_directory(user_id)
         base_path = Path(settings.IMAGE_STORAGE_PATH) / owner
         base_path.mkdir(parents=True, exist_ok=True)
 
@@ -94,15 +95,7 @@ class ImageOrchestrator:
         if not re.fullmatch(r"[0-9a-f]{32}", image_id):
             return None
         if user_id is not None:
-            owner = user_id.removeprefix("tg:")
-            if not owner.isascii() or not owner.isdecimal():
-                return None
-            # Numeric directories are portable; tg: folders support existing Linux media.
-            for folder in (owner, f"tg:{owner}"):
-                candidate = Path(settings.IMAGE_STORAGE_PATH) / folder / f"{image_id}.png"
-                if candidate.is_file():
-                    return candidate
-            return None
+            return resolve_telegram_image_path(image_id, user_id)
         p = self.image_index.get(image_id)
         if p and p.exists():
             return p
@@ -115,7 +108,16 @@ class ImageOrchestrator:
 
         return None
 
+    @staticmethod
+    def resolve_workspace_image_path(image_id: str, *, owner: str) -> Optional[Path]:
+        if not re.fullmatch(r"[0-9a-f]{32}", image_id):
+            return None
+        folder = opaque_owner_directory(owner)
+        candidate = Path(settings.IMAGE_STORAGE_PATH) / folder / f"{image_id}.png"
+        return candidate if candidate.is_file() else None
+
     async def _get_background(self, prompt: str, generation_size: str, *, user_id: str) -> bytes:
+        await check_provider_admission()
         return await generate_image(
             prompt=prompt,
             size=generation_size,
@@ -137,6 +139,7 @@ class ImageOrchestrator:
         render_overlay: bool = False,
         before_generation: Callable[[], Awaitable[None]] | None = None,
     ) -> Dict[str, Any]:
+        await check_provider_admission()
         brief = await self.brief_agent.run(
             platform=platform,
             use_case=use_case,

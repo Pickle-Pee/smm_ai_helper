@@ -15,12 +15,14 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models import ActiveProjectBinding, MarketingArtifact, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.llm.provider_admission import check_provider_admission
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.execution_store import ExecutionStore
 from app.services.chat_execution_service import ChatExecutionService
 from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion
 from app.marketing_copilot.provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
+from app.services.telegram_brand_selection import selected_brand_provider
 from app.telegram_request_identity import image_workflow_id
 
 
@@ -124,7 +126,7 @@ class ProjectContextService:
             if draft is None:
                 raise CopilotAPIError(404, "not_found")
             state = dict(draft.state_json)
-            await self.history.authorize(db, actor, state["source"]["public_id"])
+            await self.history.generation_source(db, actor, state["source"]["public_id"])
             if state.get("request_key") not in {None, request_key}:
                 raise CopilotAPIError(409, "request_conflict")
             if state.get("request_key") == request_key and state.get("text") != text:
@@ -219,7 +221,7 @@ class ProjectContextService:
                     raise CopilotAPIError(409, "stale_context")
                 if old.status != "completed":
                     raise ProviderUnavailable()
-                return thread, old, True
+                return thread, old, True, None
             if binding is None or thread is None or binding.version != expected_version:
                 raise CopilotAPIError(409, "stale_context")
             receipts = (ExecutionStore.identity(owner, request_key), ChatExecutionService.identity(actor, request_key),
@@ -230,6 +232,7 @@ class ProjectContextService:
                 # Delayed redelivery cannot turn a previous standalone update
                 # into a new paid question merely because selection changed.
                 raise CopilotAPIError(409, "request_conflict")
+            selected = await self.history.generation_source(db, actor, thread.public_id)
             # Across private chats there is one source thread per owner. Serialize
             # admissions on the thread independently of UI process locks.
             thread = await db.scalar(select(ProjectSession).where(
@@ -245,7 +248,7 @@ class ProjectContextService:
             db.add(turn)
             thread.last_activity_at = binding.last_activity_at = _now()
             await db.flush()
-            return thread, turn, False
+            return thread, turn, False, selected
 
     async def _finish(self, turn_id, reply):
         async with self.sessions() as db, db.begin():
@@ -270,7 +273,7 @@ class ProjectContextService:
             raise CopilotAPIError(422, "invalid_request") from None
         if not text or len(text) > 2000 or "\x00" in text:
             raise CopilotAPIError(422, "invalid_request")
-        thread, turn, replay = await self._claim(actor, chat_id, expected_version, request_key, text)
+        thread, turn, replay, selected = await self._claim(actor, chat_id, expected_version, request_key, text)
         if replay:
             # Do not load context or reach a provider for completed replay.
             async with self.sessions() as db:
@@ -287,10 +290,14 @@ class ProjectContextService:
                 packet = {"source": restored["context"], "source_id": thread.public_id,
                     "dialogue": prior, "current_question": text,
                     "window": {"max_prior_turns": 12, "max_reply_characters_per_turn": 2000}}
+                if selected is not None:
+                    packet["brand_profile"] = selected.fields
                 instruction = ExpertInstructionComposer().compose(PROJECT_INSTRUCTIONS).rendered_text
-                async with asyncio.timeout(30):
-                    raw = await self.model_call(instruction=instruction, text=json.dumps(packet, ensure_ascii=False),
-                        response_schema=ProjectReply.model_json_schema())
+                with selected_brand_provider(actor, selected.reference if selected else None, sessions=self.sessions):
+                    await check_provider_admission()
+                    async with asyncio.timeout(30):
+                        raw = await self.model_call(instruction=instruction, text=json.dumps(packet, ensure_ascii=False),
+                            response_schema=ProjectReply.model_json_schema())
                 reply = ProjectReply.model_validate_json(raw).reply
         except BaseException as exc:
             # Shield the short completion transaction; a crash still leaves a

@@ -1,0 +1,24 @@
+# W3 · Read saved Web conversations in Telegram
+
+With `WEB_SHARED_HISTORY_ENABLED` and the Web API, email, account linking and Workspace gates enabled, an owner using an email-authenticated browser can choose a conversation in an active personal project and make it visible to their verified Telegram account. Sharing binds one Workspace thread to the exact active link or attachment. Unlink removes the bot's ability to read the thread. After relinking the user explicitly shares the thread again. Team, archived, deleted and foreign threads are outside this capability.
+
+The browser can discover whether the sharing control is enabled under `Me.features.telegram_thread_sharing`. The control uses the existing same-origin cookie and CSRF boundary. `GET /v2/threads/{thread_id}/telegram-share` returns the current `active` boolean. `PUT` enables access and returns the same resource. `DELETE` disables access and returns 204. An owner with no verified link receives `409 telegram_identity_required` on activation. Responses are private and non-cacheable. Public edge and frontend integration must be coordinated with the generated Web contract.
+
+The private bot transport lists an eligible project's shared threads with `GET /internal/identity/linked-web-threads?project_id=…`. It reads history in chronological sequence with `GET /internal/identity/linked-web-threads/{thread_id}/messages`. The usual bot service authentication and actor binding apply. The private chat commands are `/webthreads <project>` and `/webthread <thread>`. The underlying saved Workspace rows are authoritative. Reads display persisted text and validated result excerpts, with no inference, recovery writes or artifact downloads.
+
+Revision `20261209_0032` adds share preferences. Removing a preference or rolling back the revision withdraws the connection to Telegram. Workspace messages, saved results and both original accounts remain in their normal stores.
+
+
+## Authorized continuation from Telegram
+
+In addition to the read gate, set `WEB_SHARED_HISTORY_WRITES_ENABLED` to surface the ability to continue a shared personal Workspace thread. The email-authenticated owner grants write access separately through `GET`, `PUT` or `DELETE /v2/threads/{thread_id}/telegram-continuation`. GET and PUT return the current `active` boolean, and DELETE returns 204. PUT requires an existing read share under the current link. `Me.features.telegram_thread_continuation` advertises availability for the current browser session. Existing read preferences alone confer no write authority.
+
+In the private bot, `/webreply <thread-id> <message>` submits through the trusted transport. `/webstatus <thread-id> <message-id>` checks the saved execution. The canonical Workspace message keeps the authenticated Telegram user's durable author ID. The project resource owner, Telegram actor, origin, grant version, membership and brand versions are recorded separately. Duplicate deliveries reuse one canonical request ID. The native Workspace claim, provider admission and workers handle execution. History selection consumes only data within the active grant, and Web turns using linked history retain that dependency for later stages. Revocation can stop a queued or in-flight result while preserving already saved history.
+
+Revision `20261209_0036` adds write opt-in and trusted transport provenance. Existing read-only preferences gain no write permission automatically. Downgrade refuses to discard existing delegated delivery records.
+
+## Attach an isolated Telegram conversation
+
+`WEB_TELEGRAM_ORIGIN_BRIDGE_ENABLED` additionally enables an email-authenticated owner to attach an authorized native `c:<epoch>` conversation to a ready personal Workspace project. `GET /v2/projects/{id}/telegram-origin?source_public_id=…` verifies eligibility and returns the canonical thread when already attached. An explicit `POST /v2/projects/{id}/telegram-origin` with `source_public_id` and `confirm: true` creates the shared Workspace thread and enables both read and continuation in the linked bot. Replaying a prior attach returns the same thread for that proof and project. A new verified link needs a new explicit attach.
+
+The original transcript remains in Telegram. Revision `20261209_0039` stores its real author, stable native source reference and completed-assistant cutoff. `GET /v2/threads/{id}/telegram-origin` and the private bot's `/websource <thread>` display the historical prefix as saved. New turns in both channels use the canonical Workspace stream. Provider context may include the bounded prefix only while the stored source and grant incarnation both remain authorized. Revoke, unlink, or a rotated grant removes that history dependency from new prompts. `l:chat` and other historical formats remain available through existing archive reads.

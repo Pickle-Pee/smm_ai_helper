@@ -8,7 +8,9 @@ import httpx
 import pytest
 
 from app.config import settings, MAX_OUTPUT_TOKENS_CAP
+from app.llm.openai_images import generate_image
 from app.llm.openai_text import chat, ModelResponseError, ModelResponseFailureReason
+from app.llm.provider_admission import ProviderDispatchPaused
 
 SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}},
           "required": ["ok"], "additionalProperties": False}
@@ -64,6 +66,36 @@ def install(monkeypatch, *responses):
 
 def call(**kwargs):
     return asyncio.run(chat(MESSAGES, "configured-model", **kwargs))
+
+
+def test_global_dispatch_stop_applies_to_text_and_images(monkeypatch, tmp_path):
+    state = tmp_path / "provider-admission"
+    monkeypatch.setattr(settings, "PROVIDER_DISPATCH_STATE_FILE", str(state))
+    requests, _ = install(
+        monkeypatch, httpx.Response(200, json=completed()),
+        httpx.Response(200, json={"data": [{"b64_json": "eA=="}]}),
+    )
+
+    async def run():
+        async def verify_closed():
+            with pytest.raises(ProviderDispatchPaused):
+                await chat(MESSAGES, "configured-model", response_format=FORMAT)
+            with pytest.raises(ProviderDispatchPaused):
+                await generate_image("synthetic image", "1024x1024", "gpt-image-1")
+            assert requests == []
+
+        await verify_closed()  # A configured but missing file fails closed.
+        state.write_bytes(b"closed\n")
+        await verify_closed()
+        state.write_bytes(b"open\n")
+        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", False)
+        await verify_closed()
+        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", True)
+        await chat(MESSAGES, "configured-model", response_format=FORMAT)
+        assert await generate_image("synthetic image", "1024x1024", "gpt-image-1") == b"x"
+
+    asyncio.run(run())
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == ["responses", "generations"]
 
 
 def receipts(caplog):
@@ -143,7 +175,19 @@ def test_schema_400_never_drops_format(monkeypatch, caplog, param, code):
     with pytest.raises(httpx.HTTPStatusError):
         call(response_format=FORMAT)
     assert len(requests) == 1 and wire(requests)[0]["text"]["format"] == FORMAT
-    assert receipts(caplog)[0].outcome == "http_error"
+    finished, = receipts(caplog)
+    assert finished.outcome == "http_error"
+    assert finished.provider_error_code == code
+    assert finished.provider_error_parameter == param
+
+
+def test_http_400_logs_unknown_error_fields_without_provider_content(monkeypatch, caplog):
+    install(monkeypatch, httpx.Response(400, json={"error": {
+        "param": "PRIVATE_PARAM", "code": ["PRIVATE_CODE"], "message": "PRIVATE_SCHEMA"}}))
+    with pytest.raises(httpx.HTTPStatusError):
+        call(response_format=FORMAT)
+    finished, = receipts(caplog)
+    assert finished.provider_error_code == finished.provider_error_parameter == "other"
 
 
 @pytest.mark.parametrize("retries,expected", [(0, 1), (1, 2), (2, 3), (100, 3), (-1, 1)])
@@ -260,3 +304,38 @@ def test_token_exhaustion_cannot_expand_capped_payload(monkeypatch, caplog, empt
     assert len(requests) == 1 and wire(requests)[0]["max_output_tokens"] == MAX_OUTPUT_TOKENS_CAP
     record, = receipts(caplog)
     assert record.input_tokens == 11 and record.billing_outcome == "unknown"
+
+
+def test_workspace_usage_observes_each_text_and_image_post(monkeypatch):
+    from app.llm import usage_observer
+    from app.llm.openai_images import generate_image
+
+    requests, _ = install(
+        monkeypatch,
+        httpx.Response(200, json=completed(model="served-text", usage={"input_tokens": 9})),
+        httpx.Response(200, json={"data": [{"b64_json": "aW1hZ2U="}]}),
+    )
+    started, finished = [], []
+
+    async def begin(call_id, kind, requested_model, correlation):
+        assert len(requests) == len(started)
+        started.append((call_id, kind, requested_model))
+
+    async def finish(call_id, http_status, data, sent, outcome):
+        assert len(requests) == len(finished) + 1
+        finished.append((call_id, http_status, data, sent, outcome))
+
+    async def run():
+        with usage_observer.observe_usage((begin, finish)):
+            assert await chat(MESSAGES, "requested-text") == ('{"ok":true}', {"input_tokens": 9})
+            assert await generate_image("test", "1024x1024", "gpt-image-1") == b"image"
+
+    asyncio.run(run())
+    assert [(kind, model) for _, kind, model in started] == [
+        ("text", "requested-text"), ("image", "gpt-image-1"),
+    ]
+    assert [kind for _, kind, _, _, _ in finished] == [200, 200]
+    assert [call_id for call_id, *_ in started] == [call_id for call_id, *_ in finished]
+    assert all(sent and outcome == "success" for _, _, _, sent, outcome in finished)
+    assert finished[0][2]["model"] == "served-text"
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == ["responses", "generations"]

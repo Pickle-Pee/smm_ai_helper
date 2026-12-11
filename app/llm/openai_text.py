@@ -11,8 +11,12 @@ from typing import Any, Dict, List, Tuple
 
 import httpx
 
+from app.llm.provider_admission import check_provider_admission
+from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
+from app.llm import monetary_guard, usage_observer
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
+from app.llm.provider_payload import reject_service_credentials
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
 
 log = logging.getLogger(__name__)
@@ -151,6 +155,8 @@ def _response_metadata(data: Any, budget: int) -> dict[str, Any]:
                 "present" if isinstance(data["usage"], dict) else "invalid")),
     }
     usage = data.get("usage")
+    input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+    cached_cap = input_tokens if type(input_tokens) is int and 0 <= input_tokens < 2 ** 31 else -1
     output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
     reasoning_cap = output_tokens if type(output_tokens) is int and 0 <= output_tokens <= budget else budget
     fields["output_tokens_details_state"] = (
@@ -160,6 +166,7 @@ def _response_metadata(data: Any, budget: int) -> dict[str, Any]:
     )
     for name, container, cap in (
         ("input_tokens", usage, 2 ** 31 - 1),
+        ("cached_tokens", usage.get("input_tokens_details") if isinstance(usage, dict) else None, cached_cap),
         ("total_tokens", usage, 2 ** 31 - 1),
         ("output_tokens", usage, budget),
         ("reasoning_tokens", usage.get("output_tokens_details") if isinstance(usage, dict) else None, reasoning_cap),
@@ -194,8 +201,10 @@ def _log_provider_event(fields, *, level=logging.INFO):
             *fields.values(), extra=fields)
 
 
-async def _post_response(client, url, *, headers, payload, single_attempt):
+async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None):
     """Observe exactly one POST using the same envelope barrier as the caller."""
+    await check_provider_admission()
+    reject_service_credentials(payload)
     schema = payload.get("text", {}).get("format", {}).get("schema")
     fields = {
         "telemetry_version": "llm_provider_request.v1",
@@ -204,6 +213,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
         **correlation_fields(),
         "model": safe_label(payload["model"]),
         "max_output_tokens": payload["max_output_tokens"],
+        "reasoning_effort": payload.get("reasoning", {}).get("effort"),
         "schema_fingerprint": hashlib.sha256(json.dumps(
             schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()).hexdigest() if schema is not None else None,
@@ -220,8 +230,32 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
     reason = None
     primary_error = None
     outcome = "transport_error"
+    request_started = False
+    usage_started = False
+    spend_reserved = False
     try:
-        response = await client.post(url, headers=headers, json=payload)
+        if hooks:
+            # The durable reservation can outlive a Web brand grant.
+            await check_provider_admission()
+        usage_started = await usage_observer.started(fields["provider_call_id"], "text", fields["model"], fields)
+        if usage_started:
+            await check_provider_admission()
+        if live_staging_enabled():
+            request = client.build_request("POST", url, headers=headers, json=payload)
+            reservation = await reserve_staging_post(url, payload, len(request.content), output_budget=output_budget)
+            await check_provider_admission()
+            log_staging_post(request, reservation)
+            request_started = True
+            response = await client.send(request)
+            outcome = "success" if response.is_success else "http_error"
+            await record_staging_response(response, reservation)
+        else:
+            if monetary_guard.required():
+                await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
+                spend_reserved = True
+                await check_provider_admission()
+            request_started = True
+            response = await client.post(url, headers=headers, json=payload)
         try:
             data = response.json()
         except ValueError:
@@ -280,6 +314,19 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
         if safe_provider_id(request_id, "request") is not None:
             fields["x_request_id"] = request_id
             fields["request_id"] = request_id
+        if response is not None and response.status_code == 400:
+            error = data.get("error") if isinstance(data, dict) else None
+            if isinstance(error, dict):
+                code, parameter = error.get("code"), error.get("param")
+                fields["provider_error_code"] = code if code in (
+                    "invalid_request_error", "invalid_json_schema", "invalid_value", "invalid_type",
+                    "missing_required_parameter", "unsupported_parameter", "unsupported_value",
+                    "context_length_exceeded", "string_above_max_length",
+                ) else "other"
+                fields["provider_error_parameter"] = parameter if parameter in (
+                    "model", "input", "service_tier", "max_output_tokens", "temperature",
+                    "reasoning", "reasoning.effort", "text", "text.format", "text.format.schema",
+                ) else "other"
         details = data.get("incomplete_details") if isinstance(data, dict) else None
         incomplete = details.get("reason") if isinstance(details, dict) else None
         fields["incomplete_reason"] = (incomplete if type(incomplete) is str and incomplete in
@@ -292,6 +339,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
             fields[counter + "_usage_state"] = (
                 "unknown" if response is None else "reported_zero" if state == "reported" and fields[counter] == 0
                 else "reported" if state == "reported" else "missing" if state == "missing" else "unknown")
+        cached_state = fields.get("cached_tokens_state")
+        fields["cached_tokens_usage_state"] = (
+            "unknown" if response is None else "reported_zero" if cached_state == "reported" and fields["cached_tokens"] == 0
+            else "reported" if cached_state == "reported" else "missing" if cached_state == "missing" else "unknown")
         states = [fields[c + "_usage_state"] for c in ("input_tokens", "output_tokens", "reasoning_tokens")]
         fields["token_usage_state"] = (
             "unknown" if response is None else "reported_zero" if all(s == "reported_zero" for s in states)
@@ -302,11 +353,18 @@ async def _post_response(client, url, *, headers, payload, single_attempt):
                                     request_id=request_id, payload=payload, telemetry=fields)
         else:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
+        sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        if spend_reserved:
+            await monetary_guard.settle(fields["provider_call_id"], fields["http_status"], data, sent=sent)
+        if usage_started:
+            uncertain = fields["outcome_unknown"] or (response is not None and response.status_code >= 500)
+            await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
+                                          sent=sent, outcome="unknown" if uncertain else outcome)
         if hooks:
             try:
                 # Connect/pool faults occur before any request can reach the
                 # provider. Other transport failures leave completion unknown.
-                receipt = {**fields, "request_not_sent": isinstance(
+                receipt = {**fields, "request_not_sent": not request_started or isinstance(
                     primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
                 if response is not None and response.status_code == 429:
                     receipt["retry_after"] = response.headers.get("Retry-After")
@@ -356,6 +414,7 @@ async def chat(
     *,
     single_attempt: bool = False,
     output_budget: ModuleOutputBudget | None = None,
+    reasoning_effort: str | None = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """
     Responses API:
@@ -399,6 +458,8 @@ async def chat(
                 or response_format.get("type") != "json_schema" or response_format.get("strict") is False):
             raise ValueError("Module output budget requires a strict single attempt")
         payload["max_output_tokens"] = module_output_tokens(output_budget)
+        if live_staging_enabled() and output_budget is ModuleOutputBudget.VIRTUAL_CMO and model == "gpt-6-luna":
+            payload["service_tier"] = "default"
 
     if response_format is not None:
         fmt = dict(response_format)
@@ -413,9 +474,17 @@ async def chat(
         if not model.startswith("gpt-4"):
             payload["reasoning"] = {"effort": "low"}
 
+    if reasoning_effort is not None:
+        if model != "gpt-6-luna" or reasoning_effort not in {"low", "medium"}:
+            raise ValueError("Unsupported text model reasoning profile")
+        payload["reasoning"] = {"effort": reasoning_effort}
+
     # A governed workflow accounts for every POST, including nested capabilities.
     hooks = provider_hooks()
-    single_attempt = single_attempt or hooks is not None
+    staging = live_staging_enabled()
+    if staging:
+        payload["store"] = False
+    single_attempt = single_attempt or hooks is not None or staging
     if hooks is not None and len(hooks) == 3:
         saved = await hooks[2](payload)
         if saved is not None:
@@ -423,12 +492,16 @@ async def chat(
     timeout = httpx.Timeout(settings.HTTP_TIMEOUT)
     posts = 1 if single_attempt else min(MAX_LEGACY_POSTS, max(1, settings.HTTP_RETRIES + 1))
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    client_options = {}
+    if staging or (settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
+                   and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"):
+        client_options["trust_env"] = False
+    async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
         for attempt in range(posts):
             # The payload is never enlarged; the one loop accounts for every POST.
             # Do not catch transport errors: a lost response has an unknown outcome.
             resp = await _post_response(client, url, headers=headers, payload=payload,
-                                        single_attempt=single_attempt)
+                                        single_attempt=single_attempt, output_budget=output_budget)
             if not single_attempt and resp.status_code == 400 and "temperature" in payload:
                 try:
                     error = resp.json().get("error")
@@ -441,6 +514,7 @@ async def chat(
                     payload.pop("temperature")
                     continue
             if (not single_attempt and resp.status_code in RETRYABLE_STATUS_CODES
+                    and (not monetary_guard.required() or resp.status_code < 500)
                     and attempt + 1 < posts):
                 await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
                 continue

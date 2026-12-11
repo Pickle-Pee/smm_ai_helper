@@ -1,16 +1,88 @@
 """Supplied-source market analysis. No search provider or model prior as evidence."""
+from copy import deepcopy
+import re
+
 from pydantic import ValidationError
 
 from app.marketing_orchestrator.quality_gates.contracts import (
-    BlockingReason, Confidence, EvidenceRecord, EvidenceSourceClass,
+    BlockingReason, ClaimType, Confidence, EvidenceRecord, EvidenceSourceClass,
 )
+from app.model_generation_policy import ModuleOutputBudget
 from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
 
-from .common import (LocalEvidence, blocked, facts_for, first_party_evidence,
-                     parent_claims, plain, scoped_facts, stable_id)
+from .claim_support import assertion_support
+from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, blocked, facts_for,
+                     first_party_evidence, parent_claims, plain, scoped_facts, stable_id)
 from .intelligence_common import IntelligenceExecutor
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
+from .numeric_quantity import has_numeric_quantity
+from .provider_schema import has_enum_control_character
+from .support_schema import check_schema_bounds
+
+
+_TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
+_MARKET_KINDS = ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION")
+_EXTERNAL_SOURCES = {EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY}
+_MAX_OBSERVATION_QUOTES = 64
+_MAX_OBSERVATION_SCHEMA_CHARS = 14000
+
+
+def market_observation_sources(normalized_result):
+    """Resolve directly cited external evidence for accepted market observations."""
+    external = {item.evidence_id: item for item in normalized_result.evidence
+                if item.source_class in _EXTERNAL_SOURCES}
+    return {claim.declared_output_name: tuple(external[e] for e in claim.evidence_ids if e in external)
+            for claim in normalized_result.claims if claim.claim_type is ClaimType.OBSERVATION
+            and any(e in external for e in claim.evidence_ids)}
+
+
+def has_market_quantity(text: str) -> bool:
+    return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
+
+
+def _observation_candidates(request, evidence):
+    ordered = sorted(evidence, key=lambda item: item.input_key != "market_sources")
+    for item in ordered:
+        if item.input_key != "market_sources" or not isinstance(item.value, str) or len(item.value) <= 4000:
+            continue
+        # The fetcher joins complete text lines and can truncate the last one.
+        # Keep each early paragraph intact so qualifications on the same line
+        # survive and long suffixes do not crowd out the start of every source.
+        paragraphs = [line.strip() for line in item.value.splitlines()[:-1]]
+        complete = [line for line in paragraphs if 30 <= len(line) <= 500 and line.endswith((".", "!", "?"))]
+        yield from complete[:8]
+
+    assertions = [item.value for item in ordered if isinstance(item.value, str)]
+    assertions.extend(quote for parent in parent_claims(request).values()
+                      for quote in assertion_support(parent.value))
+    for value in assertions:
+        source = value.strip()
+        yield source
+        # Keep trailing conditions with a quoted assertion. Allow a later
+        # complete statement without requiring preceding unrelated sentences.
+        for boundary in re.finditer(r"(?<=[.!?])\s+", source):
+            yield source[boundary.end():]
+
+
+def observation_quotes(request, evidence):
+    quotes = {}
+    limit = _MAX_OBSERVATION_SCHEMA_CHARS
+    for quote in _observation_candidates(request, evidence):
+        if 1 <= len(quote) <= min(4000, limit) and quote not in quotes:
+            quotes[quote] = None
+            limit -= len(quote)
+            if len(quotes) == _MAX_OBSERVATION_QUOTES:
+                break
+    return quotes
+
+
+def observation_references(quotes):
+    # The strict provider grammar rejects some control characters in enum strings.
+    # Preserve the source excerpt as data, and keep only opaque IDs in the schema.
+    if not any(has_enum_control_character(quote) for quote in quotes):
+        return {}
+    return {f"Q{index:03d}": quote for index, quote in enumerate(quotes, 1)}
 
 
 class MarketAnalysisExecutor(IntelligenceExecutor):
@@ -22,24 +94,112 @@ class MarketAnalysisExecutor(IntelligenceExecutor):
 No search, prior model knowledge, fabricated citations or external market facts.
 Define the market before sizing. Preserve primary versus secondary source classes.
 First-party facts describe the company's experience, not the entire market.
-Observations quote supplied support verbatim. Numbers may only occur in verbatim
+Fill relevant source-backed OBSERVATION slots before writing interpretations.
+For explicitly required external research, use alternatives or category_structure
+for an applicable supplier offering. When separate requested slots fit excerpts
+from different sources, use those slots to cover the different sources.
+Select the quote from external_market_observation_choices for the cited evidence ID.
+In an OBSERVATION, text is exactly the selected quote or quote ID, as specified by
+the schema. Never append a quote ID to prose or put one in a HYPOTHESIS or
+RECOMMENDATION. Cite only the source that contains the selected quote.
+Website statements describe what the page says. A foreign supplier's published
+offering can illustrate an alternative without proving local availability, demand,
+or market size. If no excerpt is relevant, leave the gap explicit.
+Keep interpretation in separate outputs. Numbers may only occur in verbatim
 supported statements, never invented TAM/SAM/SOM, growth, share or customer statistics.
+For a statement with a quantity, its entire text must be an exact contiguous quote
+from the cited local evidence value or parent assertion. Preserve the wording,
+punctuation, units and sample limits. Put attribution in the support fields and
+interpretation in separate qualitative statements. Do not copy a source label,
+combine excerpts, convert counts into percentages or restate a quantity in words.
+When no suitable quote fits the output, provide a qualitative hypothesis and state
+the evidence gap without a quantity.
 Without numerical sizing evidence, market_size_if_supported is an unknown hypothesis
 without numbers. Category, demand, segments, JTBD, CEP, alternatives, opportunities
 and white spaces beyond observations are hypotheses, with explicit research gaps.
-Use all canonical requested names including punctuation. No hidden reasoning."""
+Use the canonical requested names, including punctuation, as keys in outputs.
+Return one statement per key. If several excerpts fit the same name, choose the
+strongest or use a different key only when the excerpt supports it. No hidden reasoning."""
     limitation = "Source-backed analysis only; no autonomous search or market census. Unsupported market size, growth, share and behavior remain unknown."
 
     def __init__(self, *, model_call, analyzer=None, composer=None):
         super().__init__(model_call=model_call, composer=composer)
         self._analyzer = analyzer
 
+    def output_budget_for(self, request) -> ModuleOutputBudget:
+        return ModuleOutputBudget.MARKET_ANALYSIS
+
+    def wire_schema_for(self, request, validation_schema, evidence):
+        schema = deepcopy(validation_schema)
+        definitions = schema["$defs"]
+        statement = definitions.pop("MarketStatement")
+        for variant in (statement, *statement["anyOf"]):
+            variant["properties"].pop("output_name")
+            variant["required"].remove("output_name")
+        interpretations = deepcopy(statement)
+        for variant in (interpretations, *interpretations["anyOf"]):
+            variant["properties"]["kind"]["enum"] = ["HYPOTHESIS", "RECOMMENDATION"]
+            variant["properties"]["text"]["description"] = (
+                "Write a qualitative inference or action, without quote IDs in the text. "
+                "For a reported cohort use a phrase like "
+                "'the reported period' and leave its exact duration, counts and units in a sourced observation. "
+                "Amounts and durations written out in words still require a verbatim source quote."
+            )
+        definitions["MarketInterpretation"] = interpretations
+        allowed = [{"$ref": "#/$defs/MarketInterpretation"}]
+
+        quotes = observation_quotes(request, evidence)
+        references = observation_references(quotes)
+        if quotes:
+            for variant in (statement, *statement["anyOf"]):
+                variant["properties"]["kind"]["enum"] = ["OBSERVATION"]
+                variant["properties"]["text"] = {"$ref": "#/$defs/MarketObservationQuote"}
+            definitions["MarketObservation"] = statement
+            definitions["MarketObservationQuote"] = {"type": "string", "enum": list(references or quotes)}
+            allowed.append({"$ref": "#/$defs/MarketObservation"})
+        definitions["MarketFinding"] = {"anyOf": allowed}
+        schema["properties"]["outputs"] = {
+            "type": "object",
+            "properties": {name: {"$ref": "#/$defs/MarketFinding"} for name in request.expected_outputs},
+            "required": list(request.expected_outputs),
+            "additionalProperties": False,
+        }
+        check_schema_bounds(schema)
+        return schema
+
+    def model_input_for(self, request, data, evidence, parents):
+        quotes = observation_quotes(request, evidence)
+        references = observation_references(quotes)
+        wire_quotes = references or {quote: quote for quote in quotes}
+        choices = {}
+        for item in evidence:
+            if item.record.source_class in _EXTERNAL_SOURCES and isinstance(item.value, str):
+                matching = [key for key, quote in wire_quotes.items() if quote in item.value]
+                if matching:
+                    choices[item.record.evidence_id] = matching
+        if choices:
+            data = {**data, "external_market_observation_choices": choices}
+        if references:
+            data = {**data, "market_observation_quotes": references,
+                    "market_observation_quote_rule": "In an OBSERVATION, text is only the quote ID. "
+                    "Cite the evidence ID that lists that quote. Keep quote IDs out of interpretation text."}
+        return data
+
+    def decode_wire_payload(self, request, payload, evidence):
+        references = observation_references(observation_quotes(request, evidence))
+        outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
+        if references:
+            for statement in outputs:
+                if statement["kind"] == "OBSERVATION":
+                    statement["text"] = references[statement["text"]]
+        return {**payload, "outputs": outputs}
+
     async def execute(self, request):
         early = self.prepare(request)
         if early is not None:
             return early
         facts = scoped_facts(request)
-        if not facts_for(facts, "product_or_category"):
+        if not (facts_for(facts, "product_or_category") or facts_for(facts, "product")):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT,
                            "Supply product_or_category")
         source_facts = facts_for(facts, "market_sources")
@@ -96,12 +256,16 @@ Use all canonical requested names including punctuation. No hidden reasoning."""
         return await self.generate(request, tuple(evidence))
 
     def validate_statement(self, statement, local, parents):
-        super().validate_statement(statement, local, parents)
-        external = any(local[e].record.source_class in (
-            EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY
-        ) for e in statement.evidence_ids)
-        if statement.kind not in ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION"):
-            raise ValueError("Market inference must remain an explicit hypothesis")
+        super().validate_statement(statement, local, parents, quantity_check=has_market_quantity)
+        if statement.kind == "OBSERVATION":
+            for eid in statement.evidence_ids:
+                item = local[eid]
+                if (item.record.source_class in _EXTERNAL_SOURCES
+                        and (not isinstance(item.value, str) or statement.text not in item.value)):
+                    raise StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)
+        external = any(local[e].record.source_class in _EXTERNAL_SOURCES for e in statement.evidence_ids)
+        if statement.kind not in _MARKET_KINDS:
+            raise StatementSemanticsError(SemanticRule.STRATEGY_KIND_INVALID)
         if statement.output_name == "market_size_if_supported" and not external:
             if statement.kind != "HYPOTHESIS" or any(c.isdigit() for c in statement.text):
                 raise ValueError("Market size without external numerical support must remain unknown")

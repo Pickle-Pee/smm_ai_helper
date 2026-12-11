@@ -223,7 +223,7 @@ def test_telegram_sync_real_api_saves_receipt_without_graph_run(mvp_database, mo
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("format_case", ["with_heading", "without_heading", "production_retest"])
+@pytest.mark.parametrize("format_case", ["with_heading", "without_heading", "production_retest", "choose_prior_option"])
 def test_followup_changes_telegram_reply_format_using_saved_chat_context(
     mvp_database, monkeypatch, format_case,
 ):
@@ -252,7 +252,13 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
                  "Ответь только таблицей из 3 столбцов и 2 строк данных.")
         revision = "Теперь смени формат по той же задаче: один совет одним предложением до 12 слов."
         table = "Канал | Плюс | Минус\nTelegram | Скорость | Подписка\nПочта | Охват | Задержка"
+    if format_case == "choose_prior_option":
+        first = "Назови три канала поиска клиентов консультанта ровно тремя пунктами."
+        revision = "А теперь назови самый подходящий из этих вариантов. Ответь одним предложением, без списка."
+        table = "- Рекомендации клиентов.\n- Профессиональные сообщества.\n- Партнёрства с консультантами."
     advice = "Отправляйте читателям одно письмо за сутки до события."
+    if format_case == "choose_prior_option":
+        advice = "Начните с рекомендаций своих клиентов."
     initial_intent = intent_model(IntentKind.CONVERSATION)
     unclear_intent = intent_model(IntentKind.CONVERSATION, ambiguous=True)
     classifier = AsyncMock(side_effect=[initial_intent.return_value] + [unclear_intent.return_value] * 3)
@@ -272,8 +278,10 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
     monkeypatch.setattr("bot.handlers.chat._chat_action_indicator", AsyncMock())
     async def classify_scope(*, messages, **kwargs):
         context = json.loads(messages[1]["content"])
-        return json.dumps({"in_scope": format_case != "production_retest"
-                           and context.get("previous_user_text") == first}), None
+        first_choice_request = format_case == "choose_prior_option" and context.get("user_text") == first
+        return json.dumps({"in_scope": first_choice_request or (
+            format_case != "production_retest" and context.get("previous_user_text") == first
+        )}), None
 
     scope_model = AsyncMock(side_effect=classify_scope)
     monkeypatch.setattr("app.services.scope_guard.openai_chat", scope_model)
@@ -323,13 +331,14 @@ def test_followup_changes_telegram_reply_format_using_saved_chat_context(
             await flow.receive(new_turn, fsm)
             assert "пришлите уточнённый запрос" in text_sent(new_turn)
             assert answer_model.await_count == 2
-            if format_case == "production_retest":
+            if format_case in {"production_retest", "choose_prior_option"}:
                 await brand(mvp_database, other_actor, CONTEXT)
                 foreign_turn = message(revision, mid=1, actor=other_actor)
                 await flow.receive(foreign_turn, context(other_actor))
                 assert "пришлите уточнённый запрос" in text_sent(foreign_turn)
                 assert answer_model.await_count == 2
-                scope_model.assert_not_awaited()
+                if format_case == "production_retest":
+                    scope_model.assert_not_awaited()
         finally:
             async with mvp_database() as db, db.begin():
                 await db.execute(delete(Message).where(Message.user_id == scope))

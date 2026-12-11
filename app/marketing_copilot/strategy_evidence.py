@@ -1,0 +1,235 @@
+"""Grounded proposals from the existing intent call, without execution authority."""
+import re
+from dataclasses import dataclass
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints
+
+from app.marketing_tools.business_quantity import parse_resource_quantity
+from app.marketing_tools.strategy_resources import StrategyResources, operating_resource_report, strategy_schedule_terms
+
+from .contracts import CopilotContractError, _StrictContract
+
+
+ResourceField = Literal["budget", "weekly_hours", "booking_capacity", "weekly_visits", "calendar_weeks",
+                        "pilot_weeks", "pilot_channels"]
+DeliverableField = Literal["budget_allocation", "weekly_schedule", "role_acquisition", "channel_pilot", "success_and_stop"]
+ResourceText = Annotated[str, StringConstraints(min_length=1, max_length=400)]
+QuantityText = Annotated[str, StringConstraints(min_length=1, max_length=88)]
+
+_FIELDS = ("budget", "weekly_hours", "booking_capacity", "weekly_visits", "calendar_weeks", "pilot_weeks")
+_QUESTIONS = {
+    "budget": "Укажите один текущий бюджет и его валюту.",
+    "weekly_hours": "Укажите, сколько рабочих часов доступно в неделю.",
+    "booking_capacity": "Укажите, сколько свободных окон можно заполнить.",
+    "weekly_visits": "Укажите максимальное число выездов в неделю.",
+    "calendar_weeks": "Укажите длительность календаря от одной до двенадцати недель.",
+    "pilot_weeks": "Укажите одну длительность пилота в неделях.",
+    "pilot_channels": "Укажите, сколько каналов нужно выбрать для пилота.",
+}
+_RANGE_BEFORE = re.compile(r"(?:[0-9]\s*[–—−-]\s*|[-−])$")
+_BUDGET_PERIOD = re.compile(r"\s+(?:на|for|over)\s+([^;,.!?]{2,36})[.!?]?\s*$", re.IGNORECASE)
+_CALENDAR_ANCHOR = re.compile(r"\b(?:план|календарь|roadmap|plan|calendar)\s+(?:на|for|over)\s+", re.I)
+_CALENDAR_END = re.compile(r"[ \t]*(?=[.!?;\n]|(?:при|with)\b|$)", re.I)
+_BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
+_BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
+_CURRENT_BOOKING_CAPACITY = re.compile(
+    rf"(?:^|[.!?;\n])\s*(?:(?:ограничения|ресурсы|constraints|limits|availability)\s*:\s*)?"
+    rf"(?:в\s+(?:календаре|расписании)\s+(?:(?:доступно|есть)\s+)?"
+    rf"|(?:доступно|есть|осталось)\s+|(?:there (?:are|is)|the calendar has)\s+)"
+    rf"(?P<quantity>[0-9]{{1,3}}\s+(?:(?:свободных|available|free)\s+)?{_BOOKING_UNIT})"
+    rf"(?=[ \t]*[.!;\n]|\s*$)", re.I,
+)
+
+
+class ResourceQuote(_StrictContract):
+    source: ResourceText
+    quantity: QuantityText
+
+
+class StrategyDeliverable(_StrictContract):
+    kind: DeliverableField
+    source: ResourceText
+    count: QuantityText | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedStrategyEvidence:
+    resources: StrategyResources
+    deliverables: tuple[StrategyDeliverable, ...]
+    missing: tuple[str, ...]
+    fixed_split: bool
+
+    @property
+    def questions(self):
+        return tuple(_QUESTIONS[field] for field in self.missing)
+
+    def report(self, actual_funnel):
+        return operating_resource_report(self.resources, actual_funnel)
+
+    def schedule(self, actual_funnel, requirements):
+        counts = {parse_resource_quantity("pilot_channels", item.count)
+                  for item in self.deliverables if item.kind == "channel_pilot" and item.count is not None}
+        count = next(iter(counts)) if len(counts) == 1 else None
+        return strategy_schedule_terms(self.resources, actual_funnel, requirements,
+                                       fixed_split=self.fixed_split, pilot_channels=count)
+
+
+class StrategyEvidence(_StrictContract):
+    budget: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    weekly_hours: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    booking_capacity: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    weekly_visits: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    calendar_weeks: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    pilot_weeks: tuple[ResourceQuote, ...] = Field(default=(), max_length=4)
+    ambiguities: tuple[ResourceField, ...] = Field(default=(), max_length=7)
+    deliverables: tuple[StrategyDeliverable, ...] = Field(default=(), max_length=8)
+    fixed_allocations: tuple[ResourceText, ...] = Field(default=(), max_length=5)
+    withhold_proposed_split: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def grounded(self, message, *, calendar_horizon=None):
+        """Mask invalid provider excerpts before persistence, retaining affected input slots."""
+        fields = {}
+        ambiguities = set(self.ambiguities)
+        for field in _FIELDS:
+            supplied = getattr(self, field)
+            kept = tuple(candidate for candidate in supplied if _grounded_quote(message, candidate))
+            if len(kept) != len(supplied):
+                if field == "calendar_weeks" and field not in ambiguities and not kept:
+                    replacement = _literal_calendar_request(message, calendar_horizon, supplied)
+                    if replacement is not None:
+                        fields[field] = (replacement,)
+                        continue
+                ambiguities.add(field)
+            fields[field] = kept
+        deliverables = []
+        for item in self.deliverables:
+            if not any(_literal_matches(message, item.source)):
+                continue
+            if item.count is not None and (item.kind != "channel_pilot"
+                    or not any(_literal_matches(item.source, item.count))):
+                if item.kind == "channel_pilot":
+                    ambiguities.add("pilot_channels")
+                item = item.model_copy(update={"count": None})
+            deliverables.append(item)
+        fixed = tuple(clause for clause in self.fixed_allocations if any(_literal_matches(message, clause)))
+        return self.model_copy(update={**fields, "deliverables": tuple(deliverables),
+            "ambiguities": tuple(field for field in _QUESTIONS if field in ambiguities), "fixed_allocations": fixed,
+            "withhold_proposed_split": self.withhold_proposed_split or len(fixed) != len(self.fixed_allocations)})
+
+    def resolve(self, message, actual_funnel) -> ResolvedStrategyEvidence:
+        values = {}
+        missing = set(self.ambiguities)
+        budget_periods = set()
+        requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
+        history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
+        for field in _FIELDS:
+            candidates = getattr(self, field)
+            resolved = set()
+            for candidate in candidates:
+                excerpts = list(_literal_matches(message, candidate.source))
+                quantities = list(_literal_matches(candidate.source, candidate.quantity))
+                if not excerpts or not quantities or candidate.quantity != candidate.quantity.strip():
+                    raise CopilotContractError("Strategy resources must be literal request excerpts")
+                current_quantities = [quantity for quantity in quantities if any(
+                    all(not (excerpt.start() + quantity.start() < end and excerpt.start() + quantity.end() > start)
+                        for start, end in history_ranges) for excerpt in excerpts
+                )]
+                if not current_quantities:
+                    continue
+                current_quantities = [quantity for quantity in current_quantities
+                                      if not _RANGE_BEFORE.search(candidate.source[:quantity.start()])]
+                if not current_quantities:
+                    missing.add(field)
+                    continue
+                parsed = parse_resource_quantity(field, candidate.quantity)
+                if parsed is None:
+                    missing.add(field)
+                else:
+                    resolved.add(parsed)
+                    if field == "budget":
+                        for quantity in current_quantities:
+                            period = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
+                            if period and (weeks := parse_resource_quantity("pilot_weeks", period[1])) is not None:
+                                budget_periods.add(weeks)
+            if field == "booking_capacity" and field in missing and not candidates:
+                literal = _literal_booking_capacity(message, history_ranges)
+                if literal is not None:
+                    missing.remove(field)
+                    resolved.add(literal)
+            if len(resolved) > 1:
+                missing.add(field)
+            if len(resolved) == 1 and field not in missing:
+                values[field] = resolved.pop()
+        if any(not list(_literal_matches(message, item.source)) for item in self.deliverables):
+            raise CopilotContractError("Strategy deliverables must be literal request excerpts")
+        if any(item.count is not None and (item.kind != "channel_pilot"
+                or not list(_literal_matches(item.source, item.count))) for item in self.deliverables):
+            raise CopilotContractError("Requested channel count must be a literal excerpt of the pilot request")
+        counts = {parse_resource_quantity("pilot_channels", item.count)
+                  for item in self.deliverables if item.count is not None}
+        if None in counts or len(counts) > 1:
+            missing.add("pilot_channels")
+        if any(not list(_literal_matches(message, clause)) for clause in self.fixed_allocations):
+            raise CopilotContractError("Fixed allocations must be literal request excerpts")
+        deliverables = {(item.kind, item.source): item for item in self.deliverables}
+        if requests_pilot and "budget" in values and budget_periods and "pilot_weeks" not in missing:
+            if "pilot_weeks" in values:
+                budget_periods.add(values["pilot_weeks"])
+            if len(budget_periods) == 1:
+                values["pilot_weeks"] = budget_periods.pop()
+            else:
+                values.pop("pilot_weeks", None)
+                missing.add("pilot_weeks")
+        elif (not requests_pilot and "budget" in values and len(budget_periods) == 1
+                and "calendar_weeks" not in values and "calendar_weeks" not in missing):
+            budget_weeks = next(iter(budget_periods))
+            if budget_weeks <= 12:
+                values["calendar_weeks"] = budget_weeks
+        return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
+                                        tuple(field for field in _QUESTIONS if field in missing),
+                                        bool(self.fixed_allocations) or self.withhold_proposed_split)
+
+
+def _literal_matches(text, excerpt):
+    if not excerpt.strip():
+        return ()
+    start = r"(?<!\w)" if excerpt[0].isalnum() else ""
+    end = r"(?!\w)" if excerpt[-1].isalnum() else ""
+    return re.finditer(start + re.escape(excerpt) + end, text)
+
+
+def _grounded_quote(message, candidate):
+    return (candidate.quantity == candidate.quantity.strip()
+            and any(_literal_matches(message, candidate.source))
+            and any(_literal_matches(candidate.source, candidate.quantity)))
+
+
+def _literal_booking_capacity(message, history_ranges):
+    mentions = [match for match in _BOOKING_MENTION.finditer(message)
+                if all(match.end() <= left or right <= match.start() for left, right in history_ranges)]
+    if len(mentions) != 1:
+        return None
+    mention, = mentions
+    for candidate in _CURRENT_BOOKING_CAPACITY.finditer(message):
+        left, right = candidate.span("quantity")
+        if left <= mention.start() < mention.end() <= right:
+            return parse_resource_quantity("booking_capacity", candidate["quantity"])
+    return None
+
+
+def _literal_calendar_request(message, horizon, candidates):
+    # A model-added punctuation mark in the source is harmless only when the
+    # same quantity is present in one unambiguous instruction for the plan.
+    if not horizon or parse_resource_quantity("calendar_weeks", horizon) is None:
+        return None
+    if any(candidate.quantity.strip() != horizon for candidate in candidates):
+        return None
+    anchors = list(_CALENDAR_ANCHOR.finditer(message))
+    if len(anchors) != 1:
+        return None
+    anchor, = anchors
+    end = anchor.end() + len(horizon)
+    if message[anchor.end():end] != horizon or not _CALENDAR_END.match(message, end):
+        return None
+    return ResourceQuote(source=message[anchor.start():end], quantity=horizon)

@@ -6,9 +6,35 @@ not grant graph execution capabilities to Telegram, legacy routes or workers.
 import ast
 
 PROJECT_COPILOT_IMPORTS = {
+    "app/web_workspace_dto.py": {
+        "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.Confirmation",
+        "app.marketing_copilot.api_contracts.MarketSource", "app.marketing_copilot.api_contracts.StrictDTO",
+        "app.marketing_copilot.api_contracts.Url", "app.marketing_copilot.api_contracts.RunResponse",
+        "app.marketing_copilot.mentor_contracts.MentorAnswer", "app.marketing_copilot.mentor_contracts.MentorExplanation",
+        "app.marketing_copilot.mentor_contracts.MentorHistory", "app.marketing_copilot.mentor_contracts.MentorQuestion",
+    },
+    "app/services/web_workspace_mentor.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
+    "app/services/workspace_requests.py": {
+        "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.ExecuteRequest",
+        "app.marketing_copilot.api_errors.CopilotAPIError"},
+    "app/services/workspace_results.py": {
+        "app.marketing_copilot.api_contracts.RunResponse", "app.marketing_copilot.execution_store.RESPONSE",
+        "app.marketing_copilot.execution_store.WORKSPACE_RECEIPT", "app.marketing_copilot.execution_store.ExecutionStore",
+        "app.marketing_copilot.service.identity"},
     "app/routers/projects.py": {
         "app.marketing_copilot.api_contracts.ErrorResponse", "app.marketing_copilot.api_contracts.StrictDTO"},
     "app/routers/chat_router.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
+    "app/services/web_telegram_archive.py": {
+        "app.marketing_copilot.api_errors.CopilotAPIError",
+        "app.marketing_copilot.api_contracts.DirectResponse",
+        "app.marketing_copilot.api_contracts.Findings",
+        "app.marketing_copilot.api_contracts.ModuleResponse",
+        "app.marketing_copilot.api_contracts.Post",
+        "app.marketing_copilot.execution_store.RESPONSE",
+        "app.marketing_copilot.mentor.COMPANION_TYPE",
+        "app.marketing_copilot.mentor.CaseMentorService",
+        "app.marketing_copilot.mentor_contracts.MentorAnswer",
+    },
     "app/services/chat_memory_service.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/chat_execution_service.py": {
         "app.marketing_copilot.api_contracts.StrictDTO", "app.marketing_copilot.api_errors.CopilotAPIError",
@@ -43,4 +69,7 @@ def assert_project_copilot_imports(root, path):
     relative = path.relative_to(root).as_posix()
     source = path.read_text(encoding="utf-8")
     assert boundary_imports(source, "marketing_copilot") == PROJECT_COPILOT_IMPORTS[relative], path
-    assert "orchestration_runtime" not in source or relative == "app/services/project_history_service.py", path
+    if relative == "app/services/workspace_results.py":
+        assert boundary_imports(source, "orchestration_runtime") == {"app.orchestration_runtime.contracts.WORKFLOW_TYPE"}
+    else:
+        assert "orchestration_runtime" not in source or relative == "app/services/project_history_service.py", path

@@ -324,6 +324,51 @@ def test_standalone_image_request_and_telegram_redelivery_use_one_generation(set
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("revoke", [False, True])
+def test_queued_image_retains_selected_brand_and_rechecks_before_provider(setup_mvp, monkeypatch, revoke):
+    ctx = setup_mvp
+    from app import telegram_admission
+    from app.services import telegram_brand_selection as selection
+
+    async def run():
+        actor = actor_id()
+        reference = {"project_id": "selected", "brand_version": 2, "proof_key": "link:fixture"}
+        brand = selection.SelectedBrandContext(reference, {"product_description": "Selected Web brand"})
+        current = AsyncMock(return_value=brand)
+        monkeypatch.setattr(telegram_admission, "generation_enabled", lambda: True)
+        monkeypatch.setattr(telegram_admission, "generation_context", current)
+        monkeypatch.setattr(telegram_admission, "trusted_provider", lambda: True)
+        monkeypatch.setattr(settings, "TELEGRAM_ONBOARDING_ENABLED", False)
+        monkeypatch.setattr(selection, "generation_context", current)
+        monkeypatch.setattr(selection, "trusted_provider", lambda: True)
+        request_data = {"request_key": f"tg:{actor}:{actor}:1", "message": "Synthetic banner"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ctx.app), base_url="http://test") as client:
+            response = await client.post("/workflows/image", headers=actor_headers(actor), json=request_data)
+            assert response.status_code == 202, response.text
+            saved = response.json()
+            run_id, job_id = saved["run_id"], saved["jobs"][0]["job_id"]
+            assert not ctx.images.calls
+            if revoke:
+                current.return_value = None
+                replay = await client.post("/workflows/image", headers=actor_headers(actor), json=request_data)
+                assert replay.status_code == 202 and replay.json()["run_id"] == run_id
+            assert await ctx.worker.once(job_id)
+            final = await ctx.service.status(actor, run_id)
+            async with ctx.sessions() as session:
+                row = await session.get(MarketingRun, run_id)
+                assert row.state_json["web_brand_reference"] == reference
+                assert row.input_json["brand"] == brand.fields
+            if revoke:
+                assert final["status"] == "failed"
+                assert not ctx.images.calls
+            else:
+                assert final["status"] == "completed"
+                assert [call["brand"] for call in ctx.images.calls] == [brand.fields]
+            assert not await ctx.worker.once(job_id)
+
+    asyncio.run(run())
+
+
 def test_standalone_image_commit_loss_cannot_reclaim_paid_attempt(setup_mvp):
     ctx = setup_mvp
 

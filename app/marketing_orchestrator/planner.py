@@ -281,6 +281,10 @@ class MarketingOrchestratorPlanner:
         if self._experiments_enabled:
             definitions.append(("experiments", ModuleId.EXPERIMENTS, None))
             tail.append(("virtual_cmo", "experiments"))
+        if (interpretation.ready_post_requested or interpretation.audience_message_count is not None
+                or interpretation.post_variant_count is not None or interpretation.visual_brief is not None):
+            definitions.append(("creator", ModuleId.CREATOR, None))
+            tail.append(("virtual_cmo", "creator"))
         edges = tuple(GraphDependency(a, b) for a, b in sorted(
             [(r, "positioning") for r in roots] + tail, key=lambda e: (e[1], e[0])))
         nodes = []
@@ -292,7 +296,25 @@ class MarketingOrchestratorPlanner:
                 ("business_goal", "product") if module is ModuleId.VIRTUAL_CMO else ())
             inputs = tuple(ScopedInput(PlanningInputRequirement(PlanningInputKey(k), InputClassification.REQUIRED,
                 i, module, SCENARIO, "Supply " + k), k in known) for i, k in enumerate(required))
-            nodes.append(PlanNode(node_id, module, self._objective_for(module, interpretation), inputs,
+            objective = self._objective_for(module, interpretation)
+            if module is ModuleId.CREATOR:
+                if interpretation.visual_brief is not None:
+                    objective = f"Deliver the requested text-only visual brief: {interpretation.visual_brief}"
+                    if interpretation.ready_post_requested or interpretation.post_variant_count or interpretation.audience_message_count:
+                        objective += f"\nAlso write the actual requested copy: {interpretation.requested_output}"
+                elif interpretation.audience_message_count is None:
+                    objective = f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
+                else:
+                    objective = f"Write the requested separate audience messages: {interpretation.requested_output}"
+            if module is ModuleId.VIRTUAL_CMO and (
+                interpretation.forward_requested_deliverables or interpretation.calendar_weeks is not None
+                or interpretation.ready_post_requested or interpretation.audience_message_count is not None
+                or interpretation.funnel_report or interpretation.qualified_lead_definition_requested
+            ):
+                objective += "\nRequested strategy deliverables: " + interpretation.requested_output
+            if module is ModuleId.VIRTUAL_CMO and interpretation.audience_segment_count is not None:
+                objective += f"\nExplicit request: propose {interpretation.audience_segment_count} segments."
+            nodes.append(PlanNode(node_id, module, objective, inputs,
                 descriptor.outputs, descriptor.quality_gate,
                 dependency_references=tuple(e.upstream_node_id for e in edges if e.downstream_node_id == node_id),
                 parallel_group="strategy_research" if node_id in roots else None,
@@ -450,8 +472,15 @@ class MarketingOrchestratorPlanner:
         nodes: tuple[PlanNode, ...],
         dependencies: tuple[GraphDependency, ...],
     ) -> str:
+        meaning = _stable_value(interpretation)
+        # New deliverables affect graph identity through the resulting nodes and context.
+        for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
+                      "audience_message_count", "forward_requested_deliverables", "resource_limits",
+                      "strategy_requirements", "strategy_schedule", "post_variant_count", "visual_brief",
+                      "audience_segment_count"):
+            meaning.pop(field)
         payload = {
-            "interpretation": _stable_value(interpretation),
+            "interpretation": meaning,
             "graph": {
                 "nodes": [
                     {

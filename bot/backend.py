@@ -1,5 +1,5 @@
 """Shared credentials and actor mapping for trusted backend requests."""
-from app.config import settings
+from app.config import BotScope, settings
 import asyncio
 import re
 import httpx
@@ -12,6 +12,16 @@ class BackendError(RuntimeError):
 
 
 ONBOARDING_REQUIRED = "Чтобы начать запрос, завершите анкету через /start."
+WEB_BRAND_ERRORS = {
+    "web_brand_context_unavailable": "Выбранный Web-бренд недоступен. Проверьте список /webbrands.",
+    "web_brand_unsupported": "Для этого действия выберите обычный Telegram-контекст командой /webbrand clear.",
+    "web_brand_changed": "Контекст бренда изменился. Выберите бренд в /webbrands и начните новую задачу.",
+}
+EMPTY_RESPONSES = {
+    ("POST", "/internal/identity/web-login-confirm"),
+    ("POST", "/internal/identity/account-link-prove"),
+    ("DELETE", "/internal/identity/linked-web-brand-selection"),
+}
 
 
 def needs_onboarding(response: httpx.Response) -> bool:
@@ -22,6 +32,22 @@ def needs_onboarding(response: httpx.Response) -> bool:
         return isinstance(body, dict) and body.get("detail") == "onboarding_required"
     except ValueError:
         return False
+
+
+def web_brand_error(response: httpx.Response) -> str | None:
+    if response.status_code != 409:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return detail if isinstance(detail, str) and detail in WEB_BRAND_ERRORS else None
+
+
+def web_brand_hint(response: httpx.Response) -> str | None:
+    code = web_brand_error(response)
+    return WEB_BRAND_ERRORS[code] if code else None
 
 
 def validate_configuration():
@@ -42,12 +68,12 @@ async def validate_onboarding_configuration():
         raise RuntimeError("Telegram onboarding configuration differs between bot and backend")
 
 
-def actor_headers(telegram_id: int) -> dict[str, str]:
-    return {**service_headers(), "X-Telegram-User-ID": str(telegram_id)}
+def actor_headers(telegram_id: int, *, scope: BotScope = "actor") -> dict[str, str]:
+    return {**service_headers(scope), "X-Telegram-User-ID": str(telegram_id)}
 
 
-def service_headers() -> dict[str, str]:
-    headers = {"Authorization": f"Bearer {settings.BOT_BACKEND_TOKEN}"}
+def service_headers(scope: BotScope = "actor") -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {settings.bot_token(scope)}"}
     token = settings.RELEASE_BARRIER_TOKEN.get_secret_value()
     if token:
         headers["X-Release-Barrier-Token"] = token
@@ -59,18 +85,22 @@ async def request(method, path, actor_id, *, payload=None):
     # Keep the HTTP wait bounded while allowing the backend's own limits to win.
     timeout = 75 if method.upper() == "POST" and (re.fullmatch(
         r"/copilot/runs/[0-9a-f]{64}/mentor/questions", path)
+        or re.fullmatch(r"/internal/identity/linked-web-threads/[0-9a-f-]{36}/messages", path)
         or path == "/projects/context/messages") else 10
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
+            scope: BotScope = "identity" if path.startswith("/internal/identity/") else "actor"
+            headers = service_headers(scope) if actor_id is None else actor_headers(actor_id, scope=scope)
             response = await client.request(method, settings.API_BASE_URL.rstrip("/") + path,
-                                            headers=service_headers() if actor_id is None else actor_headers(actor_id),
-                                            json=payload)
+                                            headers=headers, json=payload)
     except httpx.HTTPError as exc:
         raise BackendError("Ответ сервера не получен. Запрос мог быть принят; проверьте /runs перед повтором."
             if method.upper() in {"POST", "PATCH", "PUT"}
             else "Сервер временно недоступен. Повторите просмотр позже.") from exc
     if needs_onboarding(response):
         raise BackendError(ONBOARDING_REQUIRED)
+    if hint := web_brand_hint(response):
+        raise BackendError(hint)
     if response.status_code >= 400:
         messages = {
             401: "Не удалось подтвердить доступ к серверу. Обратитесь к администратору.",
@@ -82,7 +112,7 @@ async def request(method, path, actor_id, *, payload=None):
         raise BackendError(messages.get(response.status_code,
             "Сервер временно недоступен. Проверьте статус проекта перед повтором."
             if response.status_code >= 500 else "Проверьте формат команды и повторите запрос."))
-    if path == "/internal/identity/web-login-confirm":
+    if (method.upper(), path) in EMPTY_RESPONSES:
         if response.status_code != 204:
             raise BackendError("Сервер не подтвердил операцию.")
         return None

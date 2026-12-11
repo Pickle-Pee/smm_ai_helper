@@ -152,6 +152,11 @@ class PlanningStopCondition(str, Enum):
     INVALID_PLAN = "INVALID_PLAN"
 
 
+STRATEGY_REQUIREMENT_KEYS = frozenset({
+    "resources", "budget_allocation", "weekly_schedule", "role_acquisition", "channel_pilot", "success_and_stop",
+})
+
+
 @dataclass(frozen=True, slots=True)
 class RequestInterpretation:
     requested_output: str
@@ -164,8 +169,47 @@ class RequestInterpretation:
     constraints: tuple[str, ...] = ()
     requested_module: str | ModuleId | None = None
     scenario_key: str | None = None
+    ready_post_requested: bool = False
+    calendar_weeks: int | None = None
+    funnel_report: tuple[str, ...] = ()
+    qualified_lead_definition_requested: bool = False
+    audience_message_count: int | None = None
+    forward_requested_deliverables: bool = False
+    resource_limits: tuple[str, ...] = ()
+    strategy_requirements: tuple[str, ...] = ()
+    strategy_schedule: tuple[str | int | None, ...] = ()
+    post_variant_count: int | None = None
+    visual_brief: str | None = None
+    audience_segment_count: int | None = None
 
     def __post_init__(self) -> None:
+        if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
+            raise _error("ready_post_requested", "requires strategy planning")
+        if (type(self.qualified_lead_definition_requested) is not bool
+                or (self.qualified_lead_definition_requested and self.scenario_key != "strategy_builder_v1")):
+            raise _error("qualified_lead_definition_requested", "requires strategy planning")
+        if (type(self.forward_requested_deliverables) is not bool
+                or (self.forward_requested_deliverables and self.scenario_key != "strategy_builder_v1")):
+            raise _error("forward_requested_deliverables", "requires strategy planning")
+        if self.audience_message_count is not None and (
+                type(self.audience_message_count) is not int or self.audience_message_count not in {2, 3}
+                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("audience_message_count", "requires two or three audience messages in a strategy")
+        if self.post_variant_count is not None and (
+                type(self.post_variant_count) is not int or self.post_variant_count not in {2, 3}
+                or self.audience_message_count is not None or self.scenario_key != "strategy_builder_v1"):
+            raise _error("post_variant_count", "requires distinct post variants in a strategy")
+        if self.visual_brief is not None and (
+                type(self.visual_brief) is not str or not self.visual_brief.strip() or len(self.visual_brief) > 300
+                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("visual_brief", "requires a bounded textual brief in a strategy")
+        if self.audience_segment_count is not None and (
+                type(self.audience_segment_count) is not int or self.audience_segment_count not in {2, 3}
+                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("audience_segment_count", "requires two or three audience segments in a strategy")
+        if self.calendar_weeks is not None and (type(self.calendar_weeks) is not int or not 1 <= self.calendar_weeks <= 12
+                                                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("calendar_weeks", "requires a strategy horizon of one to twelve weeks")
         for name in ("requested_output", "decision_goal", "business_goal", "intent", "object", "depth", "mode"):
             value = getattr(self, name)
             if type(value) is not str or not value.strip():
@@ -176,6 +220,30 @@ class RequestInterpretation:
             "constraints",
             _strings(self.constraints, "constraints"),
         )
+        object.__setattr__(self, "funnel_report", _strings(self.funnel_report, "funnel_report"))
+        object.__setattr__(self, "resource_limits", _strings(self.resource_limits, "resource_limits"))
+        requirements = _strings(self.strategy_requirements, "strategy_requirements")
+        object.__setattr__(self, "strategy_requirements", requirements)
+        if requirements and (self.scenario_key != "strategy_builder_v1"
+                             or not set(requirements) <= STRATEGY_REQUIREMENT_KEYS
+                             or len(requirements) != len(set(requirements))):
+            raise _error("strategy_requirements", "requires distinct supported strategy deliverables")
+        if type(self.strategy_schedule) is not tuple:
+            raise _error("strategy_schedule", "requires a tuple of operating limits")
+        if self.strategy_schedule:
+            from app.marketing_tools.strategy_resources import StrategyScheduleTerms
+
+            if self.scenario_key != "strategy_builder_v1" or not requirements or len(self.strategy_schedule) != 5:
+                raise _error("strategy_schedule", "requires a strategy with operating requirements")
+            try:
+                StrategyScheduleTerms(*self.strategy_schedule)
+            except (TypeError, ValueError) as exc:
+                raise _error("strategy_schedule", "invalid operating plan bounds") from exc
+        if self.resource_limits and (self.scenario_key != "strategy_builder_v1" or len(self.resource_limits) > 4
+                                     or any(len(line) > 800 for line in self.resource_limits)):
+            raise _error("resource_limits", "requires a bounded strategy report")
+        if self.funnel_report and (self.scenario_key != "strategy_builder_v1" or len(self.funnel_report) > 10):
+            raise _error("funnel_report", "requires a bounded strategy report")
         if (self.requested_module is None) == (self.scenario_key is None):
             raise _error("selector", "exactly one requested_module or scenario_key is required")
         if self.requested_module is not None and type(self.requested_module) not in (str, ModuleId):

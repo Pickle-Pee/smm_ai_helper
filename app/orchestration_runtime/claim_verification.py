@@ -147,7 +147,7 @@ def verify_claim_review(
                              for source in evidence.values())
     findings = []
     choices = (build_strategy_choices({identity: {"text": source.text, "role": source.role}
-                                       for identity, source in evidence.items()})
+                                       for identity, source in evidence.items()}, bound_offer=True)
                if any(source.role == "product_identity" for source in evidence.values()) else {})
     for review in reviews:
         row = draft[review.output_name]
@@ -237,8 +237,11 @@ anchor without being the same proposition (materials included and firing
 included are separate facts). Do not bundle units into one paragraph judgment.
 Where units are empty, use unit_id free and extract every material factual
 premise, including premises embedded in recommendations and hypotheses. Several
-atomic judgments may share an anchor. Cover the complete output with anchors;
-set atoms_complete false if you cannot account for every factual premise.
+atomic judgments may share an anchor. The selected anchors must cover every
+token of each output, including connective text. Use consecutive sentence
+anchors for full coverage when their verdicts suffice. When splitting a sentence
+into distinct judgments, include all its text with clause or token anchors.
+Set atoms_complete false if you cannot account for every factual premise.
 
 Use UNSUPPORTED for invented properties, CONTRADICTED for conflicts with supplied
 conditions, UNVERIFIABLE for unresolved scope, and CLEAR for grounded assertions
@@ -268,8 +271,36 @@ closed verdicts CLEAR, UNSUPPORTED and CONTRADICTED. Uncertainty about an actual
 premise, atomic completeness or usefulness can still veto via UNCERTAIN,
 atoms_complete false or output_fulfilled false. Never turn an unproven factual
 premise into a hypothesis. Source_fact and free_prose keep UNVERIFIABLE.
+Treat advice to present the exact cited owner wording as an attributed proposal.
+Presentation punctuation can change around the quotation if the terms, scope
+and strength remain intact. Evaluate any added property or promise separately.
+Mark an unsupported factual premise UNSUPPORTED. Use output_fulfilled=false
+when a strategy block is too generic to serve its requested purpose, even
+when its factual premises are supported. An explicitly proposed preference,
+positioning angle, or order of presentation does not assert a market finding.
+
+For RTB with source_fact, evaluate what the exact cited statement substantiates.
+A relevant owner description of a concrete deliverable, method or included item
+can fulfill RTB as support for the offer's stated scope even without case studies
+or measured results. An eligible demonstration supports only what it shows.
+An exact quote does not fulfill RTB when it is generic, irrelevant to the offer,
+or relies on an unsupported performance claim or guarantee. Evaluate outcomes
+against outcome evidence. Keep untested customer value in the prospective value
+or positioning output, where it can be assessed as a hypothesis.
+
+When the server supplies only the whole span, return its single verdict.
+For example, proposing to test whether complete terms help buyers compare offers
+does not assert that the angle works or that alternatives hide terms. Reject a
+generic strategy through output_fulfilled, and keep real unsupported assumptions
+and contradictions subject to independent review.
 Inspect the entire output. For an exact authorized prospective proposal with
 no separate factual premises or contradictions, use one whole span with CLEAR.
+In message_hierarchy, an instruction to present the exact cited owner wording
+and put the full terms from the offer beneath it is a proposal about placement.
+The cited owner wording supports that quote even when delimiters change sentence
+punctuation. The instruction about placement and the call to ask for terms do
+not assert additional terms. Check the actual quote for fidelity independently.
+An output listing only generic section names can still fail output_fulfilled.
 Keep distinct material factual premises separate, including in an otherwise
 prospective output. Do not duplicate the whole-span verdict on its subspans.
 
@@ -343,7 +374,9 @@ def review_contract(rows, evidence):
     digest = fingerprint({"version": "scoped_verdicts.v5", "outputs": rows, "evidence": evidence})
     outputs, properties = {}, {}
     categories = list(_ALLOWED_ROLES)
-    choices = build_strategy_choices(evidence) if any(row.get("role") == "product_identity" for row in evidence.values()) else {}
+    choices = (build_strategy_choices(evidence, bound_offer=True)
+               if any(row.get("role") == "product_identity" for row in evidence.values()) else {})
+    whole_choices = build_strategy_choices(evidence, whole_review_only=True) if choices else {}
     for row in rows:
         name = row["output_name"]
         tokens = draft_tokens(row["text"])
@@ -356,7 +389,6 @@ def review_contract(rows, evidence):
         ids = [identity for identity in ids if any(
             eligible_source(name, category, ReviewEvidence(**evidence[identity])) for category in categories
         ) or identity in strategy_ids]
-        spans = draft_spans(row["text"])
         exact_choices = [choice for choice in authorized_choices if row["text"].strip() == choice["text"]]
         prospective = bool(exact_choices)
         source_fact = any(row["text"] == evidence[identity]["text"] and any(
@@ -364,6 +396,12 @@ def review_contract(rows, evidence):
         ) for identity in ids)
         scope = ("authorized_prospective_proposal" if prospective else
                  "source_fact" if source_fact else "free_prose")
+        text = row["text"]
+        whole_only = (prospective and not source_fact
+                      and not factual_premise_ranges(text) and not asserts_no_follow_up(text)
+                      and strategy_supports(DraftStatement(text, frozenset(ids)), text, 0, len(text),
+                                            whole_choices.get(name, ())))
+        spans = {"whole": (0, len(tokens))} if whole_only else draft_spans(text)
         verdicts = ["CLEAR", "UNSUPPORTED", "CONTRADICTED"] + ([] if prospective else ["UNVERIFIABLE"])
         source_view = {}
         for identity in ids:
@@ -387,7 +425,7 @@ def review_contract(rows, evidence):
         }
         items = {"type": "object", "properties": atom, "required": list(atom), "additionalProperties": False}
         fields = {"atoms_complete": {"type": "boolean"}, "output_fulfilled": {"type": "boolean"},
-                  "claims": {"type": "array", "minItems": 1, "maxItems": 64, "items": items}}
+                  "claims": {"type": "array", "minItems": 1, "maxItems": 1 if whole_only else 64, "items": items}}
         properties[name] = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     root = {"draft_fingerprint": {"type": "string", "enum": [digest]},
             "assessment": {"type": "string", "enum": ["APPROVE", "REJECT", "UNCERTAIN"]},

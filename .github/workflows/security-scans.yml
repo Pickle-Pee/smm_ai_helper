@@ -1,0 +1,94 @@
+name: Security scans
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - sale-ready
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Secret, static and Python dependency scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Scan secrets with redacted output
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          revision=()
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git cat-file -e "$BASE_SHA^{commit}"
+            revision=(--log-opts "$BASE_SHA..HEAD")
+          fi
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-level error \
+            "${revision[@]}" --report-format json --report-path "$RUNNER_TEMP/gitleaks.json" .
+      - name: Install inspection tools
+        if: always() && !cancelled()
+        run: python -m pip install bandit==1.9.4 pip-audit==2.10.1
+      - name: Scan Python source and block high-severity findings
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          bandit -q -r app bot -lll -f json -o "$RUNNER_TEMP/bandit.json"
+      - name: Scan resolved Python dependencies
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          pip-audit --strict --requirement requirements.txt -f json -o "$RUNNER_TEMP/pip-audit.json"
+
+  image:
+    name: Container vulnerability scan and SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build candidate without deployment credentials
+        run: docker build --tag brenvio-security:ci .
+      - name: Install checksum-verified Trivy
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/trivy.tar.gz"
+          curl --fail --silent --show-error --location \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            --output "$archive"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
+      - name: Generate the image SBOM
+        run: >
+          "$RUNNER_TEMP/trivy" image --format cyclonedx
+          --output brenvio-image.cdx.json brenvio-security:ci
+      - name: Block high and critical vulnerabilities in the candidate image
+        if: ${{ always() && !cancelled() && hashFiles('brenvio-image.cdx.json') != '' }}
+        run: >
+          "$RUNNER_TEMP/trivy" image --scanners vuln --severity HIGH,CRITICAL
+          --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-findings.json" brenvio-security:ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && !cancelled() && hashFiles('brenvio-image.cdx.json') != '' }}
+        with:
+          name: brenvio-image-sbom
+          path: brenvio-image.cdx.json
+          retention-days: 14

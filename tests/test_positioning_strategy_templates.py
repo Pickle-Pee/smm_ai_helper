@@ -3,7 +3,9 @@
 import pytest
 
 from app.module_registry import ModuleId, ModuleRegistry
-from app.module_execution.executors.positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, safe_strategy_statement
+from app.module_execution.executors.positioning_strategy import (
+    STRATEGY_OPTIONS, bound_offer_choices, build_strategy_choices, safe_strategy_statement,
+)
 
 
 def test_catalogue_covers_each_positioning_output_with_distinct_prospective_options():
@@ -147,6 +149,34 @@ def test_every_strategic_output_has_a_choice_for_telegram_shaped_slots():
         assert all(choices[name] for name in set(STRATEGY_OPTIONS) - {"offer", "RTB"}), domain
 
 
+def test_bound_positioning_offers_a_statement_and_preserves_the_prior_review_choice():
+    product = "Аудит посадочной страницы и рекламных кампаний с планом экспериментов."
+    audience = "Основатели и руководители маркетинга малых B2B-компаний"
+    evidence = choice_evidence(product, product, audience)
+    fresh, = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)["positioning_statement"]
+    prior = bound_offer_choices(evidence, statement_version=1)["positioning_statement"]
+    assert prior["text"] == (
+        f"Для аудитории «{audience}» предлагаем описывать категорию и ценность "
+        f"через дословное предложение владельца «{product}». "
+        "В беседах проверить, какие из указанных условий важны этой аудитории при выборе."
+    )
+    assert fresh["text"].startswith(f"Рабочее позиционирование для аудитории «{audience}» — «{product}»")
+    assert fresh["required_source_ids"] == prior["required_source_ids"]
+    assert prior in build_strategy_choices(evidence, bound_offer=True)["positioning_statement"]
+    assert bound_offer_choices(evidence, statement_version=2)["positioning_statement"] in build_strategy_choices(
+        evidence, bound_offer=True,
+    )["positioning_statement"]
+
+
+def test_numbered_offer_supplies_a_bound_category_and_concrete_comparison_frame():
+    product = "Набор многоразовых сетчатых мешочков для покупок, 4 штуки в наборе."
+    evidence = choice_evidence(product, product, "Покупатели 20–45 лет, регулярно покупающие овощи и фрукты")
+    choices = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    for output in ("category", "points_of_parity"):
+        assert any(product in row["text"] and "evd_truth" in row["required_source_ids"]
+                   for row in choices[output])
+
+
 def test_templates_do_not_depend_on_the_product_domain():
     shapes = [template_shape(domain) for domain in DOMAINS]
     assert all(shape == shapes[0] for shape in shapes)
@@ -233,6 +263,52 @@ def test_specific_proposals_bind_the_real_task_alternative_and_action_without_au
         assert not eligible_source("value_proposition", "product", ReviewEvidence("Exact user text", role))
 
 
+def test_requested_copy_count_is_not_offered_as_a_customer_action():
+    evidence = choice_evidence(
+        truth="Ремонт по предварительной записи.", product="Ремонт по предварительной записи.",
+        audience="Владельцы квартир, которым нужен мелкий ремонт",
+    )
+    requested_copy = "два варианта объявления"
+    evidence.update({
+        "evd_need": {"role": "customer_need", "text": "которым нужен мелкий ремонт"},
+        "evd_message": {"role": "business_message", "text": requested_copy},
+    })
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    for output in ("USP_directions", "message_hierarchy", "claim_risks"):
+        assert generation[output]
+        assert all(requested_copy not in choice["text"] for choice in generation[output])
+        assert all("evd_message" not in choice["required_source_ids"] for choice in generation[output])
+        assert any(requested_copy in choice["text"] for choice in historical[output])
+
+
+def test_task_from_audience_description_has_specific_choice_without_invalidating_old_receipt():
+    from app.orchestration_runtime.claim_verification import review_contract
+
+    situation = "меняющие роль или расширяющие обязанности"
+    audience = f"Специалисты с базовым навыком таблиц, {situation}"
+    product = "Курс SQL для начинающих аналитиков"
+    evidence = choice_evidence(product=product, audience=audience, truth="В программе есть домашние задания")
+    evidence["evd_need"] = {"role": "customer_need", "text": situation}
+    current, stored = build_strategy_choices(evidence, prefer_specific=True)["JTBD_frame"]
+    assert current["text"].count(situation) == 1
+    assert product in current["text"] and "практический способ" in current["text"]
+    assert stored["text"] == (
+        f"Рабочая гипотеза задачи для «{audience}» — «{situation}»; "
+        "проверить формулировку по реальным рассказам о выборе."
+    )
+    assert current["required_source_ids"] == stored["required_source_ids"]
+    assert set(current["required_source_ids"]) == set(evidence)
+    for proposal in (current, stored):
+        review, schema = review_contract([{
+            "output_name": "JTBD_frame", "text": proposal["text"], "kind": "HYPOTHESIS",
+            "evidence_ids": proposal["required_source_ids"],
+        }], evidence)
+        assert review["outputs"]["JTBD_frame"]["audit_scope"] == "authorized_prospective_proposal"
+        assert review["outputs"]["JTBD_frame"]["strategy_choices"] == [proposal]
+        assert "JTBD_frame" in schema["properties"]["reviews"]["required"]
+
+
 def test_numbered_or_promotional_mixed_context_keeps_safe_legacy_choices():
     evidence = choice_evidence()
     old = build_strategy_choices(evidence)
@@ -288,3 +364,49 @@ def test_acceptance_texts_have_no_special_strategy_or_source_decomposition():
 
     assert not hasattr(strategy, "source_fact_units")
     assert template_shape("course") == template_shape("ceramics") == template_shape("bakery")
+
+def test_positioning_comparison_keeps_owner_quote_and_separates_testable_questions():
+    terms = "Готовые букеты самовывозом. Заказ принимаем заранее."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Покупатели, которые заходят после работы")
+    evidence["evd_need"] = {"role": "customer_need", "text": "которые заходят после работы"}
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    rejected_edition = bound_offer_choices(evidence, statement_version=4)
+    for output in ("value_proposition", "differentiation", "points_of_difference"):
+        proposal, = generation[output]
+        assert proposal["text"].endswith(f"Описание владельца: «{terms}»")
+        assert "полный состав" not in proposal["text"] and "полноте условий" not in proposal["text"]
+        assert {"evd_identity", "evd_truth", "evd_audience"} <= set(proposal["required_source_ids"])
+        assert rejected_edition[output] in historical[output]
+    comparison, = generation["differentiation"]
+    assert "в каком сообщении проще найти подходящую для задачи возможность" in comparison["text"]
+
+
+def test_bound_offer_does_not_assume_purchase_or_delivery_terms():
+    terms = "Согласование дизайна с журналом изменений и ролями."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Руководители проектных команд")
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    previous = bound_offer_choices(evidence, statement_version=5)
+    for output in ("positioning_statement", "differentiation"):
+        proposal, = generation[output]
+        assert f"«{terms}»" in proposal["text"]
+        assert "условием получения" not in proposal["text"]
+        assert "Состав и условия помогают" not in proposal["text"]
+        assert previous[output] not in generation[output]
+        assert previous[output] in historical[output]
+
+
+def test_value_proposition_without_owner_need_names_a_check_and_keeps_old_proposals_readable():
+    terms = "Консультации по рабочим процессам для руководителей малых команд."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Новые менеджеры и владельцы команд до 10 человек")
+    prior = bound_offer_choices(evidence, statement_version=6)
+    current = bound_offer_choices(evidence, statement_version=7)
+    assert all(proposal == current[key] for key, proposal in prior.items() if key != "value_proposition")
+    value = current["value_proposition"]
+    assert "попросить назвать задачу" in value["text"] and value["text"].endswith(f"Описание владельца: «{terms}»")
+    assert value["required_source_ids"] == prior["value_proposition"]["required_source_ids"]
+    assert prior["value_proposition"] in build_strategy_choices(evidence, bound_offer=True)["value_proposition"]
+
+    evidence["evd_need"] = {"role": "customer_need", "text": "Согласовать работу между участниками команды"}
+    assert bound_offer_choices(evidence, statement_version=6) == bound_offer_choices(evidence, statement_version=7)

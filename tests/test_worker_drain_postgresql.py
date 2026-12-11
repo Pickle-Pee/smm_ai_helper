@@ -199,9 +199,10 @@ def test_one_pause_covers_both_active_lanes_and_new_producer_jobs(mvp_database, 
                 fixed.service.claim(fixed.job_id), graph.service.claim(graph.job_id))
             paused = await fixed.control.pause()
             status = await graph.control.status(expected_epoch=paused["epoch"])
-            assert set(status["lanes"]) == {"fixed", "graph"}
+            assert set(status["lanes"]) == {"fixed", "graph", "email"}
             assert all(lane["outstanding_attempts"] == lane["active_leases"] == 1
-                       for lane in status["lanes"].values())
+                       for lane in (status["lanes"]["fixed"], status["lanes"]["graph"]))
+            assert status["lanes"]["email"]["outstanding_attempts"] == 0
             assert await finish(fixed, fixed_item)
             assert not (await fixed.control.status())["drained"]  # Graph remains active.
             # An API/Telegram continuation and graph completion can persist downstream jobs.
@@ -212,7 +213,7 @@ def test_one_pause_covers_both_active_lanes_and_new_producer_jobs(mvp_database, 
             status = await fixed.control.status(expected_epoch=paused["epoch"], require_drained=True)
             assert status["drained"]
             assert all(lane["pending_jobs"] == 1 and lane["outstanding_attempts"] == 0
-                       for lane in status["lanes"].values())
+                       for lane in (status["lanes"]["fixed"], status["lanes"]["graph"]))
             assert await asyncio.gather(fixed.service.claim(), graph.service.claim()) == [None, None]
             await fixed.control.resume(expected_epoch=paused["epoch"])
             assert all(await asyncio.gather(fixed.worker.once(), graph.worker.once()))

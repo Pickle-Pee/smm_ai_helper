@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Dict, List
 
 from sqlalchemy import desc, select
@@ -54,11 +56,18 @@ class ChatMemoryService:
         return f"tg:{actor}:new:{version}" if binding or expected_version is not None else user_id
 
     @staticmethod
+    def generation_scope(scope: str, reference: dict | None) -> str:
+        if reference is None:
+            return scope
+        digest = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
+        return f"{scope}:web:{digest}"
+
+    @staticmethod
     def previous_answer_topic(messages: List[Dict[str, str]]) -> str | None:
         if not messages or messages[-1]["role"] != "assistant":
             return None
         return next((msg["text"][:4096] for msg in reversed(messages) if msg["role"] == "user"
-            and not RequestedReplyFormat.is_format_only_followup(msg["text"])), None)
+            and not RequestedReplyFormat.is_bounded_prior_followup(msg["text"])), None)
 
     async def get_or_create_conversation(self, user_id: str) -> Conversation:
         conversation = await self.db_session.get(Conversation, user_id)

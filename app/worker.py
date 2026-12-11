@@ -1,6 +1,6 @@
 """Run with python -m app.worker. External work never owns a DB transaction."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from functools import partial
 import logging
 import signal
@@ -12,8 +12,12 @@ from app.config import settings
 from app.db import AsyncSessionLocal
 from app.llm.openai_images import ImageGenerationOutcomeUnknown
 from app.llm.telemetry import responses_receipts
+from app.llm.provider_admission import check_provider_admission
 from app.logging import setup_logging
 from app.orchestration_runtime.composition import build_production_graph_runtime
+from app.services import email_outbox
+from app.services.telegram_brand_selection import SelectionUnavailable, selected_brand_provider
+from app.services.workspace_execution import WorkspaceAccessChanged, workspace_provider
 from app.workflows.executors import MarketingExecutors, InsufficientSource, InvalidModelOutput
 from app.workflows.presentation import delivery_parts
 from app.workflows.queue import RedisWakeups, FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
@@ -44,11 +48,21 @@ class MarketingWorker:
         if item is None:
             return False
         try:
-            async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS) as timeout:
-                before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
-                with responses_receipts(self.service.responses_hooks(item), timeout):
-                    artifact = await self.executors.execute(item, before_image=before_image)
-            await self.service.finish(item, artifact, delivery_parts(artifact))
+            boundary = selected_brand_provider(
+                item.snapshot["telegram_id"], item.web_brand_reference, sessions=self.service.sessions,
+            ) if getattr(item, "web_brand_reference", None) is not None else nullcontext()
+            scope = getattr(item, "workspace_scope", None)
+            if scope is not None:
+                boundary = workspace_provider(self.service.sessions, scope["owner_id"], scope)
+            with boundary:
+                await check_provider_admission()
+                async with asyncio.timeout(settings.WORKFLOW_TIMEOUT_SECONDS) as timeout:
+                    before_image = partial(self.service.reserve_creative_image, item) if item.step == "creative" else None
+                    with responses_receipts(self.service.responses_hooks(item), timeout):
+                        artifact = await self.executors.execute(item, before_image=before_image)
+            await self.service.finish(item, artifact, [] if scope is not None else delivery_parts(artifact))
+        except (SelectionUnavailable, WorkspaceAccessChanged):
+            await self.service.fail(item, retryable=False, message="web_brand_changed")
         except (InsufficientSource, InvalidModelOutput) as exc:
             await self.service.fail(item, retryable=False, message=str(exc))
         except ImageGenerationOutcomeUnknown:
@@ -119,6 +133,10 @@ async def main(*, sessions=AsyncSessionLocal, queue_factory=RedisWakeups,
             log.info("Worker lanes ready fixed=%s graph=%s registry=%s",
                      settings.WORKER_CONCURRENCY, settings.GRAPH_WORKER_CONCURRENCY, graph.metadata.version)
             async with asyncio.TaskGroup() as group:
+                if settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and email_outbox.configured():
+                    email_queue = queue_factory(key=email_outbox.QUEUE_KEY)
+                    resources.push_async_callback(email_queue.close)
+                    group.create_task(run_lane(email_outbox.EmailWorker(sessions), email_queue, lane="email"))
                 for index in range(settings.WORKER_CONCURRENCY):
                     group.create_task(run_lane(MarketingWorker(service, fixed_executor_factory()),
                                                fixed_queue, lane=f"fixed-{index}"))

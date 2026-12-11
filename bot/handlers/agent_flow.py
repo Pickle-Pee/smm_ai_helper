@@ -8,7 +8,7 @@ import httpx
 
 from app.config import settings
 from bot import backend
-from bot.backend import ONBOARDING_REQUIRED, needs_onboarding, actor_headers, BackendError
+from bot.backend import ONBOARDING_REQUIRED, needs_onboarding, actor_headers, BackendError, web_brand_hint
 from bot.rendering import send_text
 from bot.copilot_flow import request_key, seen
 
@@ -311,6 +311,10 @@ async def get_task_description(message: types.Message, state: FSMContext):
         if needs_onboarding(resp):
             await message.answer(ONBOARDING_REQUIRED)
             return
+        if hint := web_brand_hint(resp):
+            await clear_flow(state)
+            await message.answer(hint)
+            return
         if resp.status_code >= 400:
             raise RuntimeError("Backend error")
         resp_data = resp.json()
@@ -380,6 +384,10 @@ async def ask_details(message: types.Message, state: FSMContext):
                 headers=actor_headers(message.from_user.id))
             if needs_onboarding(resp):
                 await message.answer(ONBOARDING_REQUIRED)
+                return
+            if hint := web_brand_hint(resp):
+                await clear_flow(state)
+                await message.answer(hint)
                 return
             resp.raise_for_status()
             resp_data = resp.json()
@@ -834,6 +842,10 @@ async def run_agent_and_reply(message: types.Message, state: FSMContext):
         )
         if needs_onboarding(resp):
             await message.answer(ONBOARDING_REQUIRED)
+            return
+        if hint := web_brand_hint(resp):
+            await clear_flow(state)
+            await message.answer(hint)
             return
         if resp.status_code >= 400:
             await clear_flow(state)

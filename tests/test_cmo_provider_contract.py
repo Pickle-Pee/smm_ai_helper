@@ -335,3 +335,31 @@ def test_original_field_and_array_bounds_are_preserved():
                     {"numeric_context":[{"support_id":ids["product_truth"], "quote":PRICE}] * 4},
                     {"evidence_ids":[ids["product_truth"]] * 33}):
         assert not Draft202012Validator(projected).is_valid(output(ids, **changes))
+
+
+def test_shared_text_definitions_reduce_provider_wire_and_keep_the_same_constraints():
+    import json
+    from app.module_execution.executors.cmo_provider_contract import share_cmo_text_definitions
+    from app.module_execution.executors.provider_language import RU_CMO_PATTERN
+
+    leaf = {"type": "string", "pattern": RU_CMO_PATTERN, "minLength": 1, "maxLength": 30}
+    names = ("summary", "action", "risk")
+    original = {
+        "type": "object",
+        "properties": {**{name: dict(leaf) for name in names}, "detail": {**leaf, "maxLength": 90}},
+        "required": [*names, "detail"], "additionalProperties": False,
+    }
+    projected = share_cmo_text_definitions(deepcopy(original))
+    assert len(json.dumps(projected, ensure_ascii=False)) < len(json.dumps(original, ensure_ascii=False)) - 2000
+    assert len(projected["$defs"]) == 1
+    assert projected["properties"]["detail"] == original["properties"]["detail"]
+    assert original["properties"]["summary"] == leaf
+    Draft202012Validator.check_schema(projected)
+    source = Draft202012Validator(original)
+    candidate = Draft202012Validator(projected)
+    valid = dict(summary="Проверить спрос", action="Уточнить условия", risk="Сверить ожидания",
+                 detail="Согласовать условия с владельцем проекта")
+    assert candidate.is_valid(valid)
+    for value in ("", "Compare options", "Уточнить 20 условий", "Проверить два условия", "Проверка " * 7):
+        invalid = dict(valid, action=value)
+        assert not source.is_valid(invalid) and not candidate.is_valid(invalid)

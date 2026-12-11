@@ -10,7 +10,7 @@ from app.main import app
 from app.models import User, WebSession
 from app.services import web_auth
 from app.config import settings
-from app.web_security import ATTEMPT, SESSION
+from app.web_security import ATTEMPT, SESSION, csrf
 from tests.postgresql_support import mvp_database
 from tests.test_web_session_http import ORIGIN, client, configured, validate
 
@@ -117,3 +117,75 @@ def test_browser_lifecycle(mvp_database, configured, monkeypatch, caplog):
 
     asyncio.run(run())
     assert all(secret not in caplog.text for secret in sensitive + ["sensitive-commit-details"])
+
+
+def test_manage_only_own_active_sessions_and_serialize_concurrent_revocation(mvp_database, configured, monkeypatch):
+    async def database():
+        async with mvp_database() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, database)
+    endpoint = "/v2/auth/sessions"
+
+    async def run():
+        async with mvp_database.begin() as db:
+            first, second = User(), User()
+            db.add_all([first, second])
+            await db.flush()
+            owners = (first.id, second.id)
+
+        async def open_session(browser, owner):
+            async with mvp_database.begin() as db:
+                grant = await web_auth.rotate_session(db, owner, None, "email")
+                row = await web_auth.authenticate(db, grant.secret)
+                browser.cookies.set(SESSION, grant.secret)
+                browser.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf(row)})
+                return str(row.id), grant.secret
+
+        try:
+            async with client() as primary, client() as other, client() as foreign:
+                current, secret = await open_session(primary, owners[0])
+                sibling, _ = await open_session(other, owners[0])
+                foreign_id, _ = await open_session(foreign, owners[1])
+                page = await primary.get(endpoint, params={"limit": 1})
+                assert page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
+                item, = page.json()["items"]
+                assert item["id"] == sibling and not item["is_current"]
+                assert set(item) == {"id", "proof_method", "issued_at", "idle_expires_at", "absolute_expires_at", "is_current"}
+                assert secret not in page.text
+                assert foreign_id not in {row["id"] for row in page.json()["items"]}
+                last = await primary.get(endpoint, params={"before_id": page.json()["next_before_id"]})
+                current_item, = last.json()["items"]
+                assert current_item["id"] == current and current_item["is_current"]
+                assert last.json()["next_before_id"] is None
+                assert (await primary.delete(f"{endpoint}/{sibling}", headers={"X-CSRF-Token": "invalid"})).status_code == 403
+                assert (await primary.delete(f"{endpoint}/{foreign_id}")).status_code == 404
+                assert (await foreign.get(endpoint)).status_code == 200
+                assert (await primary.delete(f"{endpoint}/{sibling}")).status_code == 204
+                assert (await other.get(endpoint)).status_code == 401
+                revoked, revoked_secret = await open_session(other, owners[0])
+                assert (await primary.post(f"{endpoint}/revoke-others")).status_code == 204
+                assert (await primary.get(endpoint)).status_code == 200
+                assert (await other.get(endpoint)).status_code == 401
+                duplicate = f"{SESSION}={secret}; {SESSION}={revoked_secret}"
+                assert (await primary.get(endpoint, headers={"Cookie": duplicate})).status_code == 401
+                assert (await primary.delete(f"{endpoint}/{revoked}")).status_code == 404
+                await open_session(other, owners[0])
+                operations = await asyncio.gather(
+                    primary.post(f"{endpoint}/revoke-others"), other.post(f"{endpoint}/revoke-others"),
+                )
+                assert sorted(response.status_code for response in operations) == [204, 401]
+                remaining = primary if operations[0].status_code == 204 else other
+                cleared = await remaining.post(f"{endpoint}/revoke-all")
+                assert cleared.status_code == 204 and "Max-Age=0" in cleared.headers["set-cookie"]
+                for browser in (primary, other):
+                    assert (await browser.get(endpoint)).status_code == 401
+                assert (await foreign.get(endpoint)).status_code == 200
+                own = await foreign.delete(f"{endpoint}/{foreign_id}")
+                assert own.status_code == 204 and "Max-Age=0" in own.headers["set-cookie"]
+                assert (await foreign.get(endpoint)).status_code == 401
+        finally:
+            async with mvp_database.begin() as db:
+                await db.execute(delete(User).where(User.id.in_(owners)))
+
+    asyncio.run(run())

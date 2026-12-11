@@ -1,5 +1,6 @@
 """Production graph composition; construction performs no provider/network I/O."""
 from dataclasses import dataclass
+from functools import partial
 
 import httpx
 
@@ -9,6 +10,7 @@ from app.module_execution import ModuleExecutorRegistry
 from app.module_execution.executors import build_module_executor_registry, validate_executor_coherence
 from app.module_execution.executors.capabilities import build_public_site_analyzer
 from app.module_registry import ModuleRegistry
+from app.model_generation_policy import ModuleOutputBudget
 from app.workflows.queue import FIXED_WAKEUP_KEY, GRAPH_WAKEUP_KEY
 from .model_adapter import production_model_call
 from .service import GraphExecutionService
@@ -39,6 +41,7 @@ def build_production_graph_runtime(*, queue, fixed_queue_key=FIXED_WAKEUP_KEY,
         raise ValueError("Graph and fixed queues require distinct canonical keys")
     if not 0 < settings.HTTP_TIMEOUT < settings.GRAPH_TIMEOUT_SECONDS < settings.GRAPH_LEASE_SECONDS:
         raise ValueError("Require provider timeout < graph timeout < graph lease")
+    verifier = model_call
     if model_call is _DEFAULT:
         try:
             url = httpx.URL(settings.OPENAI_BASE_URL)
@@ -48,6 +51,7 @@ def build_production_graph_runtime(*, queue, fixed_queue_key=FIXED_WAKEUP_KEY,
                 or url.scheme not in ("http", "https") or not url.host or url.userinfo or url.query or url.fragment):
             raise ValueError("Production text model capability is not configured")
         model_call = production_model_call
+        verifier = partial(production_model_call, output_budget=ModuleOutputBudget.POSITIONING_VERIFICATION)
     if analyzer is _DEFAULT:
         analyzer = build_public_site_analyzer()
     if not callable(model_call) or not callable(getattr(analyzer, "analyze", None)):
@@ -73,5 +77,5 @@ def build_production_graph_runtime(*, queue, fixed_queue_key=FIXED_WAKEUP_KEY,
         lease_seconds=settings.GRAPH_LEASE_SECONDS, max_attempts=3,
         responses_governance=settings.RESPONSES_WORKFLOW_GOVERNANCE_ENABLED,
         responses_output_budget=settings.RESPONSES_WORKFLOW_MAX_OUTPUT_TOKENS,
-        positioning_verifier=model_call if settings.POSITIONING_DURABLE_VERIFICATION_ENABLED else None)
+        positioning_verifier=verifier if settings.POSITIONING_DURABLE_VERIFICATION_ENABLED else None)
     return ProductionGraphRuntime(metadata, executors, service, settings.GRAPH_TIMEOUT_SECONDS)

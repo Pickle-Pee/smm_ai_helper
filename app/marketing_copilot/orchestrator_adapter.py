@@ -1,12 +1,29 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
+from dataclasses import astuple
+
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
 from app.module_registry import ModuleId
+from app.marketing_orchestrator.strategy import (
+    explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables,
+    explicitly_requests_lead_definition, parse_calendar_weeks,
+)
+from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks
+from app.marketing_tools.strategy_resources import strategy_resource_limits
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
+from .strategy_evidence import ResolvedStrategyEvidence
+
+
+def explicit_calendar_weeks(intent):
+    """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
+    weeks = parse_calendar_weeks(intent.calendar_horizon)
+    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
 
 
 class OrchestratorAdapter:
-    def adapt(self, decision: ExecutionDecision, context: PlanningContext) -> tuple[RequestInterpretation, PlanningContext]:
+    def adapt(self, decision: ExecutionDecision, context: PlanningContext, *,
+              message: str = "", strategy_evidence: ResolvedStrategyEvidence | None = None
+              ) -> tuple[RequestInterpretation, PlanningContext]:
         if type(decision) is not ExecutionDecision or type(context) is not PlanningContext:
             raise CopilotContractError("Adapter requires ExecutionDecision and resolved PlanningContext")
         decision = ExecutionDecision.model_validate(decision)
@@ -41,11 +58,48 @@ class OrchestratorAdapter:
             # References remain in decision.intent until a caller resolves/authorizes
             # them. Do not promote arbitrary reference text to facts or instructions.
             constraints += ("Request references require caller resolution and authorization before use as evidence.",)
+        strategy = decision.scenario_key == "strategy_builder_v1"
+        funnel_report = ()
+        if strategy:
+            funnel_report = comparable_weekday_checks(message)
+            if intent.funnel_metrics:
+                funnel_report += tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
+        weeks = explicit_calendar_weeks(intent) if strategy else None
+        limits = ()
+        requirements = ()
+        schedule = ()
+        requested_output = intent.requested_output
+        if strategy and strategy_evidence is not None:
+            weeks = strategy_evidence.resources.calendar_weeks or weeks
+            limits = strategy_evidence.report(intent.actual_funnel)
+            requirements = tuple(dict.fromkeys(deliverable.kind for deliverable in strategy_evidence.deliverables))
+            excerpts = tuple(dict.fromkeys(item.source for item in strategy_evidence.deliverables))
+            if excerpts:
+                requested_output += "\nExplicit user deliverables:\n" + "\n".join(excerpts)
+            if limits:
+                requirements = ("resources", *requirements)
+            schedule_terms = astuple(strategy_evidence.schedule(intent.actual_funnel, requirements))
+            if any(value is not None for value in schedule_terms):
+                schedule = schedule_terms
+        elif strategy:
+            limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel)
+        introductory_message, variants, brief = explicit_creator_deliverables(message) if strategy else (False, None, None)
+        audience_messages = explicit_audience_message_count(message) if strategy else None
         interpretation = RequestInterpretation(
-            requested_output=intent.requested_output, decision_goal=intent.decision_goal,
+            requested_output=requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
+            ready_post_requested=strategy and (intent.ready_post_requested or introductory_message),
+            post_variant_count=variants if audience_messages is None else None, visual_brief=brief,
+            calendar_weeks=weeks, resource_limits=limits, strategy_requirements=requirements,
+            strategy_schedule=schedule,
+            funnel_report=funnel_report,
+            forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
+            audience_message_count=audience_messages,
+            audience_segment_count=explicit_audience_segment_count(message) if strategy else None,
+            qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
+                                                 and explicitly_requests_lead_definition(message)),
         )
         resolved = PlanningContext(
             project_context=context.project_context, known_facts=context.known_facts,

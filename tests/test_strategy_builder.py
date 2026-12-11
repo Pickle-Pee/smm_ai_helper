@@ -10,12 +10,14 @@ import pytest
 
 from app.marketing_orchestrator import MarketingOrchestratorPlanner, PlanningContext, RequestInterpretation
 from app.marketing_orchestrator.contracts import PlanningStatus, ExecutionReadiness, Sensitivity
-from app.marketing_orchestrator.strategy import SCENARIO, REQUIRED_KEYS, normalize_competitors
+from app.marketing_orchestrator.strategy import SCENARIO, REQUIRED_KEYS, explicit_creator_deliverables, normalize_competitors
+from app.marketing_copilot import ExecutionPolicy, OrchestratorAdapter
 from app.marketing_copilot.application_contracts import CopilotRequest, ResultKind
 from app.marketing_copilot.context_resolver import ContextEntry
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.factory import build_marketing_copilot_service
 from app.module_execution.executors import build_module_executor_registry
+from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor
 from app.module_registry import ModuleId, ModuleRegistry, ToolCapability
 from app.orchestration_runtime import PlanCompiler
 from app.orchestration_runtime.contracts import NodeFailureMode, DependencyMode
@@ -24,6 +26,20 @@ from app.orchestration_runtime.errors import CompilationError, RuntimeContractEr
 from tests.test_module_executors import fact, analyzer
 from tests.test_strategy_intelligence import IntelligenceModel
 from tests.test_copilot_application import intent_model
+from tests.test_marketing_copilot import intent
+
+
+@pytest.mark.parametrize(("message", "intro", "variants", "brief"), [
+    ("Дай три поста и один бриф на баннер 4:5.", False, 3, True),
+    ("Посчитай метрики, предложи бриф для одного изображения 1:1.", False, None, True),
+    ("Напиши одно вступительное сообщение и проверь загрузку.", True, None, False),
+    ("Сгенерируй два варианта сообщения и предложи способ учёта.", False, 2, False),
+    ("Предложи план без брифа на баннер.", False, None, False),
+    ("Подготовь план и не составляй бриф для изображения.", False, None, False),
+])
+def test_creator_deliverables_match_explicit_writes(message, intro, variants, brief):
+    actual_intro, actual_variants, actual_brief = explicit_creator_deliverables(message)
+    assert (actual_intro, actual_variants, actual_brief is not None) == (intro, variants, brief)
 
 
 def strategy_context(competitors=(), market=False, missing=()):
@@ -44,9 +60,34 @@ def strategy_plan(context=None):
         context if context is not None else strategy_context())
 
 
+@pytest.mark.parametrize(("message", "count"), [
+    ("Предложи стратегию на шесть недель и два сегмента.", 2),
+    ("Предложи позиционирование, три сегмента с разными триггерами. Напиши вступительное сообщение.", 3),
+    ("Предложи стратегию. Аудитория: два сегмента указаны в исследовании.", None),
+    ("Propose a strategy without two segments.", None),
+])
+def test_explicit_audience_segments_survive_lossy_intake_into_cmo(message, count):
+    context = strategy_context()
+    proposal = intent(IntentKind.MARKETING_STRATEGY, requested_output="Стратегия", ready_post_requested=True)
+    decision = ExecutionPolicy().decide(proposal, context)
+    interpretation, resolved = OrchestratorAdapter().adapt(decision, context, message=message)
+    assert interpretation.audience_segment_count == count
+    compiled = MarketingOrchestratorPlanner().plan(interpretation, resolved)
+    cmo = next(node for node in compiled.nodes if node.module_id is ModuleId.VIRTUAL_CMO)
+    creator = next(node for node in compiled.nodes if node.module_id is ModuleId.CREATOR)
+    payload = VirtualCMOExecutor(model_call=None).model_input_for(
+        cmo, {"context": {"known_facts": []}}, (), {},
+    )
+    assert bool(payload.get("required_strategic_deliverables")) == (count is not None)
+    assert "Explicit request: propose" not in creator.objective
+    if count is not None:
+        assert f"propose {count} segments" in cmo.objective
+        assert "Name each distinct segment" in payload["required_strategic_deliverables"][0]
+
+
 class StrategyModel(IntelligenceModel):
-    async def __call__(self, **kwargs):
-        output = json.loads(await super().__call__(**kwargs))
+    def result(self, **kwargs):
+        output = super().result(**kwargs)
         data = json.loads(kwargs["text"])
         # A bounded fake cites the nearest ancestor, while the runtime must still
         # deliver full ancestor closure for the outer gate's lineage validation.
@@ -57,7 +98,7 @@ class StrategyModel(IntelligenceModel):
         for experiment in output.get("experiments", []):
             experiment["related_strategic_claim_ids"] = refs
             experiment["time_resource_constraints"] = data["context"]["constraints"]
-        return json.dumps(output)
+        return output
 
 
 def strategy_executors(model=None):
@@ -220,6 +261,90 @@ def test_raw_intent_urls_do_not_become_strategy_sources_with_complete_context():
                                                     current_request=entries)))
     assert output.kind is ResultKind.WORKFLOW_STARTED
     assert len(graph.start_compiled_run.call_args.kwargs["plan"].nodes) == 3
+
+
+@pytest.mark.parametrize("source_role,message,expected_clarification", [
+    (None, "Build a strategy using external evidence", True),
+    ("customer_findings", "Составь стратегию на основе данных конкурентов", True),
+    ("competitor_urls", "Build a strategy using external evidence", False),
+    ("market_source_urls", "Build a strategy using external evidence", False),
+    ("market_sources", "Build a strategy using external evidence", False),
+    (None, "Составь план проверки альтернатив и перечисли источники для будущего анализа", False),
+])
+def test_required_external_evidence_needs_an_authorized_external_source(source_role, message, expected_clarification):
+    executors = strategy_executors()
+    graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(IntentKind.MARKETING_STRATEGY, external_evidence_required=True),
+        registry_version="1.3.0", executor_registry=executors, graph_service=graph,
+    )
+    source_values = {
+        "customer_findings": "Existing customers report scheduling delays.",
+        "competitor_urls": ["https://competitor.example/"],
+        "market_source_urls": ["https://market.example/"],
+        "market_sources": [{"source_reference": "Supplied study", "source_class": "EXTERNAL_SECONDARY",
+                            "excerpt": "Independent analysis describes scheduling delays."}],
+    }
+    facts = strategy_context().known_facts
+    if source_role:
+        facts += (fact(source_role, source_values[source_role], scenario_relevance=frozenset({SCENARIO})),)
+    request = CopilotRequest(actor_id=1, request_id="research", message=message,
+        current_request=tuple(ContextEntry(f.input_key.value if f.input_key else f.label, f) for f in facts))
+
+    result = asyncio.run(svc.execute(request))
+
+    if expected_clarification:
+        assert result.kind is ResultKind.NEEDS_INPUT
+        assert result.clarification.alternatives == (("external_research_source",),)
+        graph.start_compiled_run.assert_not_awaited()
+    else:
+        assert result.kind is ResultKind.WORKFLOW_STARTED
+        graph.start_compiled_run.assert_awaited_once()
+
+
+@pytest.mark.parametrize("intent_kind,ambiguous,message", [
+    (IntentKind.MARKETING_STRATEGY, False, "Подготовь стратегию с исследованием рынка."),
+    (IntentKind.MARKETING_STRATEGY, True, "Подготовь стратегию с исследованием рынка."),
+    (IntentKind.COMPETITOR_ANALYSIS, False,
+     "Проведи исследование рынка по двум предоставленным публичным страницам производителей. "
+     "Покажи подтверждённые наблюдения с источниками и отдельно сформулируй гипотезы. "
+     "Предложи позиционирование и план лидогенерации по имеющимся опорам. "
+     "Не обобщай зарубежные наблюдения на Уральский федеральный округ."),
+], ids=["intent-selected-strategy", "strategy-with-both-deliverables-marked-ambiguous",
+         "compound-request-misclassified-as-competitor"])
+@pytest.mark.parametrize("market,competitors,expected_kind", [
+    (True, (), ResultKind.WORKFLOW_STARTED),
+    (False, ("https://competitor.example/",), ResultKind.NEEDS_INPUT),
+    (False, (), ResultKind.NEEDS_INPUT),
+])
+def test_explicit_market_research_has_a_required_market_source(
+    intent_kind, ambiguous, message, market, competitors, expected_kind,
+):
+    executors = strategy_executors()
+    graph = SimpleNamespace(executors=executors, start_compiled_run=AsyncMock())
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(intent_kind, ambiguous=ambiguous, external_evidence_required=False),
+        registry_version="1.3.0", executor_registry=executors, graph_service=graph,
+    )
+    facts = strategy_context(competitors, market).known_facts
+    request = CopilotRequest(
+        actor_id=1, request_id="market", message=message,
+        current_request=tuple(ContextEntry(f.input_key.value if f.input_key else f.label, f) for f in facts),
+    )
+
+    result = asyncio.run(svc.execute(request))
+
+    assert result.decision.intent.kind is IntentKind.MARKETING_STRATEGY
+    assert result.kind is expected_kind
+    if expected_kind is ResultKind.NEEDS_INPUT:
+        assert result.clarification.alternatives == (("market_research_source",),)
+        graph.start_compiled_run.assert_not_awaited()
+    else:
+        plan = graph.start_compiled_run.await_args.kwargs["plan"]
+        assert plan.nodes[0].module_id is ModuleId.MARKET_ANALYSIS
+        assert plan.nodes[0].failure_mode is NodeFailureMode.REQUIRED
+        assert plan.dependencies[0].mode is DependencyMode.HARD
+        assert plan_from_json(plan_to_json(plan)) == plan
 
 
 def test_invalid_competitor_scope_returns_safe_needs_input_without_start():

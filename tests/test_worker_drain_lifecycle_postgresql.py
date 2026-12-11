@@ -83,6 +83,9 @@ def test_worker_role_can_lock_but_cannot_open_admission(mvp_database):
             await session.execute(text(f'GRANT SELECT(job_id, kind, status) ON jobs TO "{operator_role}"'))
             await session.execute(text(f'GRANT SELECT(job_id, claim_token, lease_until, available_at) ON job_executions TO "{operator_role}"'))
             await session.execute(text(f'GRANT SELECT(job_id, claim_token) ON worker_attempts TO "{operator_role}"'))
+            await session.execute(text(
+                f'GRANT SELECT(state, lease_until, expires_at, available_at) ON email_delivery_jobs TO "{operator_role}"'
+            ))
             await session.execute(text(f'SET LOCAL ROLE "{worker_role}"'))
             assert isinstance(await claim_admitted(session), bool)
             record_attempt(session, job_id, token)
@@ -96,7 +99,12 @@ def test_worker_role_can_lock_but_cannot_open_admission(mvp_database):
             await session.execute(text("UPDATE worker_admission SET paused = true, epoch = epoch + 1"))
             row = await session.scalar(select(WorkerAdmission).with_for_update(read=True)
                                        .execution_options(populate_existing=True))
-            assert (await WorkerDrainControl._snapshot(session, row))["admission"] == "paused"
+            snapshot = await WorkerDrainControl._snapshot(session, row)
+            assert snapshot["admission"] == "paused"
+            assert snapshot["lanes"]["email"]["outstanding_attempts"] == 0
+            with pytest.raises(ProgrammingError):
+                async with session.begin_nested():
+                    await session.execute(text("SELECT ciphertext, proof_hash FROM email_delivery_jobs"))
             await session.execute(text("RESET ROLE"))
             await session.rollback()
     asyncio.run(exercise())

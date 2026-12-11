@@ -121,3 +121,17 @@ def has_numeric_quantity(text: str) -> bool:
                 break
             previous = following
     return False
+
+
+
+_STANDALONE_QUANTITIES = _CARDINALS | frozenset("""
+million millions billion billions trillion trillions half quarter
+миллион миллиона миллионов миллиону миллионом миллионе миллионы
+миллиард миллиарда миллиардов миллиарду миллиардом миллиарде миллиарды
+триллион триллиона триллионов полтора полторы полутора половина половину половины четверть четверти
+""".split())
+
+
+def has_spelled_cardinal(text: str) -> bool:
+    """Recognize a bounded cardinal without requiring a known unit."""
+    return any(word.group().casefold() in _STANDALONE_QUANTITIES for word in _WORD.finditer(text))

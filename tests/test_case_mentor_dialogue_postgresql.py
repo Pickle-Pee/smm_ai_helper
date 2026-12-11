@@ -162,7 +162,8 @@ def test_concurrent_first_question_no_transaction_during_provider_and_unknown_re
             # never authorization for automatic external work.
             orphan = MentorQuestion(request_key="orphan", question="Что дальше?")
             key = "question:" + __import__("hashlib").sha256(orphan.request_key.encode()).hexdigest()
-            assert isinstance(await fresh._claim_question(actor, rid, orphan, key, "crashed-process"), dict)
+            orphan_packet, reference = await fresh._claim_question(actor, rid, orphan, key, "crashed-process")
+            assert orphan_packet["current_question"] == orphan.question and reference is None
             async with mvp_database() as session, session.begin():
                 row = await session.scalar(select(MarketingArtifact).where(MarketingArtifact.run_id == fresh.companion_id(rid), MarketingArtifact.artifact_key == key))
                 row.payload_json = {**row.payload_json, "expires": 0}
@@ -256,4 +257,50 @@ def test_invented_population_is_not_saved_or_retried_after_service_recreation(mv
                 assert saved.payload_json["state"] == "unknown" and "value" not in saved.payload_json
         finally:
             await remove_actor(mvp_database, actor)
+    asyncio.run(check())
+
+
+def test_structured_mentor_catalog_saved_strategy_and_restart(mvp_database, monkeypatch):
+    from app.marketing_copilot.mentor_contracts import MentorQuestion
+
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "api-test")
+    monkeypatch.setattr(settings, "COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED", True)
+    calls = []
+    terms = "Если есть место, курс включает 6 занятий по 45 минут."
+
+    async def model(**kwargs):
+        calls.append(kwargs)
+        packet = json.loads(kwargs["text"])
+        if packet["current_question"] == "Что дальше?":
+            raise TimeoutError()
+        selected, = (record for record in packet["quantity_evidence"] if terms in record["text"])
+        assert selected["source"] == "Вводные сохранённой стратегии"
+        return json.dumps({"focus": "evidence", "blocks": [{"text": None, "evidence_id": selected["evidence_id"]}]})
+
+    async def check():
+        actor = int(uuid.uuid4().hex[:12], 16)
+        api = configured(mvp_database, IntentKind.MARKETING_STRATEGY,
+                         module_model=StrategyModel(use_parents=True), mentor_model=model)
+        try:
+            rid = await completed_case(mvp_database, api, actor, product_truth=terms)
+            request = MentorQuestion(request_key="terms", question="Каковы условия курса? Ответь одним предложением.")
+            answer = await api.mentor.question(actor, rid, request)
+            assert terms in answer.paragraphs[0]
+            assert len(calls) == 1
+            fresh = CaseMentorService(mvp_database, api.copilot.graph_service, model_call=model)
+            assert (await fresh.history(actor, rid)).turns[0].answer == answer
+            assert await fresh.question(actor, rid, request) == answer
+            assert len(calls) == 1
+            ambiguous = MentorQuestion(request_key="ambiguous", question="Что дальше?")
+            import pytest
+            from app.marketing_copilot.api_errors import ProviderUnavailable
+            with pytest.raises(ProviderUnavailable):
+                await api.mentor.question(actor, rid, ambiguous)
+            with pytest.raises(ProviderUnavailable):
+                await fresh.question(actor, rid, ambiguous)
+            assert len(calls) == 2
+            assert (await fresh.history(actor, rid)).turns[0].answer == answer
+        finally:
+            await remove_actor(mvp_database, actor)
+
     asyncio.run(check())
