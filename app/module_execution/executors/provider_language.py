@@ -39,6 +39,10 @@ RU_COUNT_PREFIXES = ("двух", "трёх", "трех", "четырёх", "че
 RU_SEPARATOR = "[ .,;:!?()«»\"'/…‐‑–—-]"
 _RU_COUNT_WORDS = frozenset(word for word in GENERATION_COUNT_WORDS if not set(word) - set(_CYRILLIC))
 _RU_DEMO_WORDS = frozenset(word for word in DEMO_WORDS if not set(word) - set(_CYRILLIC))
+# Keep the observed Russian CMO count phrases out of generated prose. The
+# semantic validator still checks all recognized numbers and exact owner quotes.
+_RU_CMO_COUNT_WORDS = frozenset(("один", "одна", "одно", "одну", "одного", "одной", "одному", "одним",
+                                "три", "трем", "трём", "тремя", "шесть", "шести", "шестью", "двеа"))
 
 
 def _ru_pattern(words, prefixes):
@@ -55,7 +59,7 @@ def _ru_pattern(words, prefixes):
 # sentence in a longer free text and the unchanged downstream check rejected the node
 # (DEMONSTRATION_ASSERTION_REQUIRES_SOURCE). A demo fact is an owner source, never free prose.
 RU_QUALITATIVE_PATTERN = _ru_pattern(_RU_COUNT_WORDS | _RU_DEMO_WORDS, DEMO_STEMS)
-RU_CMO_PATTERN = _ru_pattern(_RU_COUNT_WORDS | _RU_DEMO_WORDS, DEMO_STEMS + EQUIPMENT_STEMS)
+RU_CMO_PATTERN = _ru_pattern(_RU_COUNT_WORDS | _RU_CMO_COUNT_WORDS | _RU_DEMO_WORDS, DEMO_STEMS + EQUIPMENT_STEMS)
 _RU_PATTERNS = {QUALITATIVE_GENERATION_PATTERN: RU_QUALITATIVE_PATTERN, DEMO_FREE_PATTERN: RU_CMO_PATTERN}
 
 

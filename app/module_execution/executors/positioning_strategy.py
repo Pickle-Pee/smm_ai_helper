@@ -205,7 +205,7 @@ BOUND_OFFER_OUTPUTS = frozenset({
     "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
     "points_of_difference", "USP_directions", "category", "points_of_parity",
 })
-CURRENT_BOUND_OFFER_VERSION = 6
+CURRENT_BOUND_OFFER_VERSION = 7
 
 
 def _numbered_positioning_choice(identity, truth, audience):
@@ -240,7 +240,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
     from .positioning_assurance import has_product_assurance
 
     if product != truth[1]:
-        if statement_version in (3, 4, 5, 6):
+        if statement_version in (3, 4, 5, 6, 7):
             return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
@@ -299,7 +299,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 statement_sources,
             ),
         }
-        if statement_version in (4, 5, 6):
+        if statement_version in (4, 5, 6, 7):
             # Quote the complete approved offer. A comparison axis describes what
             # to compare, and says nothing about the actual alternative.
             situation = f" в ситуации {_quoted(audience_need[1])}" if len(statement_sources) > len(audience_sources) else ""
@@ -327,7 +327,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                     audience_sources,
                 ),
             })
-            if statement_version in (5, 6):
+            if statement_version in (5, 6, 7):
                 proposed.update({
                     "value_proposition": (
                         f"Предлагаемая ценность для аудитории {audience_quote} — выбрать предложение, "
@@ -349,7 +349,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         audience_sources,
                     ),
                 })
-            if statement_version == 6:
+            if statement_version in (6, 7):
                 proposed.update({
                     "positioning_statement": (
                         f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
@@ -366,6 +366,13 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         audience_sources,
                     ),
                 })
+            if statement_version == 7 and not situation:
+                proposed["value_proposition"] = (
+                    f"Гипотеза ценности для аудитории {audience_quote}: предложение может подойти "
+                    "для задачи, которую человек назовёт сам. В беседе попросить назвать задачу и проверить, "
+                    f"помогает ли приведённое описание решить, стоит ли обратиться. Описание владельца: {offer_quote}",
+                    audience_sources,
+                )
             return {name: {"text": value, "required_source_ids": sorted(source_ids)}
                     for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
         proposed.update({

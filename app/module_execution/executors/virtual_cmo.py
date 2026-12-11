@@ -101,6 +101,9 @@ exactly that many distinct chronological roadmap items. The three-item limit sti
 to other outputs. Budget, time and business goal constrain proposed actions. The server
 adds week numbers. Roadmap items are hypotheses/recommendations supported
 by the same cited parents and assumptions. No generic catalogue of marketing advice.
+When a separate deliverable asks for a fixed number of messages or creative variants,
+refer to the messages or variants in the plan without copying their count into prose.
+Use ordinary spelling and keep the action and checkpoint specific.
 Missing economics means unknown profitability and resource affordability, not a
 license to invent budgets or unit economics. No new market/economic facts.
 Only HYPOTHESIS or RECOMMENDATION kinds. Keep text and items qualitative, with no

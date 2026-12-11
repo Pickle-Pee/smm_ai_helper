@@ -77,12 +77,18 @@ def test_cmo_pattern_keeps_the_demo_and_equipment_classes_closed():
         assert re.fullmatch(DEMO_FREE_PATTERN, text) is None
 
 
-def test_patterns_are_the_ones_the_provider_accepted():
-    # Offline tests cannot observe provider acceptance (an unsupported pattern returns an empty
-    # incomplete response). Both exact patterns completed on 15.11.2026 in one five-field schema
-    # (req_d32ef29ee0984035a6a5b148829d221d); the qualitative pattern with the demo vocabulary
-    # closed completed in req_62cf3c1513b7423da48279f0723fa9be. Re-probe before changing a pin.
-    assert hashlib.sha256(language.RU_CMO_PATTERN.encode()).hexdigest().startswith("b4a71bcffe157460")
+@pytest.mark.parametrize("text", ["Подготовить один набор.", "Проверить три варианта.",
+    "Предложить шесть вариантов.", "Подготовить двеа варианта сообщения."])
+def test_cmo_generation_excludes_counts_and_observed_misspelling(text):
+    assert re.fullmatch(DEMO_FREE_PATTERN, text)
+    assert re.fullmatch(language.RU_CMO_PATTERN, text) is None
+    assert re.fullmatch(language.RU_CMO_PATTERN, "Подготовить варианты сообщения и согласовать их с владельцем.")
+
+
+def test_generation_patterns_keep_the_supported_regex_structure():
+    # Offline checks lock the schema text and shape. Provider acceptance is
+    # verified separately on the exact candidate.
+    assert hashlib.sha256(language.RU_CMO_PATTERN.encode()).hexdigest().startswith("fb111494d80b4977")
     assert hashlib.sha256(language.RU_QUALITATIVE_PATTERN.encode()).hexdigest().startswith("09dcc8cfeb12dcb9")
     assert "[^" not in language.RU_QUALITATIVE_PATTERN and "[^" not in language.RU_CMO_PATTERN
     for pattern in RU:

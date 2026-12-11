@@ -27,7 +27,11 @@ Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
 When post.body is an array of strings, write the requested number of distinct,
 complete publishable variants. Give each variant a clear angle and preserve the
-same authorized audience and full commercial limitations.
+same authorized audience and full commercial limitations. Write the copy itself;
+the server adds variant headings. Treat audience targeting areas and travel times
+relative to the business as context for choosing the audience. Never turn those
+details into a storefront location or a travel-time claim in published copy.
+Include a customer-facing location only when the owner supplied it as such.
 When post.body is an array of objects, write one complete message for each
 distinct audience. The audience field must quote the supplied audience name
 contiguously, using its original wording. Use post.headline for the group of

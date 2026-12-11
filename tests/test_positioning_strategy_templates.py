@@ -395,3 +395,18 @@ def test_bound_offer_does_not_assume_purchase_or_delivery_terms():
         assert "Состав и условия помогают" not in proposal["text"]
         assert previous[output] not in generation[output]
         assert previous[output] in historical[output]
+
+
+def test_value_proposition_without_owner_need_names_a_check_and_keeps_old_proposals_readable():
+    terms = "Консультации по рабочим процессам для руководителей малых команд."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Новые менеджеры и владельцы команд до 10 человек")
+    prior = bound_offer_choices(evidence, statement_version=6)
+    current = bound_offer_choices(evidence, statement_version=7)
+    assert all(proposal == current[key] for key, proposal in prior.items() if key != "value_proposition")
+    value = current["value_proposition"]
+    assert "попросить назвать задачу" in value["text"] and value["text"].endswith(f"Описание владельца: «{terms}»")
+    assert value["required_source_ids"] == prior["value_proposition"]["required_source_ids"]
+    assert prior["value_proposition"] in build_strategy_choices(evidence, bound_offer=True)["value_proposition"]
+
+    evidence["evd_need"] = {"role": "customer_need", "text": "Согласовать работу между участниками команды"}
+    assert bound_offer_choices(evidence, statement_version=6) == bound_offer_choices(evidence, statement_version=7)
