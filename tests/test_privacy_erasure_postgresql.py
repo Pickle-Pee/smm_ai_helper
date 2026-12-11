@@ -77,6 +77,12 @@ def test_erasure_removes_owned_account_and_reconciles_old_snapshot(
             assert (await browser.get("/v2/auth/csrf")).status_code == 200
             journal.touch(mode=0o600)
             if with_mirror:
+                import fcntl
+
+                with journal.open("rb") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    assert (await asyncio.wait_for(browser.post(path, json={"confirm": True}), 2)).status_code == 503
+                assert (await browser.get("/v2/auth/csrf")).status_code == 200
                 assert (await browser.post(path, json={"confirm": True})).status_code == 503
                 assert (await browser.get("/v2/auth/csrf")).status_code == 200
                 assert journal.read_bytes() == b""

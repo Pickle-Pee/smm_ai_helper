@@ -74,7 +74,10 @@ def _journal(event=None, media_dirs=()):
         raise ErasureJournalUnavailable("Erasure journal is unconfigured")
     descriptor = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r+b") as journal:
-        fcntl.flock(journal, fcntl.LOCK_EX if event else fcntl.LOCK_SH)
+        try:
+            fcntl.flock(journal, (fcntl.LOCK_EX | fcntl.LOCK_NB) if event else fcntl.LOCK_SH)
+        except BlockingIOError:
+            raise ErasureJournalUnavailable("Erasure journal is busy") from None
         metadata = os.fstat(descriptor)
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077
                 or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1
