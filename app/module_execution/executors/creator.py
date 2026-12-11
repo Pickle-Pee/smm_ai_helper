@@ -22,6 +22,7 @@ class CreatorExecutor(BaseExecutor):
     instruction = """Create a ready-to-use text marketing post in post.headline/body/cta from the
 supplied product, audience and message. The outputs contain requested creative
 choices and short rationales, not factual evidence made from the ad itself.
+Classify each creative choice as an inference, hypothesis or recommendation.
 Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
 When post.body is an array of strings, write the requested number of distinct,
@@ -144,10 +145,6 @@ guarantees. Do not promise platform-specific current compliance without evidence
             AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT,
         }))
         return await self.generate(request, evidence)
-
-    def validate_statement(self, statement, local, parents):
-        if statement.kind == "OBSERVATION":
-            raise ValueError("Creative choices must not be presented as factual observations")
 
     def build_result(self, request, output, evidence, parents):
         facts = scoped_facts(request)

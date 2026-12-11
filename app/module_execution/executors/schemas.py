@@ -102,6 +102,7 @@ class PositioningAlternativeHypothesisStatement(PositioningAlternativeStatement)
 
 
 class CreatorStatement(OutputStatement):
+    kind: Literal["INFERENCE", "HYPOTHESIS", "RECOMMENDATION"]
     output_name: Literal[
         "creative_strategy", "distinct_angles", "concepts", "hooks", "scripts", "banner_copy",
         "visual_briefs", "image_prompts", "CTA", "test_variations", "creative_hypotheses.",

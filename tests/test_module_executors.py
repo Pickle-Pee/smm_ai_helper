@@ -321,6 +321,26 @@ def test_creator_provider_contract_requires_exact_named_deliverables(missing):
         assert set(result.payload["post"]) == {"headline", "body", "cta"}
 
 
+def test_creator_provider_contract_rejects_observation_as_a_creative_choice():
+    from jsonschema import Draft202012Validator
+
+    class ModelReturningAnObservation(FakeModel):
+        async def __call__(self, **kwargs):
+            payload = json.loads(await super().__call__(**kwargs))
+            validator = Draft202012Validator(kwargs["response_schema"])
+            concept = payload["outputs"]["concepts"]
+            for kind in ("INFERENCE", "HYPOTHESIS", "RECOMMENDATION"):
+                concept["kind"] = kind
+                assert validator.is_valid(payload)
+            concept["kind"] = "OBSERVATION"
+            assert not validator.is_valid(payload)
+            return json.dumps(payload)
+
+    invocation = request(ModuleId.CREATOR, outputs=("concepts",))
+    with pytest.raises(ExecutorOutputError):
+        dispatch(invocation, ModelReturningAnObservation())
+
+
 def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     positioning = dispatch(request(ModuleId.POSITIONING))
     upstream = (UpstreamExecutionResult(producer_node_id="positioning", result=positioning),)
