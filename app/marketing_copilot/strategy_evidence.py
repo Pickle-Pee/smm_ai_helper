@@ -34,10 +34,11 @@ _CALENDAR_END = re.compile(r"[ \t]*(?=[.!?;\n]|(?:при|with)\b|$)", re.I)
 _BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
 _BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
 _CURRENT_BOOKING_CAPACITY = re.compile(
-    rf"(?:^|[.!?;:\n])\s*(?:в\s+(?:календаре|расписании)\s+(?:(?:доступно|есть)\s+)?"
+    rf"(?:^|[.!?;\n])\s*(?:(?:ограничения|ресурсы|constraints|limits|availability)\s*:\s*)?"
+    rf"(?:в\s+(?:календаре|расписании)\s+(?:(?:доступно|есть)\s+)?"
     rf"|(?:доступно|есть|осталось)\s+|(?:there (?:are|is)|the calendar has)\s+)"
     rf"(?P<quantity>[0-9]{{1,3}}\s+(?:(?:свободных|available|free)\s+)?{_BOOKING_UNIT})"
-    rf"(?=\s*[.!?;\n]|\s*$)", re.I,
+    rf"(?=[ \t]*[.!;\n]|\s*$)", re.I,
 )
 
 

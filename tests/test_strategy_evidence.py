@@ -74,6 +74,8 @@ def test_multiple_current_resources_keep_history_and_forecast_separate():
     ("The calendar has 6 available slots.", None, 6),
     ("В календаре 6 слотов. Доступно 5 окон.", None, None),
     ("В календаре 5–6 слотов.", None, None),
+    ("В календаре 6 слотов?", None, None),
+    ("Условия конкурента: В календаре 6 слотов.", None, None),
     ("В календаре 6 слотов.", "В календаре 6 слотов.", None),
     ("В прошлом месяце. В календаре 8 слотов.\nВ расписании 6 слотов.", "В календаре 8 слотов.", 6),
 ])
