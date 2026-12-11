@@ -31,6 +31,14 @@ _RANGE_BEFORE = re.compile(r"(?:[0-9]\s*[–—−-]\s*|[-−])$")
 _BUDGET_PERIOD = re.compile(r"\s+(?:на|for|over)\s+([^;,.!?]{2,36})[.!?]?\s*$", re.IGNORECASE)
 _CALENDAR_ANCHOR = re.compile(r"\b(?:план|календарь|roadmap|plan|calendar)\s+(?:на|for|over)\s+", re.I)
 _CALENDAR_END = re.compile(r"[ \t]*(?=[.!?;\n]|(?:при|with)\b|$)", re.I)
+_BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
+_BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
+_CURRENT_BOOKING_CAPACITY = re.compile(
+    rf"(?:^|[.!?;:\n])\s*(?:в\s+(?:календаре|расписании)\s+(?:(?:доступно|есть)\s+)?"
+    rf"|(?:доступно|есть|осталось)\s+|(?:there (?:are|is)|the calendar has)\s+)"
+    rf"(?P<quantity>[0-9]{{1,3}}\s+(?:(?:свободных|available|free)\s+)?{_BOOKING_UNIT})"
+    rf"(?=\s*[.!?;\n]|\s*$)", re.I,
+)
 
 
 class ResourceQuote(_StrictContract):
@@ -143,6 +151,11 @@ class StrategyEvidence(_StrictContract):
                             period = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
                             if period and (weeks := parse_resource_quantity("pilot_weeks", period[1])) is not None:
                                 budget_periods.add(weeks)
+            if field == "booking_capacity" and field in missing and not candidates:
+                literal = _literal_booking_capacity(message, history_ranges)
+                if literal is not None:
+                    missing.remove(field)
+                    resolved.add(literal)
             if len(resolved) > 1:
                 missing.add(field)
             if len(resolved) == 1 and field not in missing:
@@ -189,6 +202,19 @@ def _grounded_quote(message, candidate):
     return (candidate.quantity == candidate.quantity.strip()
             and any(_literal_matches(message, candidate.source))
             and any(_literal_matches(candidate.source, candidate.quantity)))
+
+
+def _literal_booking_capacity(message, history_ranges):
+    mentions = [match for match in _BOOKING_MENTION.finditer(message)
+                if all(match.end() <= left or right <= match.start() for left, right in history_ranges)]
+    if len(mentions) != 1:
+        return None
+    mention, = mentions
+    for candidate in _CURRENT_BOOKING_CAPACITY.finditer(message):
+        left, right = candidate.span("quantity")
+        if left <= mention.start() < mention.end() <= right:
+            return parse_resource_quantity("booking_capacity", candidate["quantity"])
+    return None
 
 
 def _literal_calendar_request(message, horizon, candidates):

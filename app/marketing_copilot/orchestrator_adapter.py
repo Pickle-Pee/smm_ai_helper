@@ -4,7 +4,8 @@ from dataclasses import astuple
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
 from app.module_registry import ModuleId
 from app.marketing_orchestrator.strategy import (
-    explicit_audience_message_count, explicit_creator_deliverables, explicitly_requests_lead_definition, parse_calendar_weeks,
+    explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables,
+    explicitly_requests_lead_definition, parse_calendar_weeks,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks
 from app.marketing_tools.strategy_resources import strategy_resource_limits
@@ -96,6 +97,7 @@ class OrchestratorAdapter:
             funnel_report=funnel_report,
             forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
             audience_message_count=audience_messages,
+            audience_segment_count=explicit_audience_segment_count(message) if strategy else None,
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),
         )

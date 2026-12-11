@@ -6,7 +6,8 @@ import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
-    CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE, RESOURCE_LIMITS,
+    AUDIENCE_SEGMENTS_REQUEST, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+    OPERATING_SCHEDULE, RESOURCE_LIMITS,
     requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
     strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
 )
@@ -203,10 +204,11 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                                          }]
         objective = request.objective.casefold()
         specific_deliverables = []
-        if re.search(r"\b(?:два|две|три|two|three|[23])\s+(?:сегмент\w*|segments?)\b", objective):
+        if AUDIENCE_SEGMENTS_REQUEST.search(objective):
             specific_deliverables.append(
-                "Use one strategic_priorities item per requested customer segment. Give its proposed audience, "
-                "observable buying trigger and a fitting first action. Treat conjectured triggers as hypotheses."
+                "Use one strategic_priorities item per requested customer segment. Name each distinct segment and "
+                "give its proposed audience, observable buying trigger and a fitting first action. "
+                "Supply the segments themselves. Treat conjectured triggers as hypotheses."
             )
         if re.search(r"\b(?:две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", objective):
             specific_deliverables.append(

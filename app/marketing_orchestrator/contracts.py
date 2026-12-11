@@ -180,6 +180,7 @@ class RequestInterpretation:
     strategy_schedule: tuple[str | int | None, ...] = ()
     post_variant_count: int | None = None
     visual_brief: str | None = None
+    audience_segment_count: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):
@@ -202,6 +203,10 @@ class RequestInterpretation:
                 type(self.visual_brief) is not str or not self.visual_brief.strip() or len(self.visual_brief) > 300
                 or self.scenario_key != "strategy_builder_v1"):
             raise _error("visual_brief", "requires a bounded textual brief in a strategy")
+        if self.audience_segment_count is not None and (
+                type(self.audience_segment_count) is not int or self.audience_segment_count not in {2, 3}
+                or self.scenario_key != "strategy_builder_v1"):
+            raise _error("audience_segment_count", "requires two or three audience segments in a strategy")
         if self.calendar_weeks is not None and (type(self.calendar_weeks) is not int or not 1 <= self.calendar_weeks <= 12
                                                 or self.scenario_key != "strategy_builder_v1"):
             raise _error("calendar_weeks", "requires a strategy horizon of one to twelve weeks")

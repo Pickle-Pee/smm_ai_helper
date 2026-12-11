@@ -69,6 +69,20 @@ def test_multiple_current_resources_keep_history_and_forecast_separate():
     assert "12000" not in " ".join(result.report(HISTORY.replace("₽", "USD")))
 
 
+@pytest.mark.parametrize(("message", "history", "count"), [
+    ("Ограничения: В календаре 6 слотов. Платного бюджета нет.", None, 6),
+    ("The calendar has 6 available slots.", None, 6),
+    ("В календаре 6 слотов. Доступно 5 окон.", None, None),
+    ("В календаре 5–6 слотов.", None, None),
+    ("В календаре 6 слотов.", "В календаре 6 слотов.", None),
+    ("В прошлом месяце. В календаре 8 слотов.\nВ расписании 6 слотов.", "В календаре 8 слотов.", 6),
+])
+def test_unambiguous_current_booking_count_recovers_missing_provider_quote(message, history, count):
+    resolved = StrategyEvidence(ambiguities=("booking_capacity",)).resolve(message, history)
+    assert resolved.resources.booking_capacity == count
+    assert resolved.missing == (("booking_capacity",) if count is None else ())
+
+
 @pytest.mark.parametrize(("source", "quantity", "field"), [
     ("Выделено 400 долларов либо 500.", "400 долларов либо 500", "budget"),
     ("Бюджет на запуск 60 тысяч.", "60 тысяч", "budget"),

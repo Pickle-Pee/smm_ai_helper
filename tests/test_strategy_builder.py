@@ -11,11 +11,13 @@ import pytest
 from app.marketing_orchestrator import MarketingOrchestratorPlanner, PlanningContext, RequestInterpretation
 from app.marketing_orchestrator.contracts import PlanningStatus, ExecutionReadiness, Sensitivity
 from app.marketing_orchestrator.strategy import SCENARIO, REQUIRED_KEYS, explicit_creator_deliverables, normalize_competitors
+from app.marketing_copilot import ExecutionPolicy, OrchestratorAdapter
 from app.marketing_copilot.application_contracts import CopilotRequest, ResultKind
 from app.marketing_copilot.context_resolver import ContextEntry
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.factory import build_marketing_copilot_service
 from app.module_execution.executors import build_module_executor_registry
+from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor
 from app.module_registry import ModuleId, ModuleRegistry, ToolCapability
 from app.orchestration_runtime import PlanCompiler
 from app.orchestration_runtime.contracts import NodeFailureMode, DependencyMode
@@ -24,6 +26,7 @@ from app.orchestration_runtime.errors import CompilationError, RuntimeContractEr
 from tests.test_module_executors import fact, analyzer
 from tests.test_strategy_intelligence import IntelligenceModel
 from tests.test_copilot_application import intent_model
+from tests.test_marketing_copilot import intent
 
 
 @pytest.mark.parametrize(("message", "intro", "variants", "brief"), [
@@ -55,6 +58,31 @@ def strategy_plan(context=None):
         requested_output="strategy", decision_goal="Grow qualified demand", business_goal="UNSPECIFIED",
         intent="MARKETING_STRATEGY", object="product", depth="bounded", mode="PLANNING_ONLY", scenario_key=SCENARIO),
         context if context is not None else strategy_context())
+
+
+@pytest.mark.parametrize(("message", "count"), [
+    ("Предложи стратегию на шесть недель и два сегмента.", 2),
+    ("Предложи позиционирование, три сегмента с разными триггерами. Напиши вступительное сообщение.", 3),
+    ("Предложи стратегию. Аудитория: два сегмента указаны в исследовании.", None),
+    ("Propose a strategy without two segments.", None),
+])
+def test_explicit_audience_segments_survive_lossy_intake_into_cmo(message, count):
+    context = strategy_context()
+    proposal = intent(IntentKind.MARKETING_STRATEGY, requested_output="Стратегия", ready_post_requested=True)
+    decision = ExecutionPolicy().decide(proposal, context)
+    interpretation, resolved = OrchestratorAdapter().adapt(decision, context, message=message)
+    assert interpretation.audience_segment_count == count
+    compiled = MarketingOrchestratorPlanner().plan(interpretation, resolved)
+    cmo = next(node for node in compiled.nodes if node.module_id is ModuleId.VIRTUAL_CMO)
+    creator = next(node for node in compiled.nodes if node.module_id is ModuleId.CREATOR)
+    payload = VirtualCMOExecutor(model_call=None).model_input_for(
+        cmo, {"context": {"known_facts": []}}, (), {},
+    )
+    assert bool(payload.get("required_strategic_deliverables")) == (count is not None)
+    assert "Explicit request: propose" not in creator.objective
+    if count is not None:
+        assert f"propose {count} segments" in cmo.objective
+        assert "Name each distinct segment" in payload["required_strategic_deliverables"][0]
 
 
 class StrategyModel(IntelligenceModel):

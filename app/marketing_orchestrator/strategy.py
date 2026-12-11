@@ -188,6 +188,19 @@ _BRIEF = re.compile(
 _BRIEF_DELIVERABLE = re.compile(
     rf"(?:^|(?:,|\bи\b|\band\b)\s*)(?:один\s+|one\s+|a\s+)?{_BRIEF.pattern}", re.I,
 )
+AUDIENCE_SEGMENTS_REQUEST = re.compile(
+    r"\b(?P<count>два|две|три|two|three|[23])\s+(?:сегмент\w*|segments?)\b", re.I,
+)
+
+
+def explicit_audience_segment_count(message: str) -> int | None:
+    counts = {
+        3 if match["count"].casefold() in {"три", "three", "3"} else 2
+        for clause in _CREATOR_CLAUSE.finditer(message)
+        for match in AUDIENCE_SEGMENTS_REQUEST.finditer(clause[1])
+        if not re.search(r"\b(?:не|без|without|omit|skip)\s+(?:only\s+)?$", clause[1][:match.start()], re.I)
+    }
+    return next(iter(counts)) if len(counts) == 1 else None
 
 
 def explicit_creator_deliverables(message):

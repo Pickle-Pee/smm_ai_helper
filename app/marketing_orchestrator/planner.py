@@ -312,6 +312,8 @@ class MarketingOrchestratorPlanner:
                 or interpretation.funnel_report or interpretation.qualified_lead_definition_requested
             ):
                 objective += "\nRequested strategy deliverables: " + interpretation.requested_output
+            if module is ModuleId.VIRTUAL_CMO and interpretation.audience_segment_count is not None:
+                objective += f"\nExplicit request: propose {interpretation.audience_segment_count} segments."
             nodes.append(PlanNode(node_id, module, objective, inputs,
                 descriptor.outputs, descriptor.quality_gate,
                 dependency_references=tuple(e.upstream_node_id for e in edges if e.downstream_node_id == node_id),
@@ -474,7 +476,8 @@ class MarketingOrchestratorPlanner:
         # New deliverables affect graph identity through the resulting nodes and context.
         for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
                       "audience_message_count", "forward_requested_deliverables", "resource_limits",
-                      "strategy_requirements", "strategy_schedule", "post_variant_count", "visual_brief"):
+                      "strategy_requirements", "strategy_schedule", "post_variant_count", "visual_brief",
+                      "audience_segment_count"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,
