@@ -432,7 +432,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         if self._strategy_selection and statement.output_name in BOUND_OFFER_OUTPUTS:
             evidence = strategy_evidence(local.values())
             choices = [bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
-                       for version in (3, 4)]
+                       for version in (3, 4, 5)]
             if statement.output_name == "positioning_statement":
                 choices.extend(bound_offer_choices(evidence, statement_version=version).get(statement.output_name)
                                for version in (1, 2))

@@ -239,7 +239,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
     from .positioning_assurance import has_product_assurance
 
     if product != truth[1]:
-        if statement_version in (3, 4):
+        if statement_version in (3, 4, 5):
             return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
@@ -298,7 +298,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 statement_sources,
             ),
         }
-        if statement_version == 4:
+        if statement_version in (4, 5):
             # Quote the complete approved offer. A comparison axis describes what
             # to compare, and says nothing about the actual alternative.
             situation = f" в ситуации {_quoted(audience_need[1])}" if len(statement_sources) > len(audience_sources) else ""
@@ -326,6 +326,28 @@ def bound_offer_choices(evidence, *, statement_version=3):
                     audience_sources,
                 ),
             })
+            if statement_version == 5:
+                proposed.update({
+                    "value_proposition": (
+                        f"Предлагаемая ценность для аудитории {audience_quote} — выбрать предложение, "
+                        f"сопоставив заявленное условие со своей задачей{situation}. "
+                        f"В сообщении показать, что именно нужно сопоставить. Описание владельца: {offer_quote}",
+                        statement_sources,
+                    ),
+                    "differentiation": (
+                        f"Для аудитории {audience_quote} предлагаем проверить подачу с явным условием получения. "
+                        "Сравнить её с подачей, начинающейся с задачи покупателя, и спросить, "
+                        f"в каком сообщении проще найти условие выбора. Описание владельца: {offer_quote}",
+                        audience_sources,
+                    ),
+                    "points_of_difference": (
+                        f"Предлагаемый критерий сравнения для аудитории {audience_quote} — "
+                        "может ли читатель определить, какое условие из предложения ему подходит, "
+                        "прежде чем обратиться. Сопоставить ответы после показа сообщений. "
+                        f"Описание владельца: {offer_quote}",
+                        audience_sources,
+                    ),
+                })
             return {name: {"text": value, "required_source_ids": sorted(source_ids)}
                     for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
         proposed.update({
@@ -528,7 +550,7 @@ def build_strategy_choices(
     # predate the numbered proposal with independently supplied owner terms.
     legacy_numbered_fallback = not choices["positioning_statement"] and product and truth and product[1] != truth[1]
     if bound_offer and not whole_review_only:
-        current = bound_offer_choices(evidence, statement_version=4)
+        current = bound_offer_choices(evidence, statement_version=5)
         legacy = bound_offer_choices(evidence)
         for name, choice in legacy.items():
             if name in current:
@@ -544,6 +566,9 @@ def build_strategy_choices(
         if not prefer_specific:
             # Durable drafts can still carry a previous exact proposal.
             for name, choice in legacy.items():
+                if choice not in choices[name]:
+                    choices[name].append(choice)
+            for name, choice in bound_offer_choices(evidence, statement_version=4).items():
                 if choice not in choices[name]:
                     choices[name].append(choice)
             for version in (1, 2):

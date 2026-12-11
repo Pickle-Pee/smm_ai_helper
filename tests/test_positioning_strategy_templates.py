@@ -364,3 +364,19 @@ def test_acceptance_texts_have_no_special_strategy_or_source_decomposition():
 
     assert not hasattr(strategy, "source_fact_units")
     assert template_shape("course") == template_shape("ceramics") == template_shape("bakery")
+
+def test_positioning_comparison_keeps_owner_quote_and_separates_testable_questions():
+    terms = "Готовые букеты самовывозом. Заказ принимаем заранее."
+    evidence = choice_evidence(truth=terms, product=terms, audience="Покупатели, которые заходят после работы")
+    evidence["evd_need"] = {"role": "customer_need", "text": "которые заходят после работы"}
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    historical = build_strategy_choices(evidence, bound_offer=True)
+    rejected_edition = bound_offer_choices(evidence, statement_version=4)
+    for output in ("value_proposition", "differentiation", "points_of_difference"):
+        proposal, = generation[output]
+        assert proposal["text"].endswith(f"Описание владельца: «{terms}»")
+        assert "полный состав" not in proposal["text"] and "полноте условий" not in proposal["text"]
+        assert {"evd_identity", "evd_truth", "evd_audience"} <= set(proposal["required_source_ids"])
+        assert rejected_edition[output] in historical[output]
+    comparison, = generation["differentiation"]
+    assert "в каком сообщении проще найти условие выбора" in comparison["text"]
