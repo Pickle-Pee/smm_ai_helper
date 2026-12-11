@@ -120,7 +120,7 @@ _STAGE_LABELS = {
     "leads": r"(?:входящ(?:ая|ие|их)\s+)?(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "qualified_leads": r"квалифицированн(?:ая|ые|ых)\s+(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "booking_requests": r"запрос(?:а|ы|ов)?\s+на\s+запись",
-    "bookings": r"(?:нов(?:ая|ые|ых)\s+)?запис(?:ь|и|ей)",
+    "bookings": r"(?:нов(?:ая|ые|ых)\s+)?запис(?:ь|и|ей)(?:\s+на\s+пробное\s+занятие)?",
     "visits": r"(?:(?:состоявш(?:ихся|иеся)|фактическ(?:их|ие)|пробн(?:ых|ые))\s+)?визит(?:а|ы|ов)?",
     "registrations": r"регистрац(?:ия|ии|ий)(?:\s+на\s+(?:вводный\s+)?вебинар)?",
     "attendees": r"участник(?:а|и|ов)",
@@ -215,8 +215,13 @@ def _values(text):
                     continue
                 demo_count = metric_number(values["qualified_demos"])
                 label += rf"\s+среди\s+этих\s+{demo_count}"
-            if field == "visits" and "leads" in values:
-                label += r"(?:\s+по\s+тем\s+же\s+заявкам)?"
+            if field == "visits":
+                if "bookings" in values:
+                    label += r"|посещени(?:е|я|й)"
+                if "leads" in values:
+                    label = rf"(?:{label})(?:\s+по\s+тем\s+же\s+заявкам)?"
+            if field == "sales" and "visits" in values:
+                label += r"(?:\s+среди\s+этих\s+посетителей)?"
             if field == "orders":
                 if "qualified_inquiries" not in values:
                     continue
@@ -289,6 +294,8 @@ def preserve_historical_funnel(message, actual_funnel, metrics):
         return actual_funnel, metrics
     observed = tuple(metric for metric in _PRESERVED_METRICS
                      if all(field in values for field in _FORMULAS[metric][1:]))
+    if {"bookings", "visits", "sales"} <= values.keys():
+        observed += (FunnelMetric.BOOKING_TO_VISIT, FunnelMetric.VISIT_TO_SALE)
     if not observed:
         return actual_funnel, metrics
     if "demo_requests" in values:

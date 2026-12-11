@@ -235,6 +235,20 @@ def test_additional_historical_transitions_preserve_explicit_cohorts(history, ex
     assert all(value in line for value, line in zip(expected, report[1:-1], strict=True))
 
 
+def test_trial_booking_and_sale_transitions_survive_omitted_intent():
+    history = "Прошлые 4 недели: 50 записей на пробное занятие, 30 посещений, 9 продаж среди этих посетителей"
+    cohort, metrics = preserve_historical_funnel("Исходные метрики: " + history, None, ())
+    assert metrics == (FunnelMetric.BOOKING_TO_VISIT, FunnelMetric.VISIT_TO_SALE)
+    assert cohort.endswith(history)
+    report = analyze_actual_funnel(cohort, metrics)
+    assert "60% (30 ÷ 50 × 100%)" in report[1]
+    assert "30% (9 ÷ 30 × 100%)" in report[2]
+
+    for other in (history.replace("этих", "других"), history.replace("30 посещений, ", ""),
+                  history.replace("30 посещений", "51 посещение")):
+        assert preserve_historical_funnel(other, None, ()) == (None, ())
+
+
 def test_demo_products_have_no_generic_lead_or_sale_substitutes():
     history = "Прошлый квартал: 120 заявок на демо, 36 состоявшихся демо, 18 квалифицированных демо и 6 платных команд среди этих 18."
     _, metrics = preserve_historical_funnel(history, history, (
