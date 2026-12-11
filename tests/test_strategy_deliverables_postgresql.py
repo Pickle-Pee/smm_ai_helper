@@ -13,7 +13,10 @@ from app.marketing_copilot.factory import build_marketing_copilot_service
 from app.marketing_copilot.run_reader import GraphRunReader
 from app.marketing_copilot.mentor import CaseMentorService
 from app.marketing_copilot.orchestrator_adapter import explicit_calendar_weeks
-from app.marketing_orchestrator.strategy import explicit_audience_message_count, requested_audience_message_count
+from app.marketing_orchestrator.strategy import (
+    explicit_audience_message_count, requested_audience_message_count, requested_post_variant_count,
+    requested_visual_brief,
+)
 from app.marketing_tools.actual_funnel import FunnelMetric
 from app.models import MarketingRun, OrchestrationPlanRecord, User
 from app.orchestration_runtime.serialization import plan_from_json
@@ -34,6 +37,75 @@ DENTISTRY_ACTUALS = ("Прошлый месяц по одному платном
                      "24 000 ₽ расходов и 40 записей, из них 30 состоявшихся визитов.")
 DENTISTRY_MESSAGE = ("Построй план продвижения на месяц с бюджетом и метриками записи и состоявшегося визита. "
                      "Посчитай их прошлую стоимость и предложи критерий остановки теста.")
+
+
+@pytest.mark.parametrize("with_posts", [False, True])
+def test_requested_visual_brief_is_saved_and_presented_without_provider_replay(mvp_database, with_posts):
+    async def exercise():
+        text = ("Предложи план продвижения. Дай три поста и один бриф на баннер 4:5."
+                if with_posts else "Предложи план продвижения. Посчитай конверсию, предложи бриф на баннер 4:5.")
+        variants = [
+            "Архив вашей семьи начинается с одной папки.",
+            "Разберите старые фотографии вместе с родными.",
+            "Соберите цифровую подборку для семейной встречи.",
+        ]
+        brief = "Формат 4:5. В центре архивная папка рядом с открытым пакетом фотографий."
+        model = StrategyModel(use_parents=True)
+
+        def output(raw, data):
+            if "post" in raw and with_posts:
+                raw["post"]["body"] = variants
+            for statement in raw["outputs"]:
+                if statement["output_name"] == "visual_briefs":
+                    statement["text"] = brief
+
+        model.change = output
+        executors = strategy_executors(model)
+        graph = GraphExecutionService(mvp_database, executors=executors)
+        async with mvp_database() as session, session.begin():
+            user = User(telegram_id=int(uuid.uuid4().hex[:12], 16))
+            session.add(user)
+            await session.flush()
+            owner, actor = user.id, user.telegram_id
+        service = build_marketing_copilot_service(
+            intent_model=intent_model(IntentKind.MARKETING_STRATEGY, requested_output=text),
+            executor_registry=executors, graph_service=graph, registry_version="1.3.0", experiments_enabled=False,
+        )
+        response = await service.execute(CopilotRequest(
+            actor_id=owner, request_id=uuid.uuid4().hex, message=text,
+            current_request=tuple(ContextEntry(f.label, f) for f in strategy_context().known_facts),
+        ))
+        assert response.kind is ResultKind.WORKFLOW_STARTED
+        run_id = response.workflow.run_id
+        try:
+            async with mvp_database() as session:
+                saved = await session.scalar(select(OrchestrationPlanRecord).where(OrchestrationPlanRecord.run_id == run_id))
+                plan = plan_from_json(saved.compiled_plan_json)
+            creator = next(node for node in plan.nodes if node.node_id == "creator")
+            assert requested_post_variant_count(creator.context_packet) == (3 if with_posts else None)
+            assert requested_visual_brief(creator.context_packet)[1] is with_posts
+            await drain(graph, mvp_database, run_id)
+            before_reads = len(model.calls)
+            reader = GraphRunReader(mvp_database, graph)
+            first = await reader.get(actor, run_id)
+            assert first == await reader.get(actor, run_id)
+            assert len(model.calls) == before_reads
+            assert first.status is RunStatus.COMPLETED
+            posts = [detail for detail in first.details if isinstance(detail, Post)]
+            assert (posts[-1].headline, posts[-1].body, posts[-1].cta) == ("Текстовый бриф", brief, "")
+            assert len(posts) == (2 if with_posts else 1)
+            if with_posts:
+                assert all(variant in posts[0].body for variant in variants)
+            telegram = " ".join(render_run(RunResponse.model_validate_json(first.model_dump_json())))
+            assert brief in telegram
+            if with_posts:
+                assert all(variant in telegram for variant in variants)
+            else:
+                assert "Призыв к действию" not in telegram
+        finally:
+            await cleanup(mvp_database, run_id, owner)
+
+    asyncio.run(exercise())
 
 
 def test_grounded_pilot_preserves_scope_allocations_and_reads_without_another_call(mvp_database):

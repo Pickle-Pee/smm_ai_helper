@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from app.models import MarketingRun, User
 from app.marketing_orchestrator.strategy import (
-    requested_calendar_weeks, strategy_funnel_report, strategy_operating_schedule,
+    requested_calendar_weeks, requested_visual_brief, strategy_funnel_report, strategy_operating_schedule,
     strategy_resource_report,
 )
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
@@ -14,7 +14,7 @@ from app.orchestration_runtime.errors import RuntimeContractError
 from app.services.workspace_execution import SCOPE_KEY
 from . import api_contracts as dto
 from .api_errors import CopilotAPIError, ProviderUnavailable
-from .presentation import module_presentation, coverage_presentation
+from .presentation import coverage_presentation, creator_brief_presentation, module_presentation
 
 
 class GraphRunReader:
@@ -73,12 +73,20 @@ class GraphRunReader:
                 revision, plan = await self.graph._plan(session, run_id)
                 jobs, accepted = await self.graph._graph_state(session, run_id, revision, plan)
                 status = dto.RunStatus(run.status.upper())
-                presentations = [module_presentation(accepted[n.node_id],
-                    calendar_weeks=requested_calendar_weeks(n.context_packet),
-                    funnel_report=strategy_funnel_report(n.context_packet),
-                    resource_report=strategy_resource_report(n.context_packet),
-                    operating_schedule=strategy_operating_schedule(n.context_packet))
-                    for n in plan.nodes if n.node_id in accepted]
+                presentations = []
+                for node in plan.nodes:
+                    if node.node_id not in accepted:
+                        continue
+                    result = accepted[node.node_id]
+                    brief = requested_visual_brief(node.context_packet)
+                    if brief is None or brief[1]:
+                        presentations.append(module_presentation(result,
+                            calendar_weeks=requested_calendar_weeks(node.context_packet),
+                            funnel_report=strategy_funnel_report(node.context_packet),
+                            resource_report=strategy_resource_report(node.context_packet),
+                            operating_schedule=strategy_operating_schedule(node.context_packet)))
+                    if brief is not None:
+                        presentations.append(creator_brief_presentation(result))
                 coverage = coverage_presentation(run.state_json, {n.node_id: n.module_id for n in plan.nodes})
                 limits = list(dict.fromkeys([*(coverage.limitations if coverage else []),
                     *(v for p in presentations for v in p.limitations)]))[:64]

@@ -244,3 +244,27 @@ def test_demo_products_have_no_generic_lead_or_sale_substitutes():
         FunnelMetric.DEMO_REQUEST_TO_DEMO, FunnelMetric.DEMO_TO_QUALIFIED_DEMO,
         FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM,
     )
+
+
+def test_same_cohort_session_conversion_and_return_share_have_distinct_denominators():
+    history = "Предыдущие 4 недели в этих городах: 2 000 сессий, 40 оплаченных заказов, 8 возвратов из этих заказов."
+    metrics = (FunnelMetric.SESSION_TO_PAID_ORDER, FunnelMetric.PAID_ORDER_RETURN_RATE)
+    cohort, recovered = preserve_historical_funnel("Исходные метрики: " + history, None, ())
+    assert recovered == metrics
+    report = analyze_actual_funnel(cohort, recovered)
+    assert "2% (40 ÷ 2000 × 100%)" in report[1]
+    assert "20% (8 ÷ 40 × 100%)" in report[2]
+
+    invalid = history.replace("8 возвратов из этих заказов", "41 возврат из этих заказов")
+    assert preserve_historical_funnel("Исходные метрики: " + invalid, None, ()) == (None, ())
+
+def test_observed_weekday_check_average_and_gap_require_the_same_window():
+    from app.marketing_tools.actual_funnel import comparable_weekday_checks
+
+    goal = "Цель: Увеличить среднее число чеков по будням с 12:00 до 14:00 до 30 за следующий месяц."
+    actual = "Исходные метрики: За 16 сопоставимых будних дней с 12:00 до 14:00 было 384 чеков."
+    baseline, gap = comparable_weekday_checks(f"{goal}\n{actual}")
+    assert "24 (384 / 16)" in baseline
+    assert "— 6 в среднем" in gap
+    assert comparable_weekday_checks(f"{goal}\n{actual.replace('12:00', '11:00')}") == ()
+    assert comparable_weekday_checks(f"{goal}\n{actual}\n{actual}") == ()

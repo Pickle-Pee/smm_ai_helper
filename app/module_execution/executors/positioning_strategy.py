@@ -237,7 +237,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
     from .positioning_assurance import has_product_assurance
 
     if product != truth[1]:
-        if statement_version == 3:
+        if statement_version in (3, 4):
             return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
@@ -296,6 +296,36 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 statement_sources,
             ),
         }
+        if statement_version == 4:
+            # Quote the complete approved offer. A comparison axis describes what
+            # to compare, and says nothing about the actual alternative.
+            situation = f" в ситуации {_quoted(audience_need[1])}" if len(statement_sources) > len(audience_sources) else ""
+            proposed.update({
+                "positioning_statement": (
+                    f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                    f"Состав и условия помогают оценить соответствие предложения своей задаче{situation}. "
+                    "Гипотеза ценности — по этому описанию проще решить, подходит ли предложение.",
+                    statement_sources,
+                ),
+                "value_proposition": (
+                    f"Гипотеза для {audience_quote}: возможность заранее сверить полный состав и условия "
+                    f"{offer_quote} со своей задачей помогает решить, стоит ли выбирать этот вариант{situation}.",
+                    statement_sources,
+                ),
+                "differentiation": (
+                    f"Для аудитории {audience_quote} предлагаем выделить {offer_quote} ясным описанием состава и условий. "
+                    "Сравнивать именно состав на одинаковых условиях, а не заявления о качестве. "
+                    "Отличия от других вариантов пока остаются гипотезой.",
+                    audience_sources,
+                ),
+                "points_of_difference": (
+                    f"Для аудитории {audience_quote} проверяемое отличие в подаче — показать полный состав {offer_quote} в первом сообщении. "
+                    "Сопоставить его пункт в пункт с выбранной альтернативой, когда её условия будут известны.",
+                    audience_sources,
+                ),
+            })
+            return {name: {"text": value, "required_source_ids": sorted(source_ids)}
+                    for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
         proposed.update({
             "positioning_statement": statements[statement_version],
             "value_proposition": (
@@ -432,22 +462,33 @@ def build_strategy_choices(
                  "проверить, так ли аудитория описывает предложение при поиске.")
         if need and audience:
             audience_label, job = _quoted(audience[1]), _quoted(need[1])
-            specific("demand_context", f"Рабочая гипотеза ситуации спроса: {audience_label} может рассматривать "
-                     f"{product_label}, когда возникает задача {job}; проверить этот триггер в беседах.", audience, need)
+            repeated_audience = need[1].casefold().rstrip(".") in audience[1].casefold()
+            if repeated_audience and bound_offer:
+                specific("demand_context", f"Рабочая ситуация спроса — условие из описания аудитории {job}. "
+                         f"Гипотеза: в такой ситуации {audience_label} может рассматривать {product_label} "
+                         "среди вариантов, подходящих по формату и условиям.", audience, need)
+                specific("JTBD_frame", f"Гипотеза задачи для {audience_label}: в указанной ситуации {job} "
+                         f"выбрать подходящий способ покупки или обращения, сверив условия {product_label} "
+                         "со своим порядком действий.", audience, need)
+            if not (repeated_audience and bound_offer and prefer_specific):
+                specific("demand_context", f"Рабочая гипотеза ситуации спроса: {audience_label} может рассматривать "
+                         f"{product_label}, когда возникает задача {job}; проверить этот триггер в беседах.", audience, need)
             preference = re.match(r"(?:которым|для которых)\s+(?:важн\w*|нужн\w*)\b", need[1], re.I)
             if preference:
                 specific("JTBD_frame", f"Гипотеза задачи для {audience_label} — подобрать предложение "
                          f"по обозначенным критериям {job} и понять, соответствует ли им {product_label}.",
                          audience, need)
-            if not (preference and prefer_specific) and need[1].casefold() in audience[1].casefold():
+            if (not (preference and prefer_specific) and need[1].casefold() in audience[1].casefold()
+                    and not (bound_offer and prefer_specific)):
                 # Intake may copy a situation from the audience description, so
                 # present it as context for a practical task. Retain the prior
                 # choice below for saved provider receipts and verifier replay.
                 specific("JTBD_frame", f"Гипотеза задачи в ситуации {job} — выбрать практический способ "
                          f"справиться с изменением и понять, подходит ли для этого {product_label}. "
                          "В беседах проверить, какое действие аудитория хочет выполнить первым.", audience, need)
-            specific("JTBD_frame", f"Рабочая гипотеза задачи для {audience_label} — {job}; "
-                     "проверить формулировку по реальным рассказам о выборе.", audience, need)
+            if not (repeated_audience and bound_offer and prefer_specific):
+                specific("JTBD_frame", f"Рабочая гипотеза задачи для {audience_label} — {job}; "
+                         "проверить формулировку по реальным рассказам о выборе.", audience, need)
             specific("value_proposition", f"Для {audience_label} проверить ценность {product_label} в задаче {job}; "
                      "в предложении указать полные условия, а результат проверить по реакции аудитории.", audience, need)
             specific("positioning_statement", f"Рабочая категория — {product_label}. Позиционирование для аудитории "
@@ -483,15 +524,28 @@ def build_strategy_choices(
     # predate the numbered proposal with independently supplied owner terms.
     legacy_numbered_fallback = not choices["positioning_statement"] and product and truth and product[1] != truth[1]
     if bound_offer and not whole_review_only:
-        for name, choice in bound_offer_choices(evidence).items():
+        current = bound_offer_choices(evidence, statement_version=4)
+        legacy = bound_offer_choices(evidence)
+        for name, choice in legacy.items():
+            if name in current:
+                continue
             if prefer_specific and name != "message_hierarchy" and len(choices[name]) > legacy_lengths[name]:
                 continue
             choices[name].append(choice)
-            if name == "positioning_statement" and not prefer_specific:
-                # Durable drafts can still carry the previous exact selection.
-                for version in (1, 2):
-                    if previous := bound_offer_choices(evidence, statement_version=version).get(name):
-                        choices[name].append(previous)
+        for name, choice in current.items():
+            if prefer_specific:
+                del choices[name][legacy_lengths[name]:]
+            if choice not in choices[name]:
+                choices[name].append(choice)
+        if not prefer_specific:
+            # Durable drafts can still carry a previous exact proposal.
+            for name, choice in legacy.items():
+                if choice not in choices[name]:
+                    choices[name].append(choice)
+            for version in (1, 2):
+                previous = bound_offer_choices(evidence, statement_version=version).get("positioning_statement")
+                if previous and previous not in choices["positioning_statement"]:
+                    choices["positioning_statement"].append(previous)
     if prefer_specific:
         for name, options in choices.items():
             if specific_options := options[legacy_lengths[name]:]:

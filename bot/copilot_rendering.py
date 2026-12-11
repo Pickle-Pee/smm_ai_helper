@@ -109,7 +109,8 @@ def calculation(value: dto.Calculation) -> list[str]:
 
 def module(value: dto.Post | dto.Findings) -> list[str]:
     if isinstance(value, dto.Post):
-        return [value.headline, value.body, "Призыв к действию\n" + value.cta] + limits(value.limitations)
+        cta = ["Призыв к действию\n" + value.cta] if value.cta.strip() else []
+        return [value.headline, value.body, *cta] + limits(value.limitations)
     messages = [{"competitor_analysis": "Анализ конкурента", "market_analysis": "Анализ рынка",
                  "positioning": "Позиционирование"}[value.kind]]
     kinds = {"OBSERVATION": "Наблюдение", "INFERENCE": "Вывод", "HYPOTHESIS": "Гипотеза", "RECOMMENDATION": "Рекомендация"}

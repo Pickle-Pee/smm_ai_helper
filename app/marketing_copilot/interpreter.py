@@ -33,6 +33,9 @@ For one past webinar cohort, registrations, actual attendees and their purchases
 stages. When asked to show how the past funnel informs the webinar plan, select the supported
 registration_to_attendance, attendance_to_purchase and registration_to_purchase metrics.
 Do not classify webinar registrations as appointment bookings or attendance as visits.
+For a past online-shopping cohort use session_to_paid_order for paid orders divided
+by sessions, and paid_order_return_rate only for returns explicitly linked to those orders.
+Retain the complete source period and its geographic scope in actual_funnel.
 For an explicitly requested funnel with past inquiry, cost estimate and paid order
 counts from one cohort, select inquiry_to_estimate, estimate_to_paid_order and
 inquiry_to_paid_order as applicable. A cost estimate is not an appointment

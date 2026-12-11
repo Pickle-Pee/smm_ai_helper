@@ -8,7 +8,7 @@ from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
     CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE, RESOURCE_LIMITS,
     requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
-    strategy_resource_report, weekly_measurement_requested,
+    strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
 )
 from app.marketing_tools.strategy_resources import labelled_plan_items, named_spending_uses
 from app.module_registry import ModuleId
@@ -201,6 +201,32 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                                              FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
                                              RESOURCE_LIMITS,
                                          }]
+        objective = request.objective.casefold()
+        specific_deliverables = []
+        if re.search(r"\b(?:два|две|три|two|three|[23])\s+(?:сегмент\w*|segments?)\b", objective):
+            specific_deliverables.append(
+                "Use one strategic_priorities item per requested customer segment. Give its proposed audience, "
+                "observable buying trigger and a fitting first action. Treat conjectured triggers as hypotheses."
+            )
+        if re.search(r"\b(?:две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", objective):
+            specific_deliverables.append(
+                "Use one strategic_priorities item per requested positioning hypothesis. Give each a distinct "
+                "testable angle and an observable comparison signal. Preserve the limits on strategic_bets."
+            )
+        if re.search(r"\bконтрол\w*\s+качества\s+заказ\w*\b", objective):
+            specific_deliverables.append(
+                "Specify a quality signal, source of measurement and action separately from the acquisition signal."
+            )
+        if specific_deliverables:
+            data["required_strategic_deliverables"] = specific_deliverables
+        if historical_funnel := strategy_funnel_report(request.context_packet):
+            data["server_historical_funnel"] = historical_funnel
+            data["historical_funnel_instruction"] = (
+                "The server presents these historical measures separately from your recommendations. "
+                "Do not recalculate them in prose or describe these supplied inputs and measures as missing. "
+                "For a stop condition, explain which observed measure to compare and when to review it "
+                "without inventing a target or claiming that different cohorts are comparable."
+            )
         requirements = strategy_operating_requirements(request.context_packet)
         if requirements:
             directions = {

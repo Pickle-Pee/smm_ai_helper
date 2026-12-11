@@ -10,7 +10,7 @@ import pytest
 
 from app.marketing_orchestrator import MarketingOrchestratorPlanner, PlanningContext, RequestInterpretation
 from app.marketing_orchestrator.contracts import PlanningStatus, ExecutionReadiness, Sensitivity
-from app.marketing_orchestrator.strategy import SCENARIO, REQUIRED_KEYS, normalize_competitors
+from app.marketing_orchestrator.strategy import SCENARIO, REQUIRED_KEYS, explicit_creator_deliverables, normalize_competitors
 from app.marketing_copilot.application_contracts import CopilotRequest, ResultKind
 from app.marketing_copilot.context_resolver import ContextEntry
 from app.marketing_copilot.contracts import IntentKind
@@ -24,6 +24,19 @@ from app.orchestration_runtime.errors import CompilationError, RuntimeContractEr
 from tests.test_module_executors import fact, analyzer
 from tests.test_strategy_intelligence import IntelligenceModel
 from tests.test_copilot_application import intent_model
+
+
+@pytest.mark.parametrize(("message", "intro", "variants", "brief"), [
+    ("Дай три поста и один бриф на баннер 4:5.", False, 3, True),
+    ("Посчитай метрики, предложи бриф для одного изображения 1:1.", False, None, True),
+    ("Напиши одно вступительное сообщение и проверь загрузку.", True, None, False),
+    ("Сгенерируй два варианта сообщения и предложи способ учёта.", False, 2, False),
+    ("Предложи план без брифа на баннер.", False, None, False),
+    ("Подготовь план и не составляй бриф для изображения.", False, None, False),
+])
+def test_creator_deliverables_match_explicit_writes(message, intro, variants, brief):
+    actual_intro, actual_variants, actual_brief = explicit_creator_deliverables(message)
+    assert (actual_intro, actual_variants, actual_brief is not None) == (intro, variants, brief)
 
 
 def strategy_context(competitors=(), market=False, missing=()):

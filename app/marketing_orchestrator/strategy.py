@@ -120,8 +120,10 @@ LEAD_DEFINITION = "strategy_qualified_lead_definition"
 LEAD_DEFINITION_MISSING = "qualified_lead_definition_missing"
 WEEKLY_MEASUREMENT_MISSING = "weekly_measurement_missing"
 AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
+POST_VARIANT_COUNT = "strategy_post_variant_count"
+VISUAL_BRIEF = "strategy_visual_brief"
 _STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, OPERATING_REQUIREMENTS,
-                              OPERATING_SCHEDULE, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT}
+                              OPERATING_SCHEDULE, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, VISUAL_BRIEF}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
     "одну две три четыре пять шесть семь восемь девять десять одиннадцать двенадцать",
@@ -160,6 +162,63 @@ def explicit_audience_message_count(message: str) -> int | None:
     counts = {_AUDIENCE_COUNTS[(match["ru"] or match["en"]).casefold()]
               for match in _AUDIENCE_MESSAGE_REQUEST.finditer(message)}
     return next(iter(counts)) if len(counts) == 1 else None
+
+
+_CREATOR_VERB = (r"дай(?:те)?|напиши(?:те)?|подготовь(?:те)?|сгенерируй(?:те)?|"
+                 r"составь(?:те)?|предложи(?:те)?|write|draft|prepare|give")
+_CREATOR_CLAUSE = re.compile(
+    rf"(?:^|[.!?;\n]|,|\bи\b)\s*(?:{_CREATOR_VERB})\s+"
+    rf"([^.!?;\n]{{1,300}}?)(?=,\s*(?:{_CREATOR_VERB})\b|\s+и\s+(?:{_CREATOR_VERB})\b|[.!?;\n]|$)",
+    re.I,
+)
+_POST_VARIANT = re.compile(
+    r"\b(?P<count>две|два|три|two|three|[23])\s+(?:готов\w*\s+)?"
+    r"(?:пост[аов]*|публикаци\w*|вариант\w*\s+(?:поста|сообщения|объявления)|"
+    r"posts?|(?:ad|message|post)\s+variants?)\b", re.I,
+)
+_INTRO_MESSAGE = re.compile(
+    r"^(?:(?:одно|один|one|an?|1)\s+)?(?:вступительное\s+сообщение|первое\s+сообщение|"
+    r"introductory\s+message|opening\s+message)\b", re.I,
+)
+_BRIEF = re.compile(
+    r"\b(?:бриф\w*\s+(?:на|для)\s+(?:одн(?:ого|ой|у)?\s+)?"
+    r"(?:баннер\w*|изображени\w*|карточк\w*|креатив\w*)|(?:visual|banner|image|creative)\s+brief)\b",
+    re.I,
+)
+_BRIEF_DELIVERABLE = re.compile(
+    rf"(?:^|(?:,|\bи\b|\band\b)\s*)(?:один\s+|one\s+|a\s+)?{_BRIEF.pattern}", re.I,
+)
+
+
+def explicit_creator_deliverables(message):
+    clauses = [match[1].strip() for match in _CREATOR_CLAUSE.finditer(message)]
+    counts = {3 if match["count"].casefold() in {"три", "three", "3"} else 2
+              for clause in clauses for match in _POST_VARIANT.finditer(clause)}
+    brief_requests = [clause for clause in clauses if _BRIEF_DELIVERABLE.search(clause)]
+    return (any(_INTRO_MESSAGE.match(clause) for clause in clauses),
+            next(iter(counts)) if len(counts) == 1 else None,
+            brief_requests[0] if len(brief_requests) == 1 else None)
+
+
+def requested_post_variant_count(packet) -> int | None:
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == POST_VARIANT_COUNT]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] not in {2, 3}:
+        raise ValueError("invalid post variant count")
+    return values[0]
+
+
+def requested_visual_brief(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == VISUAL_BRIEF]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not tuple or len(values[0]) != 2:
+        raise ValueError("invalid visual brief")
+    request, includes_post = values[0]
+    if not isinstance(request, str) or not _BRIEF.search(request) or len(request) > 300 or type(includes_post) is not bool:
+        raise ValueError("invalid visual brief request")
+    return request, includes_post
 
 
 def requested_audience_message_count(packet) -> int | None:
@@ -301,8 +360,13 @@ def strategy_topology(nodes, edges, limitations=()):
             node.module_id is not ModuleId.VIRTUAL_CMO or not strategy_operating_requirements(node.context_packet)
         ):
             raise ValueError("an operating schedule requires scoped strategy requirements")
-        if requested_audience_message_count(node.context_packet) and node.module_id is not ModuleId.CREATOR:
-            raise ValueError("audience messages require a Creator result")
+        audience_count = requested_audience_message_count(node.context_packet)
+        variant_count = requested_post_variant_count(node.context_packet)
+        brief = requested_visual_brief(node.context_packet)
+        if (audience_count or variant_count or brief) and node.module_id is not ModuleId.CREATOR:
+            raise ValueError("creative deliverables require a Creator result")
+        if audience_count and variant_count:
+            raise ValueError("incompatible Creator counts")
         source_keys = {key(f) for f in facts} & SOURCE_KEYS
         if node.module_id is ModuleId.COMPETITOR_ANALYSIS:
             sources = [f.value for f in facts if key(f) == "competitor_url"]
@@ -362,6 +426,16 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
         if interpretation.audience_message_count is not None:
             additions.append(AuthorizedContextFact("strategy.creator.audiences", AUDIENCE_MESSAGE_COUNT,
                 interpretation.audience_message_count, source="explicit audience count in the text request",
+                module_relevance=frozenset({module})))
+        if interpretation.post_variant_count is not None:
+            additions.append(AuthorizedContextFact("strategy.creator.variants", POST_VARIANT_COUNT,
+                interpretation.post_variant_count, source="explicit post variants requested",
+                module_relevance=frozenset({module})))
+        if interpretation.visual_brief is not None:
+            includes_post = bool(interpretation.ready_post_requested or interpretation.audience_message_count
+                                 or interpretation.post_variant_count)
+            additions.append(AuthorizedContextFact("strategy.creator.brief", VISUAL_BRIEF,
+                (interpretation.visual_brief, includes_post), source="explicit textual brief requested",
                 module_relevance=frozenset({module})))
     if module is ModuleId.MARKET_ANALYSIS and not any(key(f) == "product_or_category" for f in facts):
         product = next((f for f in facts if key(f) == "product"), None)

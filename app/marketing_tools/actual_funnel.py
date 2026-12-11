@@ -29,6 +29,8 @@ class FunnelMetric(str, Enum):
     MEASUREMENT_TO_CONTRACT = "measurement_to_contract"
     LEAD_TO_VISIT = "lead_to_visit"
     BOOKING_REQUEST_TO_BOOKING = "booking_request_to_booking"
+    SESSION_TO_PAID_ORDER = "session_to_paid_order"
+    PAID_ORDER_RETURN_RATE = "paid_order_return_rate"
     DEMO_REQUEST_TO_DEMO = "demo_request_to_demo"
     DEMO_TO_QUALIFIED_DEMO = "demo_to_qualified_demo"
     QUALIFIED_DEMO_TO_PAID_TEAM = "qualified_demo_to_paid_team"
@@ -36,6 +38,8 @@ class FunnelMetric(str, Enum):
 
 _FIELDS = {
     "spend": "расход",
+    "sessions": "сессии",
+    "returns": "возвраты",
     "leads": "заявки",
     "qualified_leads": "квалифицированные заявки",
     "booking_requests": "запросы на запись",
@@ -79,6 +83,8 @@ _FORMULAS = {
     FunnelMetric.MEASUREMENT_TO_CONTRACT: ("Конверсия замера в договор", "contracts", "measurements"),
     FunnelMetric.LEAD_TO_VISIT: ("Конверсия заявки в состоявшийся визит", "visits", "leads"),
     FunnelMetric.BOOKING_REQUEST_TO_BOOKING: ("Доля запросов, перешедших в запись", "bookings", "booking_requests"),
+    FunnelMetric.SESSION_TO_PAID_ORDER: ("Конверсия сессии в оплаченный заказ", "paid_orders", "sessions"),
+    FunnelMetric.PAID_ORDER_RETURN_RATE: ("Доля возвратов", "returns", "paid_orders"),
     FunnelMetric.DEMO_REQUEST_TO_DEMO: ("Доля состоявшихся демо", "demos", "demo_requests"),
     FunnelMetric.DEMO_TO_QUALIFIED_DEMO: ("Доля квалифицированных демо", "qualified_demos", "demos"),
     FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM: ("Доля платных команд среди квалифицированных демо", "paid_teams", "qualified_demos"),
@@ -92,21 +98,25 @@ _VISIT_STAGES = ("leads", "bookings", "visits", "sales")
 _WEBINAR_STAGES = ("registrations", "attendees", "purchases")
 _ESTIMATE_STAGES = ("inquiries", "estimates", "paid_orders")
 _MEASUREMENT_STAGES = ("inquiries", "qualified_inquiries", "measurements", "contracts")
+_ECOMMERCE_STAGES = ("sessions", "paid_orders", "returns")
 _DEMO_STAGES = ("demo_requests", "demos", "qualified_demos", "paid_teams")
 _CONSISTENCY_PATHS = (
     _VISIT_STAGES, _WEBINAR_STAGES, _ESTIMATE_STAGES, _MEASUREMENT_STAGES, _DEMO_STAGES,
-    ("leads", "qualified_leads"), ("booking_requests", "bookings"),
+    _ECOMMERCE_STAGES, ("leads", "qualified_leads"), ("booking_requests", "bookings"),
     ("inquiries", "qualified_inquiries", "orders"),
 )
 _PRESERVED_METRICS = (
     *_QUALIFICATION_METRICS, FunnelMetric.LEAD_TO_VISIT, FunnelMetric.BOOKING_REQUEST_TO_BOOKING,
     FunnelMetric.QUALIFIED_INQUIRY_TO_MEASUREMENT, FunnelMetric.MEASUREMENT_TO_CONTRACT,
     FunnelMetric.DEMO_REQUEST_TO_DEMO, FunnelMetric.DEMO_TO_QUALIFIED_DEMO, FunnelMetric.QUALIFIED_DEMO_TO_PAID_TEAM,
+    FunnelMetric.SESSION_TO_PAID_ORDER, FunnelMetric.PAID_ORDER_RETURN_RATE,
 )
 _AMOUNT = r"(?:[0-9]{1,12}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,3})(?:[,.][0-9]{1,2})?"
 _CURRENCIES = {"₽": "₽", "руб": "₽", "RUB": "₽", "$": "USD", "USD": "USD", "€": "EUR", "EUR": "EUR"}
 _STAGE_LABELS = {
     "spend": r"расход(?:ы|ов|а)?",
+    "sessions": r"сесси(?:я|и|й)",
+    "returns": r"возврат(?:а|ы|ов)?\s+из\s+этих\s+(?:оплаченных\s+)?заказов",
     "leads": r"(?:входящ(?:ая|ие|их)\s+)?(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "qualified_leads": r"квалифицированн(?:ая|ые|ых)\s+(?:заяв(?:ка|ки|ок)|лид(?:а|ы|ов)?)",
     "booking_requests": r"запрос(?:а|ы|ов)?\s+на\s+запись",
@@ -132,6 +142,7 @@ _PERIOD_COUNT = r"(?:0?[1-9]|[1-9][0-9])"
 _RELATIVE_PERIOD = (
     rf"(?:(?:за\s+)?прошл(?:ый|ую|ые|ом)\s+(?:{_PERIOD_COUNT}\s+)?(?:месяц(?:е|а|ев)?|недел(?:ю|и|ь))|"
     rf"за\s+{_PERIOD_COUNT}\s+(?:прошлых\s+)?недел(?:и|ь)|последние\s+{_PERIOD_COUNT}\s+недел(?:и|ь)|"
+    rf"предыдущие\s+{_PERIOD_COUNT}\s+недел(?:и|ь)(?:\s+в\s+(?:этих|указанных)\s+городах)?|"
     rf"прошлый\s+квартал|прошлом\s+квартале|"
     rf"(?:предыдущий|прошлый)\s+поток|пилот\s+за\s+{_PERIOD_COUNT}\s+недел(?:и|ь))"
 )
@@ -213,10 +224,12 @@ def _values(text):
                 label += rf"\s+(?:из|среди)\s+этих\s+{qualified_count}"
             if field == "purchases" and "attendees" in values:
                 label += r"(?:\s+от\s+этих\s+участников)?"
+            if field == "returns" and "paid_orders" not in values:
+                continue
             if field == "paid_orders" and "estimates" in values:
                 estimate_count = metric_number(values["estimates"])
                 label += rf"(?:\s+среди\s+этих\s+{estimate_count}\s+оцен(?:ок|ки)(?:\s+стоимости)?)?"
-            value_pattern = rf"({_AMOUNT})\s*(₽|RUB|руб\.?|USD|\$|EUR|€)" if field == "spend" else r"([0-9]{1,9})"
+            value_pattern = rf"({_AMOUNT})\s*(₽|RUB|руб\.?|USD|\$|EUR|€)" if field == "spend" else r"([0-9]{1,9}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2})"
             match = re.fullmatch(rf"{value_pattern}\s+(?:{label})", part.strip(), re.I)
             if match is None:
                 match = re.fullmatch(rf"(?:{label})\s*:\s*{value_pattern}", part.strip(), re.I)
@@ -235,6 +248,8 @@ def _values(text):
         (*_VISIT_STAGES, "qualified_leads", "booking_requests"), _WEBINAR_STAGES, _DEMO_STAGES,
         (*_ESTIMATE_STAGES, *_MEASUREMENT_STAGES, "orders"),
     )) > 1:
+        return None, {}, None
+    if not values.keys().isdisjoint(("sessions", "returns")) and not values.keys() <= set(_ECOMMERCE_STAGES):
         return None, {}, None
     if "measurements" in values and not values.keys().isdisjoint(("estimates", "paid_orders", "orders")):
         return None, {}, None
@@ -295,6 +310,35 @@ def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:
     if _inconsistent_stages(values):
         return None
     return values["spend"] / values["bookings"], currency
+
+
+_CLOCK = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+_CHECKS_WINDOW = rf"с\s+(?P<start>{_CLOCK})\s+до\s+(?P<end>{_CLOCK})"
+_CHECKS_HISTORY = re.compile(
+    rf"^Исходные метрики:\s*За\s+(?P<days>[1-9][0-9]{{0,3}})\s+сопоставимых\s+будних\s+дней\s+"
+    rf"{_CHECKS_WINDOW}\s+было\s+(?P<checks>0|[1-9][0-9]{{0,8}})\s+чеков(?:\.|$)", re.I | re.M,
+)
+_CHECKS_GOAL = re.compile(
+    rf"^Цель:\s*Увеличить\s+среднее\s+число\s+чеков\s+по\s+будням\s+"
+    rf"{_CHECKS_WINDOW}\s+до\s+(?P<target>[1-9][0-9]{{0,4}})(?=\s|[.,]|$)", re.I | re.M,
+)
+
+
+def comparable_weekday_checks(message: str) -> tuple[str, ...]:
+    """Report a weekday baseline only when the owner supplied the same target window."""
+    history = list(_CHECKS_HISTORY.finditer(message))
+    goals = list(_CHECKS_GOAL.finditer(message))
+    if len(history) != 1 or len(goals) != 1:
+        return ()
+    actual, goal = history[0], goals[0]
+    start, end = actual["start"], actual["end"]
+    if start >= end or (start, end) != (goal["start"], goal["end"]):
+        return ()
+    checks, days, target = (int(actual["checks"]), int(actual["days"]), int(goal["target"]))
+    average = Decimal(checks) / days
+    baseline = f"Среднее число чеков в будни с {start} до {end} — {metric_number(average)} ({checks} / {days})."
+    gap = max(0, target - average)
+    return baseline, f"Разница до цели {target} за то же окно — {metric_number(gap)} в среднем за день."
 
 
 def analyze_actual_funnel(text, requested):

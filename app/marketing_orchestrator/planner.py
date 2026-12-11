@@ -281,7 +281,8 @@ class MarketingOrchestratorPlanner:
         if self._experiments_enabled:
             definitions.append(("experiments", ModuleId.EXPERIMENTS, None))
             tail.append(("virtual_cmo", "experiments"))
-        if interpretation.ready_post_requested or interpretation.audience_message_count is not None:
+        if (interpretation.ready_post_requested or interpretation.audience_message_count is not None
+                or interpretation.post_variant_count is not None or interpretation.visual_brief is not None):
             definitions.append(("creator", ModuleId.CREATOR, None))
             tail.append(("virtual_cmo", "creator"))
         edges = tuple(GraphDependency(a, b) for a, b in sorted(
@@ -297,7 +298,11 @@ class MarketingOrchestratorPlanner:
                 i, module, SCENARIO, "Supply " + k), k in known) for i, k in enumerate(required))
             objective = self._objective_for(module, interpretation)
             if module is ModuleId.CREATOR:
-                if interpretation.audience_message_count is None:
+                if interpretation.visual_brief is not None:
+                    objective = f"Deliver the requested text-only visual brief: {interpretation.visual_brief}"
+                    if interpretation.ready_post_requested or interpretation.post_variant_count or interpretation.audience_message_count:
+                        objective += f"\nAlso write the actual requested copy: {interpretation.requested_output}"
+                elif interpretation.audience_message_count is None:
                     objective = f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
                 else:
                     objective = f"Write the requested separate audience messages: {interpretation.requested_output}"
@@ -469,7 +474,7 @@ class MarketingOrchestratorPlanner:
         # New deliverables affect graph identity through the resulting nodes and context.
         for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
                       "audience_message_count", "forward_requested_deliverables", "resource_limits",
-                      "strategy_requirements", "strategy_schedule"):
+                      "strategy_requirements", "strategy_schedule", "post_variant_count", "visual_brief"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,

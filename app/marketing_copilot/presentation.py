@@ -73,6 +73,13 @@ def sources(result):
     return unique[:64]
 
 
+def creator_brief_presentation(result):
+    wire = CreatorOutput.model_validate(plain(result.payload))
+    brief = next((row.text for row in wire.outputs if row.output_name == "visual_briefs"), None)
+    # Keep the existing wire envelope readable by the approved rollback pair.
+    return dto.Post(headline="Текстовый бриф", body=brief, cta="", limitations=limitations(result, wire))
+
+
 def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))

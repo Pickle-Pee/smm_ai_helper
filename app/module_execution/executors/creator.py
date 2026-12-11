@@ -3,7 +3,10 @@ from copy import deepcopy
 import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
-from app.marketing_orchestrator.strategy import AUDIENCE_MESSAGE_COUNT, key, requested_audience_message_count
+from app.marketing_orchestrator.strategy import (
+    AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, key, requested_audience_message_count,
+    requested_post_variant_count, requested_visual_brief,
+)
 from app.module_registry import ModuleId
 
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
@@ -21,12 +24,18 @@ supplied product, audience and message. The outputs contain requested creative
 choices and short rationales, not factual evidence made from the ad itself.
 Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
-When the schema uses an array for post.body, write one complete message for each
+When post.body is an array of strings, write the requested number of distinct,
+complete publishable variants. Give each variant a clear angle and preserve the
+same authorized audience and full commercial limitations.
+When post.body is an array of objects, write one complete message for each
 distinct audience. The audience field must quote the supplied audience name
 contiguously, using its original wording. Use post.headline for the group of
 messages and post.cta for a call to action applicable to each audience.
-Textual scripts, visual briefs and image prompts are only concepts, not produced
-media. No new discounts, scarcity, testimonials, awards, numbers, social proof or
+When a text-only visual brief is the requested deliverable, complete visual_briefs
+with the actual composition, format, subject and constraints. An instruction to
+prepare a brief later is not a deliverable. Use the specified aspect ratio numerically
+(e.g. 4:5). Carry supplied subjects, counts and limitations exactly. A brief is
+a text concept, not produced media. No new discounts, scarcity, testimonials, awards, numbers, social proof or
 guarantees. Do not promise platform-specific current compliance without evidence."""
     limitation = "Text post and creative hypotheses only; no image/video generation, platform-current compliance or performance validation."
 
@@ -43,6 +52,13 @@ guarantees. Do not promise platform-specific current compliance without evidence
             "additionalProperties": False,
         }
         check_schema_bounds(wire)
+        variants = requested_post_variant_count(request.context_packet)
+        if variants is not None:
+            wire["$defs"]["TextPost"]["properties"]["body"] = {
+                "type": "array", "minItems": variants, "maxItems": variants,
+                "items": {"type": "string", "minLength": 1, "maxLength": 1000},
+            }
+            return wire
         count = requested_audience_message_count(request.context_packet)
         if count is None:
             return wire
@@ -64,6 +80,21 @@ guarantees. Do not promise platform-specific current compliance without evidence
     def decode_wire_payload(self, request, payload, evidence):
         outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
         payload = {**payload, "outputs": outputs}
+        brief = requested_visual_brief(request.context_packet)
+        if brief is not None:
+            statement = next((row["text"] for row in outputs if row["output_name"] == "visual_briefs"), None)
+            if statement is None:
+                raise ValueError("Missing requested visual brief")
+            ratio = re.search(r"(?<!\d)([1-9]\d?)\s*[:×]\s*([1-9]\d?)(?!\d)", brief[0])
+            if ratio and not re.search(rf"(?<!\d){ratio[1]}\s*[:×]\s*{ratio[2]}(?!\d)", statement):
+                raise ValueError("Textual brief must preserve the requested aspect ratio")
+        if requested_post_variant_count(request.context_packet) is not None:
+            variants = [item.strip() for item in payload["post"]["body"]]
+            normalized = {re.sub(r"\s+", " ", item.casefold()) for item in variants}
+            if "" in normalized or len(normalized) != len(variants):
+                raise ValueError("Post variants must be distinct and non-empty")
+            body = "\n\n".join(f"Вариант {index}\n{item}" for index, item in enumerate(variants, 1))
+            return {**payload, "post": {**payload["post"], "body": body}}
         if requested_audience_message_count(request.context_packet) is None:
             return payload
         sources = self._audience_sources(scoped_facts(request))
@@ -109,7 +140,9 @@ guarantees. Do not promise platform-specific current compliance without evidence
             missing.append("message/product_truth or POSITIONING message")
         if missing:
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, ", ".join(missing))
-        evidence = first_party_evidence(request, tuple(f for f in facts if key(f) != AUDIENCE_MESSAGE_COUNT))
+        evidence = first_party_evidence(request, tuple(f for f in facts if key(f) not in {
+            AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT,
+        }))
         return await self.generate(request, evidence)
 
     def validate_statement(self, statement, local, parents):
