@@ -1,0 +1,15 @@
+# Gitleaks 8.30.1 generic-api-key false positives in the Brenvio 1.0 promotion range.
+# These UUID-shaped request identifiers are synthetic PostgreSQL test fixtures.
+# The rule matches the key-like field or variable name and the fixture's shape.
+078d123600e0d39043259828733509b7da3bb5d1:tests/test_web_workspace_graph_postgresql.py:generic-api-key:35
+240244a4185496e16a66317c706229d07d0b107a:tests/test_web_usage_postgresql.py:generic-api-key:73
+3d5b107aaf70de4c300b4c00a8553593e754cf85:tests/test_web_workspace_images_postgresql.py:generic-api-key:80
+abe0089d719efdd548f7b8864774d7501ad72be9:tests/test_web_workspace_requests_postgresql.py:generic-api-key:89
+b50d003b4b434c518d71d5935096cdcf89b813ef:tests/test_workspace_telegram_http_postgresql.py:generic-api-key:126
+b50d003b4b434c518d71d5935096cdcf89b813ef:tests/test_workspace_telegram_http_postgresql.py:generic-api-key:152
+b50d003b4b434c518d71d5935096cdcf89b813ef:tests/test_workspace_telegram_http_postgresql.py:generic-api-key:171
+b50d003b4b434c518d71d5935096cdcf89b813ef:tests/test_workspace_telegram_http_postgresql.py:generic-api-key:186
+ee3cfb9e6ac94563643a34bf0fa44699c0ba1295:tests/test_web_workspace_postgresql.py:generic-api-key:102
+ee6d462b68854a530f2a7a3d27db568e78da8512:tests/test_workspace_telegram_http_postgresql.py:generic-api-key:145
+faa1efca357e5a479eeec00749200bb66b041a1a:tests/test_web_workspace_requests_postgresql.py:generic-api-key:169
+fb41ca55c6fa8d43b9cec8f7065a6a200fe97516:tests/test_web_shared_history_postgresql.py:generic-api-key:118
