@@ -25,8 +25,9 @@ from app.module_execution.executors.intelligence_schemas import CalendarStrategy
 from app.module_registry import ModuleId
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
 from app.llm.staging_policy import live_staging_enabled
+from app.services.web_usage import UsageDenied
 from app.services.workspace_execution import (
-    SCOPE_KEY, WorkspaceScope, build_execution_context, require_scope, synthetic_corpus_version,
+    SCOPE_KEY, WorkspaceAccessChanged, WorkspaceScope, build_execution_context, require_scope, synthetic_corpus_version,
     synthetic_input_digest, workspace_provider,
 )
 from app.orchestration_runtime.errors import RuntimeContractError
@@ -272,6 +273,19 @@ class MentorAnswerRejected(ProviderUnavailable):
     """The provider returned content that did not pass local validation."""
 
 
+class _RejectedOutput(Exception):
+    """Only raised by local validation of a returned generation."""
+
+
+def _render_final(generated, catalog, reply_format, coverage):
+    try:
+        return mentor_structured.render_answer(
+            generated, catalog, reply_format, quantity_check=structured_quantity_check, coverage=coverage,
+        )
+    except MentorGroundingError as exc:
+        raise _RejectedOutput() from exc
+
+
 class CaseMentorService:
     def __init__(self, sessions, graph, *, model_call=application_model_call, structured_grounding=False):
         self.sessions, self.graph, self.model_call = sessions, graph, model_call
@@ -363,14 +377,32 @@ class CaseMentorService:
         saved = await self._artifact(session, run_id, "question:" + digest(request.request_key))
         if saved is None or saved.payload_json.get("request") != request.model_dump(mode="json"):
             raise ProviderUnavailable()
-        if saved.payload_json.get("state") == "rejected":
+        return self._saved_outcome(saved, run_id, request.question)
+
+    @staticmethod
+    def _saved_outcome(saved, run_id, question):
+        payload = saved.payload_json
+        if (saved.artifact_type == "case_mentor_execution.v1" and payload.get("state") == "rejected"
+                and payload.get("rejection_source") == "returned_answer.v1" and "value" not in payload):
             raise MentorAnswerRejected()
-        if saved.artifact_type != "case_mentor_answer.v1":
+        if saved.artifact_type != "case_mentor_answer.v1" or payload.get("state", "completed") != "completed":
             raise ProviderUnavailable()
-        answer = MentorAnswer.model_validate(saved.payload_json["value"])
-        if answer.run_id != run_id or answer.question != request.question:
+        answer = MentorAnswer.model_validate(payload["value"])
+        if answer.run_id != run_id or answer.question != question:
             raise ProviderUnavailable()
         return answer
+
+    async def question_by_key(self, actor, run_id, request_key):
+        """Read a single scoped receipt without acquiring a claim or preparing provider input."""
+        async with self.sessions() as session:
+            await self._source(session, actor, run_id)
+            saved = await self._artifact(session, run_id, "question:" + digest(request_key))
+            if saved is None:
+                raise CopilotAPIError(404, "not_found")
+            request = saved.payload_json["request"]
+            if request["request_key"] != request_key:
+                raise ProviderUnavailable()
+            return self._saved_outcome(saved, run_id, request["question"])
 
     async def _claim_question(self, actor, run_id, request, key, token):
         async with self.sessions() as session, session.begin():
@@ -386,14 +418,11 @@ class CaseMentorService:
             if saved:
                 if saved.payload_json["request"] != raw:
                     raise CopilotAPIError(409, "request_conflict")
-                if saved.artifact_type == "case_mentor_answer.v1":
-                    return MentorAnswer.model_validate(saved.payload_json["value"])
-                if saved.payload_json.get("state") == "rejected":
-                    raise MentorAnswerRejected()
-                if saved.payload_json["expires"] <= time.time() or saved.payload_json["state"] != "executing":
-                    # A crashed/unknown external call is never automatically reissued.
-                    raise ProviderUnavailable()
-                return None
+                if (saved.artifact_type == "case_mentor_execution.v1"
+                        and saved.payload_json.get("state") == "executing"
+                        and saved.payload_json["expires"] > time.time()):
+                    return None
+                return self._saved_outcome(saved, run_id, request.question)
             if isinstance(actor, WorkspaceScope):
                 await require_scope(session, actor.owner_id, actor)
                 context = await build_execution_context(session, actor.owner_id, actor.message_id)
@@ -457,6 +486,8 @@ class CaseMentorService:
                 raise ProviderUnavailable()
             payload = dict(saved.payload_json)
             payload["state"] = "completed" if answer else ("rejected" if rejected else "unknown")
+            if rejected:
+                payload["rejection_source"] = "returned_answer.v1"
             if answer:
                 payload["value"] = answer.model_dump(mode="json")
                 saved.artifact_type = answer.schema_version
@@ -498,21 +529,31 @@ class CaseMentorService:
         except BaseException as exc:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
-            rejected = isinstance(exc, MentorGroundingError)
+            rejected = isinstance(exc, _RejectedOutput)
             await self._finish_question(actor, run_id, key, token, None, rejected=rejected)
-            if isinstance(exc, mentor_structured.InvalidReplyFormat) and self.structured_grounding:
-                log.warning("Case Mentor response rejected at structured_reply_format")
-            elif isinstance(exc, mentor_structured.InvalidReplyFormat):
-                log.warning("Case Mentor answer rejected stage=requested_reply_format")
             if rejected:
+                if isinstance(exc.__cause__, mentor_structured.InvalidReplyFormat):
+                    if self.structured_grounding:
+                        log.warning("Case Mentor response rejected at structured_reply_format")
+                    else:
+                        log.warning("Case Mentor answer rejected stage=requested_reply_format")
                 raise MentorAnswerRejected() from exc
-            if isinstance(exc, (ValidationError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
+            if (isinstance(exc, (ValidationError, TimeoutError, asyncio.CancelledError, CopilotAPIError, MentorGroundingError))
+                    or expected_provider_failure(exc)):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 raise ProviderUnavailable() from exc
             raise
         await self._finish_question(actor, run_id, key, token, answer)
         return answer
+
+    async def _recover_followup(self, **kwargs):
+        # A denial here is not a pre-admission refusal of the original request.
+        try:
+            await check_provider_admission()
+            return await self.model_call(**kwargs)
+        except (WorkspaceAccessChanged, UsageDenied) as exc:
+            raise ProviderUnavailable() from exc
 
     async def _generate_followup(self, packet, reply_format, catalog, coverage):
         if catalog is None:
@@ -573,8 +614,7 @@ class CaseMentorService:
                 except mentor_structured.InvalidReplyFormat:
                     # The prior call returned a complete, grounded response.
                     # Keep the same scoped catalog and recheck all constraints.
-                    await check_provider_admission()
-                    raw = await self.model_call(
+                    raw = await self._recover_followup(
                         instruction=instruction + (
                             "\nThe complete previous response could not fit the requested format. "
                             "Keep the recommendation, all explicitly requested facts and their source conditions. "
@@ -584,23 +624,19 @@ class CaseMentorService:
                         response_schema=schema,
                     )
                     generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                    paragraphs = mentor_structured.render_answer(
-                        generated, catalog, reply_format, quantity_check=structured_quantity_check,
-                        coverage=coverage,
-                    )
-                except mentor_structured.InvalidQualitativeBlock:
+                    paragraphs = _render_final(generated, catalog, reply_format, coverage)
+                except mentor_structured.InvalidQualitativeBlock as exc:
                     # Binding a report must not enable an additional paid attempt.
                     if (coverage is None or reply_format is None) and mentor_structured.contains_quantity(
                         mentor_structured.user_statement(packet["current_question"]), structured_quantity_check,
                     ):
-                        raise
+                        raise _RejectedOutput() from exc
                     # The provider completed and returned a locally rejected answer.
                     # Any timeout or uncertain provider outcome escapes this recovery.
                     recovery_packet = mentor_structured.qualitative_recovery_packet(
                         packet, quantity_check=structured_quantity_check,
                     )
-                    await check_provider_admission()
-                    raw = await self.model_call(
+                    raw = await self._recover_followup(
                         instruction=instruction + (
                             "\nThe previous answer violated the qualitative block contract. Return a complete "
                             "qualitative answer in the requested format. State the decision or recommendation "
@@ -613,20 +649,19 @@ class CaseMentorService:
                         response_schema=mentor_structured.response_schema({}),
                     )
                     generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
-                    paragraphs = mentor_structured.render_answer(
-                        generated, catalog if coverage is not None else {}, reply_format, quantity_check=structured_quantity_check,
-                        coverage=coverage,
-                    )
+                    paragraphs = _render_final(generated, catalog if coverage is not None else {}, reply_format, coverage)
+                except MentorGroundingError as exc:
+                    raise _RejectedOutput() from exc
             else:
                 generated = MentorGeneration.model_validate_json(raw)
                 try:
                     validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
-                except MentorGroundingError:
+                except MentorGroundingError as exc:
                     log.warning("Case Mentor answer rejected stage=quantity_grounding")
-                    raise
+                    raise _RejectedOutput() from exc
                 paragraphs = [*generated.paragraphs, *[UNKNOWN_PREFIX + value for value in generated.unknowns]]
                 if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
-                    raise mentor_structured.InvalidReplyFormat("requested_reply_format")
+                    raise _RejectedOutput() from mentor_structured.InvalidReplyFormat("requested_reply_format")
         return generated.focus, paragraphs
 
     async def feedback(self, actor, run_id, request):

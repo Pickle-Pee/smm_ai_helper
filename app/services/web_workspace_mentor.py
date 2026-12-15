@@ -1,5 +1,6 @@
 """Authorize Mentor against the saved Workspace result before using the shared core."""
 from app.marketing_copilot.api_errors import CopilotAPIError
+from app.marketing_copilot.mentor import MentorAnswerRejected
 from app.models import User
 from app.services import web_usage, web_workspace, workspace_results
 from app.services import workspace_requests as requests
@@ -34,7 +35,7 @@ async def mentor_source(db, uid, message_id):
     return scope, snapshot.run_id, snapshot.assistant_id, can_ask
 
 
-async def project_mentor(db, uid, message_id, api, operation, *, question=None, limit=50):
+async def project_mentor(db, uid, message_id, api, operation, *, question=None, request_key=None, limit=50):
     scope, run_id, reply_id, _ = await mentor_source(db, uid, message_id)
     await db.commit()
     try:
@@ -44,6 +45,8 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
             body = {"explanation": await api.mentor.explain(scope, run_id)}
         elif operation == "history":
             body = {"history": await api.mentor.history(scope, run_id, limit=limit)}
+        elif operation == "receipt":
+            body = {"request_key": request_key, "answer": await api.mentor.question_by_key(scope, run_id, request_key)}
         elif operation == "question":
             body = {"request_key": question.request_key, "answer": await api.mentor.question(scope, run_id, question)}
         else:
@@ -52,6 +55,9 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
         raise WebFailure(403, "forbidden") from None
     except web_usage.UsageDenied as exc:
         raise WebFailure(exc.status, exc.code, quota=exc.quota) from None
+    except MentorAnswerRejected:
+        await mentor_source(db, uid, message_id)
+        raise WebFailure(500, "mentor_answer_rejected") from None
     except CopilotAPIError as exc:
         # Distinguish an absent explanation only after a fresh project authorization.
         if operation == "saved" and exc.code == "not_found":
@@ -64,6 +70,6 @@ async def project_mentor(db, uid, message_id, api, operation, *, question=None, 
         raise WebFailure(exc.status, exc.code) from None
     _, _, _, can_ask = await mentor_source(db, uid, message_id)
     await db.commit()
-    if operation != "question":
+    if operation not in {"question", "receipt"}:
         body["can_ask"] = can_ask
     return {"schema_version": "web_api.v2", "message_id": reply_id, **body}

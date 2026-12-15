@@ -13,6 +13,7 @@ from sqlalchemy import delete, func, select, update
 from app.config import settings
 from app.db import get_session
 from app.main import app
+from app.marketing_copilot.api_errors import ExecutionInvalid
 from app.marketing_copilot.contracts import IntentKind
 from app.marketing_copilot.execution_store import WORKSPACE_RECEIPT
 from app.marketing_copilot.production import build_production_copilot_api
@@ -33,7 +34,7 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "live_graph"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid", "live_graph"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -50,7 +51,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     live = kind == "live_graph"
     if live:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
-    if kind in {"dialogue", "rejected"}:
+    if kind in {"dialogue", "rejected", "provider_invalid"}:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
         monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
         monkeypatch.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
@@ -68,7 +69,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
         intent = {"graph": IntentKind.MARKETING_STRATEGY, "live_graph": IntentKind.MARKETING_STRATEGY,
                   "continuation": IntentKind.POST_GENERATION,
-                  "dialogue": IntentKind.CONVERSATION, "rejected": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
+                  "dialogue": IntentKind.CONVERSATION, "rejected": IntentKind.CONVERSATION,
+                  "provider_invalid": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         mentor_model = AsyncMock(return_value=json.dumps({
@@ -116,12 +118,20 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
-                if kind == "rejected":
+                if kind in {"rejected", "provider_invalid"}:
                     rejected = AsyncMock(return_value=(json.dumps({"words": ["Недопустимый", "текст"]}), {}))
+                    if kind == "provider_invalid":
+                        rejected.side_effect = ExecutionInvalid()
                     monkeypatch.setattr(assistant_core, "openai_chat", rejected)
                     body = {"request_key": key, "revision": 1,
                             "message": "In English, name a useful metric, at most six words."}
                     response = await owner.post(path, json=body)
+                    if kind == "provider_invalid":
+                        assert response.json()["state"] == "ambiguous"
+                        assert (await second_device.get(f"/v2/threads/{thread}/requests/{key}")).json()["state"] == "ambiguous"
+                        assert (await owner.post(path, json=body)).json()["state"] == "ambiguous"
+                        rejected.assert_awaited_once()
+                        return
                     assert response.status_code == 200 and response.json()["state"] == "failed", response.text
                     assert response.json()["assistant_message"] is None
                     assert response.json()["next_action"] == "start_new_request"
@@ -483,6 +493,53 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
                         assert (await owner.post(mentor + "/questions", json=another)).status_code == 503
                         assert mentor_model.await_count == 2
+                        questions = mentor + "/questions"
+                        accepted_path = questions + "/" + question["request_key"]
+                        unknown_path = questions + "/" + another["request_key"]
+                        terminal = {**question, "request_key": question["request_key"][:-1] + "7"}
+                        terminal_path = questions + "/" + terminal["request_key"]
+                        mentor_model.side_effect = None
+                        mentor_model.return_value = json.dumps({
+                            "focus": "verification", "paragraphs": ["Запланируйте тестовую партию из 781 участников."],
+                            "source_sections": ["verification"], "unknowns": [],
+                        })
+                        refused = await owner.post(questions, json=terminal)
+                        assert refused.status_code == 500 and refused.json()["code"] == "mentor_answer_rejected"
+                        app.state.copilot_api = composition()
+                        assert (await second_device.get(accepted_path)).json() == answer.json()
+                        unknown = await second_device.get(unknown_path)
+                        assert unknown.status_code == 503 and unknown.json()["code"] == "temporarily_unavailable"
+                        for result in (refused, await second_device.get(terminal_path), await owner.post(questions, json=terminal)):
+                            assert result.status_code == 500
+                            assert result.json() == {"schema_version": "web_api.v2", "kind": "ERROR",
+                                                     "code": "mentor_answer_rejected", "request_id": result.headers["X-Request-ID"]}
+                            assert "retry-after" not in result.headers and "no-store" in result.headers["cache-control"]
+                        assert (await viewer.get(terminal_path)).status_code == 403
+                        assert (await stranger.get(terminal_path)).status_code == 404
+                        assert (await owner.get(terminal_path[:-1] + "8")).status_code == 404
+                        assert (await owner.get(questions + "/bad")).status_code == 422
+                        assert (await owner.get(questions)).json() == history.json()
+                        assert mentor_model.await_count == 3
+                        if not live:
+                            # Simulate a lost commit acknowledgement, then a loss before commit.
+                            # Only the first outcome can be proven by a subsequent receipt read.
+                            service = app.state.copilot_api.mentor
+                            finish = service._finish_question
+                            for suffix, committed in (("8", True), ("9", False)):
+                                async def lost_ack(*args, **kwargs):
+                                    if committed:
+                                        await finish(*args, **kwargs)
+                                    raise TimeoutError("private commit failure")
+
+                                uncertain = {**question, "request_key": terminal["request_key"][:-1] + suffix}
+                                with monkeypatch.context() as patch:
+                                    patch.setattr(service, "_finish_question", lost_ack)
+                                    failure = await owner.post(questions, json=uncertain)
+                                    assert failure.status_code == 503 and failure.json()["code"] == "temporarily_unavailable"
+                                receipt = await second_device.get(questions + "/" + uncertain["request_key"])
+                                assert receipt.status_code == (500 if committed else 503)
+                                assert receipt.json()["code"] == ("mentor_answer_rejected" if committed else "temporarily_unavailable")
+                            assert mentor_model.await_count == 5
                         if live:
                             monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", admission)
                 assert interpreter.await_count == 1

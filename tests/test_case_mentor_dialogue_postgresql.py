@@ -255,6 +255,16 @@ def test_invented_population_is_not_saved_or_retried_after_service_recreation(mv
                     MarketingArtifact.run_id == fresh.companion_id(rid), MarketingArtifact.artifact_key == key))
                 assert saved.artifact_type == "case_mentor_execution.v1"
                 assert saved.payload_json["state"] == "rejected" and "value" not in saved.payload_json
+                assert saved.payload_json["rejection_source"] == "returned_answer.v1"
+                # A legacy marker predates the validation boundary. Never upgrade it on read.
+                saved.payload_json = {k: v for k, v in saved.payload_json.items() if k != "rejection_source"}
+                await session.commit()
+            with pytest.raises(ProviderUnavailable) as old:
+                await fresh.question_by_key(actor, rid, request.request_key)
+            assert type(old.value) is ProviderUnavailable
+            with pytest.raises(ProviderUnavailable) as replay:
+                await fresh.question(actor, rid, request)
+            assert type(replay.value) is ProviderUnavailable and len(calls) == 1
         finally:
             await remove_actor(mvp_database, actor)
     asyncio.run(check())
