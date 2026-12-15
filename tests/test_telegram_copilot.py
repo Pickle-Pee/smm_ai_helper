@@ -1007,3 +1007,21 @@ def test_short_callback_edit_failure_provides_recovery(monkeypatch, name):
             assert (await state.get_data())["copilot_pending"] is None
             assert "Напишите новый запрос" in text_sent(msg)
     asyncio.run(check())
+
+
+def test_strategy_resource_clarification_keeps_brief_and_all_required_fields(monkeypatch):
+    api = SimpleNamespace(execute=AsyncMock(side_effect=[dto.NeedsInputResponse(
+        code="strategy_resources_unclear", alternatives=[["strategy_budget", "strategy_booking_capacity"]],
+        actions=["Бюджет?", "Свободные окна?"]), started()]))
+    monkeypatch.setattr(flow, "client", api)
+
+    async def check():
+        state, msg = context(), message("Составь стратегию на 5 недель для школы, только органика.")
+        await flow.receive(msg, state)
+        clarification = message("Бюджет 0 ₽. Свободно 3 окна в неделю.", mid=2)
+        await flow.receive(clarification, state)
+        first, second = [call.args[1] for call in api.execute.call_args_list]
+        assert first.request_key == second.request_key
+        assert first.message in second.message and second.message.endswith(clarification.text)
+        assert "ИЛИ" not in text_sent(msg)
+    asyncio.run(check())

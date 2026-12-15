@@ -511,6 +511,15 @@ def build_strategy_choices(
         product_label = _quoted(product[1])
         specific("category", f"Рабочая категория для проверки — {product_label}; "
                  "проверить, так ли аудитория описывает предложение при поиске.")
+        if (bound_offer and not need and audience and truth and product[1] != truth[1]
+                and not any(has_numeric_quantity(row[1]) for row in (product, audience, truth))
+                and not any(mark in row[1] for mark in "«»\r\n" for row in (product, audience, truth))):
+            # A normal qualitative proposal. Keep all bound-offer versions and
+            # their narrowly scoped numeric exemptions unchanged for replay.
+            specific("positioning_statement",
+                     f"Для аудитории {_quoted(audience[1])} предлагаем {product_label}. "
+                     f"Причина рассмотреть предложение — {_quoted(truth[1])}. "
+                     "Проверить в беседах, важны ли эти условия при выборе.", audience)
         if need and audience:
             audience_label, job = _quoted(audience[1]), _quoted(need[1])
             repeated_audience = need[1].casefold().rstrip(".") in audience[1].casefold()

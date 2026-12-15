@@ -206,3 +206,13 @@ def test_corrupted_persisted_mask_fails_closed():
     raw["projection"]["masked_keys"] = ["business_goal"]  # overlaps a projected fact
     with pytest.raises(CopilotContractError, match="Invalid persisted"):
         validate_interpretation(raw, MESSAGE)
+
+
+def test_explicitly_independent_business_does_not_inherit_missing_profile_facts():
+    text = "Для вымышленной мастерской составь стратегию продвижения. Бюджет 0 ₽."
+    context = ContextResolver().resolve(
+        current_request=merge_projected_context((entry("product_truth", "Пошив одежды"),),
+            NaturalLanguageContextProjection(facts=()), text),
+        brand_profile=brand_entries({"product": "Электроника", "audience": "Программисты"}))
+    assert not context.known_facts
+    assert [fact.value for fact in context.project_context] == ["Пошив одежды"]
