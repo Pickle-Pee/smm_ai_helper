@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from datetime import date
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -67,19 +68,39 @@ async def reserve(call_id, kind, payload):
         raise ProviderDispatchPaused("Provider budget is unavailable") from None
 
 
+def _matches_image_snapshot(model, actual):
+    if not isinstance(actual, str) or not actual.startswith(model + "-"):
+        return False
+    suffix = actual[len(model) + 1:]
+    try:
+        return date.fromisoformat(suffix).isoformat() == suffix
+    except ValueError:
+        return False
+
+
+def confirmed_image(model, data):
+    # The approved ceiling covers one image POST, including a dated snapshot
+    # returned by the provider for the requested alias. Text rates stay exact.
+    if not isinstance(data, dict):
+        return False
+    actual = data.get("model")
+    if actual is not None and actual != model and not _matches_image_snapshot(model, actual):
+        return False
+    images = data.get("data")
+    return (isinstance(images, list) and len(images) == 1 and isinstance(images[0], dict)
+            and any(isinstance(images[0].get(key), str) and images[0][key].strip()
+                    for key in ("b64_json", "url")))
+
+
 def _observed_charge(row, status, data, sent):
     if not sent:
         return 0
     if status is None or not 200 <= status < 300 or not isinstance(data, dict):
         return None
-    actual_model = data.get("model")
-    if actual_model is not None and actual_model != row.model:
-        return None
     if row.kind == "image":
-        images = data.get("data")
-        # Keep the reviewed ceiling for a completed image. Output token counters
-        # alone are insufficient to establish the charge for all image models.
-        return row.max_microusd if isinstance(images, list) and len(images) == 1 else None
+        return row.max_microusd if confirmed_image(row.model, data) else None
+    if data.get("model") is not None and data["model"] != row.model:
+        return None
     usage = data.get("usage")
     if not isinstance(usage, dict):
         return None
@@ -91,22 +112,30 @@ def _observed_charge(row, status, data, sent):
 
 
 async def settle(call_id, status, data, *, sent):
-    try:
-        async with asyncio.timeout(3), AsyncSessionLocal() as db, db.begin():
-            budget = await db.get(ProviderSpendBudget, 1, with_for_update=True)
-            row = await db.get(ProviderSpendReservation, UUID(call_id))
-            if budget is None or row is None or row.charged_microusd is not None:
-                return
-            charge = _observed_charge(row, status, data, sent)
-            if charge is None:
-                return
-            row.charged_microusd = charge
-            budget.held_microusd -= row.max_microusd
-            budget.charged_microusd += charge
-            if charge > row.max_microusd:
-                budget.blocked = True
-                log.error("Provider usage exceeded reserve call_id=%s", call_id)
-    except (TimeoutError, SQLAlchemyError) as error:
-        # Any failed settlement retains the reservation. Never replay a POST in
-        # order to recover a missing local settlement.
-        log.error("Provider spend settlement unavailable call_id=%s error_type=%s", call_id, type(error).__name__)
+    # A connection loss during COMMIT may mean the first write succeeded.
+    # Retry only the idempotent local transaction, never the network operation.
+    for attempt in range(2):
+        try:
+            async with asyncio.timeout(3), AsyncSessionLocal() as db, db.begin():
+                budget = await db.get(ProviderSpendBudget, 1, with_for_update=True)
+                row = await db.get(ProviderSpendReservation, UUID(call_id))
+                if budget is None or row is None:
+                    log.error("Provider spend reservation missing call_id=%s", call_id)
+                    return "missing"
+                if row.charged_microusd is not None:
+                    return "settled" if row.charged_microusd else "released"
+                charge = _observed_charge(row, status, data, sent)
+                if charge is None:
+                    log.warning("Provider spend held call_id=%s status=%s", call_id, status)
+                    return "held"
+                row.charged_microusd = charge
+                budget.held_microusd -= row.max_microusd
+                budget.charged_microusd += charge
+                if charge > row.max_microusd:
+                    budget.blocked = True
+                    log.error("Provider usage exceeded reserve call_id=%s", call_id)
+            return "settled" if charge else "released"
+        except (TimeoutError, SQLAlchemyError) as error:
+            log.error("Provider spend settlement unavailable call_id=%s attempt=%s error_type=%s",
+                      call_id, attempt + 1, type(error).__name__)
+    return "unconfirmed"
