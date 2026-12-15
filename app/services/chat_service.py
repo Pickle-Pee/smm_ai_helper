@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.brand_context_scope import excludes_saved_brand
 from app.services.brand_profile_service import BrandProfileService
 from app.services.chat_context_service import ChatContextService
 from app.services.chat_image_service import ChatImageService
@@ -56,7 +57,8 @@ class ChatService:
         conversation = await self.chat_memory.get_or_create_conversation(memory_user_id)
         prior_messages = None
         previous_user_text = None
-        if RequestedReplyFormat.refers_to_prior_answer(text):
+        isolated = excludes_saved_brand(text)
+        if not isolated and RequestedReplyFormat.refers_to_prior_answer(text):
             prior_messages = await self.chat_memory.load_recent_messages(user_id=memory_user_id, limit=19)
             previous_user_text = ChatMemoryService.previous_answer_topic(prior_messages)
         await self.chat_memory.append_message(user_id=memory_user_id, role="user", text=text)
@@ -82,7 +84,9 @@ class ChatService:
                 "image": None,
             }
 
-        if prior_messages is None:
+        if isolated:
+            last_messages = []
+        elif prior_messages is None:
             last_messages = await self.chat_memory.load_recent_messages(user_id=memory_user_id, limit=20)
         else:
             last_messages = [*prior_messages, {"role": "user", "text": text}]
@@ -91,26 +95,31 @@ class ChatService:
         url_data = url_context.data
         url_summaries = url_data.url_summaries if url_data else None
 
-        context_update = await self.chat_context_service.update_context(
-            conversation=conversation,
-            user_message=text,
-            last_messages=last_messages,
-            url_summaries=url_summaries,
-        )
+        if isolated:
+            # Context updates read and overwrite the saved conversation's facts and summary.
+            summary, brand_context = "", {}
+        else:
+            context_update = await self.chat_context_service.update_context(
+                conversation=conversation,
+                user_message=text,
+                last_messages=last_messages,
+                url_summaries=url_summaries,
+            )
 
-        profile_context = selected_brand
-        if profile_context is None:
-            profile_context = await self.brand_profile_service.get_context_for_chat_user(self.db_session, user_id)
-        brand_context = self.brand_profile_service.merge_context(
-            profile_context,
-            context_update.facts_json,
-        )
-        if selected_brand is not None:
-            brand_context.update(selected_brand)
+            profile_context = selected_brand
+            if profile_context is None:
+                profile_context = await self.brand_profile_service.get_context_for_chat_user(self.db_session, user_id)
+            brand_context = self.brand_profile_service.merge_context(
+                profile_context,
+                context_update.facts_json,
+            )
+            if selected_brand is not None:
+                brand_context.update(selected_brand)
+            summary = context_update.summary
 
         assistant = await self.chat_response_service.generate(
             user_message=text,
-            summary=context_update.summary,
+            summary=summary,
             facts_json=brand_context,
             last_messages=last_messages[-10:],
             url_summaries=url_summaries,

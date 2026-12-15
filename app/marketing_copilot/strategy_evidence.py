@@ -1,6 +1,7 @@
 """Grounded proposals from the existing intent call, without execution authority."""
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
@@ -44,9 +45,23 @@ _CURRENT_BOOKING_CAPACITY = re.compile(
 
 _CADENCE = re.compile(r"\s+(?:(?:в|на|за)\s+(неделю|месяц)|(?:per|a|each)\s+(week|month)"
                       r"|(?:за|на)\s+весь\s+(?:срок|период))\b", re.I)
+_ZERO_BUDGET = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:платный\s+|paid\s+)?(?:бюджет|budget)(?:\s*[:=—]\s*|\s+)"
+    rf"(?P<zero>0)(?:{_CADENCE.pattern})?[ \t]*(?=[.!?;](?!\d)|\n|$)", re.I,
+)
 _INCLUDED_RESERVE = re.compile(r"(?:включая|в том числе|из них)\s+резерв\s*[—:-]?\s*"
                                r"([0-9][0-9 \u00a0\u202f]*(?:[.,][0-9]{1,2})?(?:\s*(?:[а-яa-z]+|₽|€))?)"
                                r"\s*[.!]?\s*$", re.I)
+
+
+def _explicit_zero_budget(message, start, text):
+    # Check the whole clause. A cropped quote could hide a fraction, range or unit.
+    amount = text.rstrip(".")
+    if amount.endswith("0"):
+        offset = start + len(amount) - 1
+        if any(match.start("zero") == offset for match in _ZERO_BUDGET.finditer(message)):
+            return Decimal(0), None
+    return None
 
 
 def _period_quantity(candidate, match):
@@ -172,6 +187,8 @@ class StrategyEvidence(_StrictContract):
                             if reserve.start(1) <= quantity.start() and quantity.end() <= reserve.end(1):
                                 continue
                         value = parse_resource_quantity(field, text)
+                        if field == "budget" and value is None and len(excerpts) == 1:
+                            value = _explicit_zero_budget(message, excerpts[0].start() + quantity.start(), text)
                         if value is None:
                             missing.add(field)
                         elif field == "booking_capacity":
