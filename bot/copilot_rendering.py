@@ -1,4 +1,6 @@
 """Deterministic Russian presentation of the public HTTP contract, plain text only."""
+import re
+
 from bot import copilot_contracts as dto
 
 STRATEGY_NOTICE = ("Стратегические выводы ниже — рабочие гипотезы и рекомендации; "
@@ -55,6 +57,16 @@ BLOCKED_CONTEXT_MESSAGES = {
 
 
 TRANSLATIONS = {
+    "customer_job_or_need was not supplied; customer job and demand context are hypotheses requiring validation.":
+        "Задача клиента не указана. Предположения о потребности и ситуации спроса нужно проверить.",
+    "relevant_alternative was not supplied; category, frame of reference and points of parity are hypotheses requiring validation.":
+        "Альтернатива не указана. Категорию, критерии сравнения и общие свойства предложений нужно проверить.",
+    "Positioning uses supplied product truth and optional predecessor claims; uniqueness and customer response require validation.":
+        "Позиционирование основано на предоставленных сведениях. Уникальность и реакцию клиентов нужно проверить.",
+    "Validate working strategic hypotheses before treating them as confirmed conclusions.":
+        "Проверьте рабочие гипотезы стратегии, прежде чем делать выводы.",
+    "One or more roadmap weeks are missing the requested measurable checkpoint.":
+        "Для части недель не указано, как измерить результат.",
     "Additional context or an accessible source is required.": "Нужны дополнительные сведения или доступный источник.",
     "Review the supplied context and sources, then submit a new request key.": "Проверьте сведения и источники, затем начните новый запрос: /new",
     "Market research was not supplied.": "Источники исследования рынка не предоставлены.",
@@ -109,7 +121,13 @@ def calculation(value: dto.Calculation) -> list[str]:
 
 def module(value: dto.Post | dto.Findings) -> list[str]:
     if isinstance(value, dto.Post):
-        cta = ["Призыв к действию\n" + value.cta] if value.cta.strip() else []
+        cta_text = value.cta.strip()
+        ending = cta_text.rstrip(" .!?…")
+        if ending and re.search(rf"(?<!\w){re.escape(ending)}[ .!?…]*$", value.body, re.I):
+            cta_text = ""
+        if not value.limitations:
+            return ["\n".join(part for part in (value.headline, value.body, cta_text) if part.strip())]
+        cta = ["Призыв к действию\n" + cta_text] if cta_text else []
         return [value.headline, value.body, *cta] + limits(value.limitations)
     messages = [{"competitor_analysis": "Анализ конкурента", "market_analysis": "Анализ рынка",
                  "positioning": "Позиционирование"}[value.kind]]

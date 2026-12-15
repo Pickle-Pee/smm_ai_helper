@@ -396,3 +396,38 @@ def test_workspace_rewrites_the_selected_topic_as_one_question(monkeypatch, repl
     assert "Return exactly one question" in request["messages"][0]["content"]
     assert result == {"reply": reply if accepted else "", "actions": [], "follow_up_question": None}
     provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("message,maximum", [
+    ("Определи конверсию максимум в шести словах.", 6),
+    ("Назови метрику. Максимум семь слов.", 7),
+    ("Коротко ответь, максимум в 8 словах.", 8),
+])
+def test_maximum_in_words_accepts_prepositional_and_plain_counts(message, maximum):
+    from app.services.requested_reply_format import RequestedReplyFormat
+    shape = RequestedReplyFormat.from_text(message)
+    assert shape is not None
+    assert shape.response_properties()["words"]["maxItems"] == maximum
+    assert shape.accepts("Доля посетителей, совершивших целевое действие.")
+    assert not shape.accepts("Доля посетителей, совершивших целевое действие. Считают в процентах от общего числа.")
+
+
+@pytest.mark.parametrize("prompt,answer,minimum,maximum", [
+    ("Ответь по-английски, ровно четыре слова. Зачем измерять конверсию?",
+     "Identify missed sales opportunities.", 4, 4),
+    ("In English, name a useful metric, at most six words.", "Cost per acquisition", 1, 6),
+])
+def test_explicit_language_and_spelled_word_limits(monkeypatch, prompt, answer, minimum, maximum):
+    from app.services.requested_reply_format import RequestedReplyFormat
+    shape = RequestedReplyFormat.from_text(prompt)
+    assert shape is not None
+    assert shape.accepts(answer) and not shape.accepts("Пользователь откликается на предложение")
+    assert not shape.accepts("a b c d e f g")
+    provider = AsyncMock(return_value=(json.dumps({"words": answer.split()}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    reply = asyncio.run(ChatResponseService().generate(prompt, "", {}, []))
+    assert reply["reply"] == answer
+    schema = provider.call_args.kwargs["response_format"]["schema"]["properties"]["words"]
+    assert schema["minItems"] == minimum and schema["maxItems"] == maximum
+    assert "English" in provider.call_args.kwargs["messages"][0]["content"]
+    provider.assert_awaited_once()

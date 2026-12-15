@@ -7,11 +7,58 @@ from app.marketing_orchestrator.strategy import (
     AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, key, requested_audience_message_count,
     requested_post_variant_count, requested_visual_brief,
 )
+from app.marketing_tools.business_quantity import quoted_prices
 from app.module_registry import ModuleId
 
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
-from .schemas import CreatorOutput
+from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
+
+
+def _copy_format(request):
+    entries = facts_for(scoped_facts(request), "creator_copy_format")
+    return entries[0].value if entries else {}
+
+
+def _bounded_copy(post, requirements):
+    # Provider may include the closing phrase both in body and in its dedicated field.
+    ending = post.cta.rstrip(" .!?…")
+    body = post.body
+    if ending:
+        body = re.sub(rf"(?<!\w){re.escape(ending)}[ .!?…]*$", "", body, flags=re.I).rstrip()
+    if not body:
+        raise ValueError("Missing copy before the closing phrase")
+    text = "\n".join((post.headline, body, post.cta))
+    if (len(text.split()) > requirements.get("max_words", 5000)
+            or len(text) > requirements.get("max_characters", 5000)):
+        raise ValueError("The copy exceeds the requested length")
+    if "price" in requirements and requirements["price"] not in quoted_prices(text):
+        raise ValueError("Missing the supplied price")
+    return {"headline": post.headline, "body": body, "cta": post.cta}
+
+
+def _compose_ads(request, posts, requirements):
+    """Fit complete publishable ads into the existing persisted headline/body/cta."""
+    sources = CreatorExecutor._audience_sources(scoped_facts(request))
+    names, headlines, bodies = set(), set(), set()
+    parts = []
+    for row in posts:
+        audience = row["audience"].strip().casefold()
+        if (not audience or (requirements.get("distinct_audiences") and audience in names) or not any(
+                re.search(rf"(?<!\w){re.escape(audience)}(?!\w)", source) for source in sources)):
+            raise ValueError("Each ad needs a distinct supplied audience")
+        names.add(audience)
+        post = TextPost.model_validate({key: row[key] for key in ("headline", "body", "cta")})
+        copy = _bounded_copy(post, requirements)
+        headline, body = post.headline.casefold(), copy["body"].casefold()
+        if headline in headlines or body in bodies:
+            raise ValueError("Each ad needs a distinct headline and body")
+        headlines.add(headline)
+        bodies.add(body)
+        parts.append(copy)
+    headline, cta = parts[0].pop("headline"), parts[-1].pop("cta")
+    body = "\n\n".join("\n".join(part.values()) for part in parts)
+    return {"headline": headline, "body": body, "cta": cta}
 
 
 class CreatorExecutor(BaseExecutor):
@@ -20,7 +67,16 @@ class CreatorExecutor(BaseExecutor):
     schema_version = "creator.payload.v1"
     output_type = CreatorOutput
     instruction = """Create a ready-to-use text marketing post in post.headline/body/cta from the
-supplied product, audience and message. The outputs contain requested creative
+supplied product, audience and message. Keep the CTA in cta only. Do not repeat
+it in body. Include headline and CTA in any length limit. When post is an array,
+create one fully independent ad per supplied audience. Quote the exact audience
+name in audience. Give each a distinct headline and message, preserve the complete
+commercial terms and numeric facts in each and finish each with its own CTA.
+Write only public copy in headline/body/cta. Never discuss field names, schema
+or internal instructions in any output or limitation. Report material safety
+concerns, missing deliverables and unsupported requirements in limitations.
+Leave limitations and assumptions empty for complete, grounded copy without
+such concerns. Do not list features that were never requested. The outputs contain requested creative
 choices and short rationales, not factual evidence made from the ad itself.
 Classify each creative choice as an inference, hypothesis or recommendation.
 Complete each requested output key exactly once. Keep the ready text in post.
@@ -56,6 +112,19 @@ guarantees. Do not promise platform-specific current compliance without evidence
             "required": list(request.expected_outputs),
             "additionalProperties": False,
         }
+        requirements = _copy_format(request)
+        post = wire["$defs"]["TextPost"]
+        if "cta" in requirements:
+            post["properties"]["cta"] = {"type": "string", "enum": [requirements["cta"]]}
+        if count := requirements.get("ad_count"):
+            post["properties"]["audience"] = {"type": "string", "minLength": 1, "maxLength": 180}
+            post["required"].append("audience")
+            # Two internal headlines and CTAs must still fit the 4000-character persisted body.
+            post["properties"]["body"]["maxLength"] = 990
+            wire["properties"]["post"] = {"type": "array", "minItems": count, "maxItems": count,
+                                          "items": {"$ref": "#/$defs/TextPost"}}
+            check_schema_bounds(wire)
+            return wire
         check_schema_bounds(wire)
         variants = requested_post_variant_count(request.context_packet)
         if variants is not None:
@@ -85,6 +154,11 @@ guarantees. Do not promise platform-specific current compliance without evidence
     def decode_wire_payload(self, request, payload, evidence):
         outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
         payload = {**payload, "outputs": outputs}
+        requirements = _copy_format(request)
+        if requirements.get("ad_count"):
+            return {**payload, "post": _compose_ads(request, payload["post"], requirements)}
+        if requirements:
+            return {**payload, "post": _bounded_copy(TextPost.model_validate(payload["post"]), requirements)}
         brief = requested_visual_brief(request.context_packet)
         if brief is not None:
             statement = next((row["text"] for row in outputs if row["output_name"] == "visual_briefs"), None)
@@ -146,7 +220,7 @@ guarantees. Do not promise platform-specific current compliance without evidence
         if missing:
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, ", ".join(missing))
         evidence = first_party_evidence(request, tuple(f for f in facts if key(f) not in {
-            AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT,
+            AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, "creator_copy_format",
         }))
         return await self.generate(request, evidence)
 

@@ -1,8 +1,10 @@
 """Deterministic public projections of fully accepted results; no model calls."""
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
 from app.module_execution.executors.common import plain
+from app.module_execution.executors.creator import CreatorExecutor
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
 from app.module_execution.executors.intelligence_schemas import CalendarStrategyOutput, MarketOutput, StrategyOutput, ExperimentsOutput
@@ -73,6 +75,11 @@ def sources(result):
     return unique[:64]
 
 
+_COPY_ONLY = re.compile(
+    r"\b(?:только (?:готов\w* )?(?:текст\w*|пост\w*|объявлени\w*)|без (?:пояснений|комментариев)"
+    r"|не добавляй(?:те)? (?:пояснения|комментарии)|(?:copy|text|posts?|ads?) only|no comment(?:s|ary))\b", re.I)
+
+
 def creator_brief_presentation(result):
     wire = CreatorOutput.model_validate(plain(result.payload))
     brief = next((row.text for row in wire.outputs if row.output_name == "visual_briefs"), None)
@@ -80,11 +87,19 @@ def creator_brief_presentation(result):
     return dto.Post(headline="Текстовый бриф", body=brief, cta="", limitations=limitations(result, wire))
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
+def module_presentation(result, *, message="", calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
+        # The service requires full gate acceptance before projecting standalone
+        # results. Every Creator result carries a generic capability notice.
+        # Only that notice may be omitted. Keep all task-specific caveats.
+        if _COPY_ONLY.search(message):
+            limits = [note for note in limits if note != CreatorExecutor.limitation]
+        labels = {"body": "текст публикации", "headline": "заголовок", "cta": "призыв к действию"}
+        limits = [re.sub(r"\bpost\.(body|headline|cta)\b", lambda m: labels[m[1].lower()], note, flags=re.I)
+                  for note in limits]
         return dto.Post(**wire.post.model_dump(), limitations=limits)
     if result.module_id is ModuleId.VIRTUAL_CMO:
         from app.marketing_tools.strategy_resources import named_spending_uses, proposed_allocations, proposed_weekly_time
