@@ -95,3 +95,27 @@ def test_malformed_feedback_ack_never_claims_saved(monkeypatch):
         assert "могла сохраниться" in text_sent(msg)
         assert "Обратная связь сохранена" not in text_sent(msg)
     asyncio.run(check())
+
+
+def test_direct_mentor_rejection_reports_validation_failure_without_retry(monkeypatch):
+    import httpx
+
+    real = httpx.AsyncClient
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(503, json={"kind": "ERROR", "code": "execution_invalid"})
+
+    monkeypatch.setattr(backend.httpx, "AsyncClient", lambda **kwargs: real(
+        transport=httpx.MockTransport(respond), base_url="http://test", **kwargs))
+
+    async def check():
+        state = context()
+        await state.update_data(mentor_run_id=RID)
+        followup = message("Почему?", mid=24, actor=321)
+        await mentor.question(followup, state)
+        assert len(calls) == 1
+        assert "не прошёл проверку" in text_sent(followup)
+        assert "мог сохраниться" not in text_sent(followup)
+    asyncio.run(check())

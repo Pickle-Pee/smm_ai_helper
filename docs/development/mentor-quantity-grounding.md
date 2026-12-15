@@ -66,7 +66,9 @@ unknown/replay behavior without actual provider calls.
 ## Structured grounding rollout
 
 Set COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED=true on the API process to
-qualify the structured follow-up contract. The flag defaults to false. The graph
+qualify the structured follow-up contract. Production defaults to structured grounding when the flag is absent.
+An explicit false still selects the legacy contract. Other environments
+default to false, so staging qualification must explicitly select true. The graph
 worker, stored plans, public MentorAnswer, and stored Mentor artifacts use the
 same contracts in either mode. Restart the API with the flag disabled to roll
 back generation. Saved answers still reopen without a provider call.
@@ -107,3 +109,18 @@ infer arbitrary semantic equivalences, resolve unconstrained references, or
 certify free-form entailment. Complete reports over the 1,600-character limit and
 truncated feedback stay outside the catalog. Keep the rollout disabled pending
 live qualification of semantic usefulness and the full numeric control set.
+
+## Interrupted saves and rejected content (UAT-BUG-015)
+
+An answer rejected by grounding has a terminal rejected execution receipt.
+The existing Telegram 503 execution_invalid error distinguishes this from
+transport uncertainty. Older unknown claims remain terminal without replay.
+No rejected prose is persisted. The project discussion row uses its existing
+unknown state when there is no publishable reply. The companion artifact
+distinguishes rejection from uncertainty for the same key.
+
+A redelivered private project update can restore a committed Mentor answer
+after a missed discussion write. The source, owner, active binding, version,
+request key and exact question must match. Recovery reads only the stored
+answer and does not issue a generation claim. Older processes already refuse
+to retry any execution state other than executing. No schema migration.
