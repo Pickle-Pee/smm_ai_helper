@@ -73,6 +73,12 @@ class OrchestratorAdapter:
             weeks = strategy_evidence.resources.calendar_weeks or weeks
             limits = strategy_evidence.report(intent.actual_funnel)
             requirements = tuple(dict.fromkeys(deliverable.kind for deliverable in strategy_evidence.deliverables))
+            budget = strategy_evidence.resources.budget
+            if budget is not None and budget[0] == 0:
+                # A zero allocation is already reported. Do not instruct the
+                # strategist to choose paid uses or create paid stages.
+                requirements = tuple(kind for kind in requirements if kind != "budget_allocation")
+                constraints += ("Платное продвижение исключено. Используйте только бесплатные действия.",)
             excerpts = tuple(dict.fromkeys(item.source for item in strategy_evidence.deliverables))
             if excerpts:
                 requested_output += "\nExplicit user deliverables:\n" + "\n".join(excerpts)

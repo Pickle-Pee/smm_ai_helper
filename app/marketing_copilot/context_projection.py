@@ -1,8 +1,10 @@
 """Bounded, non-authoritative request excerpts and server-owned conversion."""
 import logging
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
+
+from app.services.brand_context_scope import excludes_saved_brand
 
 from .contracts import CopilotContractError, MarketingIntent, _StrictContract, _nonblank
 from .context_resolver import ContextEntry
@@ -126,8 +128,14 @@ def merge_projected_context(
     # different product or audience is never substituted. Explicit answers still win.
     # `request_scoped` keys come from sources declared in this same request (the
     # owned site); they describe the same subject and are not masked.
+    masked = projection.masked_keys
+    # A self-contained, explicitly fictional business has no implicit relationship
+    # to the account's brand. Preserve explicit answers, supplied site and excerpts.
+    if excludes_saved_brand(text):
+        masked = get_args(BusinessFactKey)
+        keys.update(item.semantic_key for item in projected)
     masks = tuple(entry(key, None, layer="request.projection")
-                  for key in projection.masked_keys if key not in keys and key not in request_scoped)
+                  for key in masked if key not in keys and key not in request_scoped)
     log.info("Copilot context projection fields=%s count=%s masked_fields=%s",
              sorted(item.semantic_key for item in projected), len(projected),
              sorted(item.semantic_key for item in masks))

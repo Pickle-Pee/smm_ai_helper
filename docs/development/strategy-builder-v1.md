@@ -247,3 +247,20 @@ shape. The run response accepts existing strategy sections and can also
 carry the expanded roadmap and the existing post representation. New
 strategies with these deliverables require the coordinated backend, worker
 and bot revision.
+
+
+### Strategy clarification and limits in 1.0.1
+
+Telegram keeps the brief and appends answers to resource questions within the
+same draft and request key. Starting a new task still uses /new. Explicit
+independent fictional briefs mask omitted brand facts. Missing required
+product, audience or goal fields are requested from the owner. An independent
+Positioning audit still decides whether the complete proposal is usable.
+
+Grounded weekly, monthly and total booking limits remain distinct. The server
+does not convert a calendar month to a fixed number of weeks. An explicitly
+included reserve belongs to the quoted budget. Periodic amounts and fixed
+reserves disable the automatic pilot split. Explicit zero prohibits paid
+stages. Unknown or conflicting supplied values still require clarification.
+These changes reuse the existing report and context fields. No database or
+public API migration is required.

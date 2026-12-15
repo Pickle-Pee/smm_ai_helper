@@ -24,6 +24,7 @@ from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.telegram_brand_selection import selected_brand_provider
 from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
+from app.services.brand_context_scope import excludes_saved_brand
 from app.services.workspace_dialogue import (
     is_document_edit_request, provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
 )
@@ -262,6 +263,8 @@ class CopilotAPIService:
         if not workspace_dialogue_enabled():
             raise ProviderUnavailable()
         await check_provider_admission()
+        if excludes_saved_brand(payload.message):
+            brand, business_context, dialogue = (), (), ()
         fields = {item.semantic_key: item.fact.value for item in (*business_context, *brand)}
         fields.update({item.semantic_key: item.fact.value for item in (
             entry(key, value) for key, value in payload.context.model_dump(exclude_unset=True).items()

@@ -25,6 +25,10 @@ class StrategyResources:
     weekly_visits: int | None = None
     calendar_weeks: int | None = None
     pilot_weeks: int | None = None
+    budget_period: str = ""
+    included_reserve: Decimal | None = None
+    weekly_slots: int | None = None
+    monthly_slots: int | None = None
 
 
 @dataclass(frozen=True)
@@ -60,7 +64,8 @@ def _booking_cap(budget, windows, actual_funnel):
 
 def strategy_schedule_terms(resources, actual_funnel, requirements, *, fixed_split, pilot_channels):
     spend, currency = None, None
-    if (resources.budget and resources.budget[1] is not None and not fixed_split
+    if (resources.budget and resources.budget[0] > 0 and resources.budget[1] is not None
+            and not resources.budget_period and not fixed_split
             and {"channel_pilot", "budget_allocation"}.intersection(requirements)):
         ceiling, currency = resources.budget
         benchmark = (_booking_cap(resources.budget, resources.booking_capacity, actual_funnel)
@@ -124,8 +129,17 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
     budget, windows = resources.budget, resources.booking_capacity
     if budget is not None:
         amount, currency = budget
-        line = f"Общий лимит — {metric_number(amount)} {currency}." if currency else "Платный бюджет отсутствует."
-        if windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None:
+        if not currency:
+            cadence = f" ({resources.budget_period})" if resources.budget_period else ""
+            line = f"Платный бюджет отсутствует{cadence}."
+        elif resources.budget_period:
+            line = f"Лимит — {metric_number(amount)} {currency} {resources.budget_period}."
+        else:
+            line = f"Общий лимит — {metric_number(amount)} {currency}."
+        if currency and resources.included_reserve is not None:
+            line += f" В том числе резерв — {metric_number(resources.included_reserve)} {currency}."
+        if (amount > 0 and not resources.budget_period and resources.included_reserve is None
+                and windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None):
             cap, historical_cost = pilot
             cap = cap.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
             line += (f" Предлагаемый стартовый потолок — {metric_number(cap)} {currency}, "
@@ -134,8 +148,11 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
                      f"{metric_number(historical_cost)} {currency}. Остановка при заполнении окон "
                      "или достижении потолка. Историческая цена не прогнозирует расход.")
         report.append(line)
-    if windows is not None:
-        report.append(f"Свободные окна — {windows}. Остановить набор, когда все свободные окна заняты.")
+    slots = [f"{value}{suffix}" for value, suffix in (
+        (windows, ""), (resources.weekly_slots, " в неделю"), (resources.monthly_slots, " в месяц")
+    ) if value is not None]
+    if slots:
+        report.append(f"Свободные окна — {', '.join(slots)}. Остановить набор, когда все свободные окна заняты.")
     if resources.weekly_hours is not None:
         hours = resources.weekly_hours
         horizon = resources.calendar_weeks or resources.pilot_weeks

@@ -37,7 +37,7 @@ _CURRENCIES = {
     "доллар": "USD", "доллара": "USD", "долларов": "USD",
     "eur": "EUR", "€": "EUR", "евро": "EUR", "euros": "EUR",
 }
-_QUALIFIER = r"(?:не более|максимум|до|at most|up to|max(?:imum)?|no more than) "
+_QUALIFIER = r"(?:не более|не больше|максимум|до|at most|up to|max(?:imum)?|no more than) "
 _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
 _WEEK_ADJECTIVE = re.compile(
     r"\b([0-9]{1,3})[-‐‑]недельн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)\b", re.I,
@@ -48,7 +48,7 @@ _CHANNEL_ADJECTIVE = re.compile(
 )
 _UNITS = {
     "weekly_hours": rf"(?:(?:час(?:а|ах|ов)?|ч\.?)\s*(?:специалиста\s+)?|(?:hours?|hrs?\.?|h)\s*){_WEEK}",
-    "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
+    "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|мест|места|место|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
     "weekly_visits": rf"(?:выезд(?:а|ов)?(?: на замер)?|(?:on-site )?(?:visits?|trips?))\s*{_WEEK}",
     "calendar_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
     "pilot_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",

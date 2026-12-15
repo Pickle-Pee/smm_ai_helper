@@ -419,3 +419,21 @@ def test_handle_applies_image_result_and_persists_visible_reply(monkeypatch):
             "text": "Сгенерировал креатив ✅",
         },
     ]
+
+
+@pytest.mark.parametrize("selected", [None, {"brand_name": "Selected"}])
+def test_isolated_chat_excludes_saved_and_selected_brands_but_keeps_current_input(monkeypatch, selected):
+    monkeypatch.setattr(chat_service_module, "scope_guard", AsyncMock(return_value=(True, None)))
+    urls = [{"title": "Current page"}]
+    url_context = SimpleNamespace(data=SimpleNamespace(url_summaries=urls), used_url=True, has_url_intent=True)
+    service, memory, response, _, brand, _ = build_service(
+        profile_context={"brand_name": "Saved"}, url_context=url_context)
+    text = "Не используй мой бренд. Напиши пост для книжного клуба."
+    asyncio.run(service.handle("user-1", text, selected_brand=selected))
+
+    assert not brand.get_calls and not brand.merge_calls
+    assert not service.chat_context_service.calls
+    assert response.generate_calls == [{
+        "user_message": text, "summary": "", "facts_json": {}, "last_messages": [], "url_summaries": urls,
+    }]
+    assert memory.append_calls[0]["text"] == text

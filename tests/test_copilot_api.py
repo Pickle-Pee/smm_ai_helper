@@ -522,3 +522,21 @@ def test_persisted_interpretation_reuse_logs_safe_source_and_skips_provider(capl
     assert stages == ["identity_context"]
     assert "intent_interpretation_provider" not in stages
     assert "PRIVATE" not in caplog.text
+
+
+def test_workspace_chat_excludes_implicit_brand_but_keeps_explicit_request_context(monkeypatch):
+    monkeypatch.setattr(api_service, "workspace_dialogue_enabled", lambda: True)
+    monkeypatch.setattr(api_service, "check_provider_admission", AsyncMock())
+    api = build_production_copilot_api(sessions=None, queue=queue(), analyzer=analyzer())
+    api.chat_response.generate = AsyncMock(return_value={"reply": "Рекомендация."})
+    message = "Напиши пост для вымышленного книжного клуба."
+    payload = ExecuteRequest.model_validate({
+        "message": message, "request_key": "isolated-chat", "context": {"target": "Взрослые"},
+    })
+    asyncio.run(api._workspace_reply(payload, api_service.brand_entries({"product": "Профиль"}),
+        (api_service.entry("tone", "Формальный", layer="conversation"),),
+        ({"user": "Старый вопрос", "assistant": "Старый ответ"},)))
+    api.chat_response.generate.assert_awaited_once_with(
+        user_message=message, summary="", facts_json={"target_or_target_hypothesis": "Взрослые"},
+        last_messages=[], workspace_dialogue=True,
+    )

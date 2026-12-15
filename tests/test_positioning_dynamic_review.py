@@ -426,7 +426,8 @@ def test_closed_strategy_generation_renders_exact_authorized_proposals_and_binds
         strategy_selection=True, provider_schema_projection=True).execute(req))
     rows = list(result.payload["outputs"])
     assert len(rows) == 16
-    choices = build_strategy_choices(evidence)
+    # Require the exact generation catalog, excluding legacy replay-only options.
+    choices = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
     for row in rows:
         if row["output_name"] in {"offer", "RTB"}:
             assert row["text"] == CASES[case][1]

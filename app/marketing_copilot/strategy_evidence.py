@@ -1,6 +1,7 @@
 """Grounded proposals from the existing intent call, without execution authority."""
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
@@ -40,6 +41,40 @@ _CURRENT_BOOKING_CAPACITY = re.compile(
     rf"(?P<quantity>[0-9]{{1,3}}\s+(?:(?:свободных|available|free)\s+)?{_BOOKING_UNIT})"
     rf"(?=[ \t]*[.!;\n]|\s*$)", re.I,
 )
+
+
+_CADENCE = re.compile(r"\s+(?:(?:в|на|за)\s+(неделю|месяц)|(?:per|a|each)\s+(week|month)"
+                      r"|(?:за|на)\s+весь\s+(?:срок|период))\b", re.I)
+_ZERO_BUDGET = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:платный\s+|paid\s+)?(?:бюджет|budget)(?:\s*[:=—]\s*|\s+)"
+    rf"(?P<zero>0)(?:{_CADENCE.pattern})?[ \t]*(?=[.!?;](?!\d)|\n|$)", re.I,
+)
+_INCLUDED_RESERVE = re.compile(r"(?:включая|в том числе|из них)\s+резерв\s*[—:-]?\s*"
+                               r"([0-9][0-9 \u00a0\u202f]*(?:[.,][0-9]{1,2})?(?:\s*(?:[а-яa-z]+|₽|€))?)"
+                               r"\s*[.!]?\s*$", re.I)
+
+
+def _explicit_zero_budget(message, start, text):
+    # Check the whole clause. A cropped quote could hide a fraction, range or unit.
+    amount = text.rstrip(".")
+    if amount.endswith("0"):
+        offset = start + len(amount) - 1
+        if any(match.start("zero") == offset for match in _ZERO_BUDGET.finditer(message)):
+            return Decimal(0), None
+    return None
+
+
+def _period_quantity(candidate, match):
+    # The interpreter may include the cadence in quantity or leave it in source.
+    text = candidate.quantity
+    period = _CADENCE.search(text)
+    if period and not text[period.end():].strip(". "):
+        text = text[:period.start()]
+    else:
+        period = _CADENCE.match(candidate.source[match.end():])
+    if not period or not any(period.groups()):
+        return text, ""
+    return text, "в неделю" if (period[1] or period[2]).lower() in {"неделю", "week"} else "в месяц"
 
 
 class ResourceQuote(_StrictContract):
@@ -121,6 +156,8 @@ class StrategyEvidence(_StrictContract):
         values = {}
         missing = set(self.ambiguities)
         budget_periods = set()
+        reserves = set()
+        slot_limits = {}
         requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
         history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
         for field in _FIELDS:
@@ -142,16 +179,35 @@ class StrategyEvidence(_StrictContract):
                 if not current_quantities:
                     missing.add(field)
                     continue
+                if field in {"booking_capacity", "budget"}:
+                    for quantity in current_quantities:
+                        text, period = _period_quantity(candidate, quantity)
+                        if field == "budget" and (reserve := _INCLUDED_RESERVE.search(candidate.source)):
+                            reserves.add(reserve[1].strip())
+                            if reserve.start(1) <= quantity.start() and quantity.end() <= reserve.end(1):
+                                continue
+                        value = parse_resource_quantity(field, text)
+                        if field == "budget" and value is None and len(excerpts) == 1:
+                            value = _explicit_zero_budget(message, excerpts[0].start() + quantity.start(), text)
+                        if value is None:
+                            missing.add(field)
+                        elif field == "booking_capacity":
+                            slot = {"": field, "в неделю": "weekly_slots", "в месяц": "monthly_slots"}[period]
+                            if slot_limits.setdefault(slot, value) != value:
+                                missing.add(field)
+                        else:
+                            resolved.add((value, period))
+                            duration = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
+                            if duration and (weeks := parse_resource_quantity("pilot_weeks", duration[1])) is not None:
+                                budget_periods.add(weeks)
+                    continue
                 parsed = parse_resource_quantity(field, candidate.quantity)
                 if parsed is None:
                     missing.add(field)
                 else:
                     resolved.add(parsed)
-                    if field == "budget":
-                        for quantity in current_quantities:
-                            period = _BUDGET_PERIOD.fullmatch(candidate.source[quantity.end():])
-                            if period and (weeks := parse_resource_quantity("pilot_weeks", period[1])) is not None:
-                                budget_periods.add(weeks)
+            if field == "booking_capacity" and field not in missing:
+                values.update(slot_limits)
             if field == "booking_capacity" and field in missing and not candidates:
                 literal = _literal_booking_capacity(message, history_ranges)
                 if literal is not None:
@@ -160,7 +216,20 @@ class StrategyEvidence(_StrictContract):
             if len(resolved) > 1:
                 missing.add(field)
             if len(resolved) == 1 and field not in missing:
-                values[field] = resolved.pop()
+                if field == "budget":
+                    values[field], values["budget_period"] = resolved.pop()
+                else:
+                    values[field] = resolved.pop()
+        if reserves:
+            amount, currency = values.get("budget", (None, None))
+            parsed = {parse_resource_quantity("budget", text) or
+                      parse_resource_quantity("budget", f"{text} {currency}") for text in reserves}
+            included = parsed.pop() if len(parsed) == 1 else None
+            if included is None or currency is None or included[1] != currency or included[0] > amount:
+                missing.add("budget")
+                values.pop("budget", None)
+            else:
+                values["included_reserve"] = included[0]
         if any(not list(_literal_matches(message, item.source)) for item in self.deliverables):
             raise CopilotContractError("Strategy deliverables must be literal request excerpts")
         if any(item.count is not None and (item.kind != "channel_pilot"
@@ -188,7 +257,8 @@ class StrategyEvidence(_StrictContract):
                 values["calendar_weeks"] = budget_weeks
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
-                                        bool(self.fixed_allocations) or self.withhold_proposed_split)
+                                        bool(self.fixed_allocations) or self.withhold_proposed_split
+                                        or "included_reserve" in values)
 
 
 def _literal_matches(text, excerpt):
