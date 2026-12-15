@@ -254,7 +254,7 @@ def test_invented_population_is_not_saved_or_retried_after_service_recreation(mv
                 saved = await session.scalar(select(MarketingArtifact).where(
                     MarketingArtifact.run_id == fresh.companion_id(rid), MarketingArtifact.artifact_key == key))
                 assert saved.artifact_type == "case_mentor_execution.v1"
-                assert saved.payload_json["state"] == "unknown" and "value" not in saved.payload_json
+                assert saved.payload_json["state"] == "rejected" and "value" not in saved.payload_json
         finally:
             await remove_actor(mvp_database, actor)
     asyncio.run(check())
