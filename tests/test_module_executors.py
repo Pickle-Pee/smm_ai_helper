@@ -661,3 +661,65 @@ def test_public_analyzer_fetches_only_exact_url_and_preserves_observable_evidenc
     fetch.assert_awaited_once_with(url)
     assert result.normalized_result.claims[0].claim_type.value == "OBSERVATION"
     assert result.normalized_result.evidence[-1].source_class is EvidenceSourceClass.EXTERNAL_PRIMARY
+
+
+@pytest.mark.parametrize("invalid", [None, "duplicate_audience", "omitted_price", "length", "changed_cta"])
+def test_separate_ads_have_individual_headlines_and_calls_to_action(invalid):
+    from app.marketing_copilot.orchestrator_adapter import OrchestratorAdapter
+    from app.marketing_copilot.execution_policy import ExecutionPolicy
+    from app.marketing_copilot.contracts import IntentKind
+    from app.marketing_orchestrator import PlanningContext
+    from tests.test_marketing_copilot import intent
+
+    prompt = "Напиши два отдельных готовых объявления. Первое для студентов, второе для преподавателей. Цена 360 рублей. До 20 слов каждое. CTA «В чат!»"
+    context = PlanningContext()
+    _, adapted = OrchestratorAdapter().adapt(ExecutionPolicy().decide(
+        intent(IntentKind.POST_GENERATION), context), context, message=prompt)
+    facts = tuple(f if f.label != "target_or_target_hypothesis"
+                  else replace(f, value="студентов и преподавателей") for f in facts_for_module(ModuleId.CREATOR))
+    ads = [
+        {"headline": "Для студентов", "body": "Ведите конспекты. 360 ₽.", "cta": "В чат!", "audience": "студентов"},
+        {"headline": "Для преподавателей", "body": "Готовьте лекции. 360 ₽.", "cta": "В чат!", "audience": "преподавателей"},
+    ]
+    facts += (fact("economics", "Цена 360 рублей"),)
+    if invalid == "duplicate_audience":
+        ads[1]["audience"] = ads[0]["audience"]
+    if invalid == "omitted_price":
+        ads[1]["body"] = "Готовьте лекции."
+    if invalid == "length":
+        ads[1]["body"] += " Закажите" * 20
+    if invalid == "changed_cta":
+        ads[1]["cta"] = "Звоните!"
+
+    def separate(result, data):
+        result["post"] = ads
+
+    model = FakeModel(mutate=separate)
+    req = request(ModuleId.CREATOR, facts=facts + adapted.project_context)
+    if invalid:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+        return
+    created = dispatch(req, model)
+    post = created.payload["post"]
+    assert "\n".join(post[key] for key in ("headline", "body", "cta")) == (
+        "Для студентов\nВедите конспекты. 360 ₽.\nВ чат!\n\nДля преподавателей\nГотовьте лекции. 360 ₽.\nВ чат!")
+    schema = model.calls[0]["response_schema"]["properties"]["post"]
+    assert schema["minItems"] == schema["maxItems"] == 2
+
+
+@pytest.mark.parametrize("long", [True, False])
+def test_bounded_post_counts_cta_once_and_preserves_exact_phrase(long):
+    post = {"headline": "Альбом", "body": "Для рисунков. Уточните цену.", "cta": "Уточните цену"}
+    if long:
+        post["body"] = "Для ваших новых рисунков и картин. Уточните цену."
+    req = request(ModuleId.CREATOR, facts=facts_for_module(ModuleId.CREATOR) + (
+        fact("creator_copy_format", {"max_characters": 40, "cta": "Уточните цену"}),))
+    model = FakeModel(mutate=lambda payload, data: payload.update(post=post))
+    if long:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+        return
+    created = dispatch(req, model)
+    assert created.payload["post"]["body"] == "Для рисунков."
+    assert created.payload["post"]["cta"] == "Уточните цену"

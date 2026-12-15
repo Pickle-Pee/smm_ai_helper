@@ -276,3 +276,30 @@ packet and response contract against distinct model fixtures; they cannot establ
 live model quality. Real Telegram transport, model relevance, numerical honesty and
 resistance to source injection require separately authorized operator acceptance.
 The current evidence is in `../reviews/pr129-final-acceptance.md`.
+
+
+### Explicit output constraints in 1.0.1
+
+Ordinary chat carries an explicit Russian or English request and exact or
+maximum word count into the provider schema and checks the rendered reply.
+A failed check never dispatches another generation automatically.
+
+Standalone Creator requests for two or three ads receive a separate headline,
+body and CTA for each. The provider returns a bounded array. The decoder
+validates each ad and folds it into the existing Post fields, using blank
+lines between ads. Quoted CTAs and supported price and length requirements
+are checked before the result is accepted. The format is excluded from
+commercial evidence. When the owner asks for ready copy only, the accepted
+receipt omits the standard capability notice. Specific limitations and
+assumptions stay visible. Reopening uses the same presentation. Graph
+limitations and failure states remain visible. These changes do not migrate existing receipts.
+
+## Saved images (UAT-BUG-005)
+
+Telegram receives the original stored creative as a PNG document on initial
+delivery, in chat and through /result. This is the final composed asset at
+the selected dimensions. Telegram photo compression previously changed it
+into a JPEG. The bot checks the private actor-bound response, size, MIME
+and PNG integrity before uploading the same bytes. Reopening uses GET only.
+Older photo messages remain unchanged. Owners can use /result while the
+original file is retained.

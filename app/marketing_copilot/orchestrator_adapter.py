@@ -1,23 +1,64 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
 from dataclasses import astuple
+import re
 
-from app.marketing_orchestrator import PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity
+from app.marketing_orchestrator import (
+    AuthorizedContextFact, PlanningContext, PlanningInputKey, RequestInterpretation, Sensitivity,
+)
 from app.module_registry import ModuleId
 from app.marketing_orchestrator.strategy import (
     explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables,
     explicitly_requests_lead_definition, parse_calendar_weeks,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks
+from app.marketing_tools.business_quantity import quoted_prices
 from app.marketing_tools.strategy_resources import strategy_resource_limits
 
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
 from .strategy_evidence import ResolvedStrategyEvidence
 
 
+_ADS = re.compile(
+    r"\b(два|две|три|two|three|[23])\s+(?:(?:отдельн\w*|разн\w*|готов\w*|separate|distinct|complete)\s+)*"
+    r"(?:объявлени[яй]|рекламн\w* текст\w*|ads|advertisements)\b", re.I)
+_CTA = re.compile(r'\b(?:cta|призыв(?:ом)?(?: к действию)?|(?:точной )?фразой|end with)\s*[:—-]?\s*'
+                  r'[«“„"]([^»”"\n]{1,300})[»”"]', re.I)
+_COPY_BOUND = re.compile(
+    r"\b(?:до|не более(?: чем)?|at most|up to)\s+([1-9]\d{0,3})\s+(слов\w*|знак\w*|символ\w*|words?|characters?)\b", re.I)
+
+
+def _copy_requirements(message):
+    counts = {3 if match[1].casefold() in {"три", "three", "3"} else 2 for match in _ADS.finditer(message)}
+    calls = {match[1].strip() for match in _CTA.finditer(message) if match[1].strip()}
+    requirements = {}
+    if len(counts) == 1:
+        requirements["ad_count"] = counts.pop()
+        if re.search(r"\b(?:перв\w* (?:текст )?для|втор\w* для|(?:разн\w*|двух|тр[её]х|[23]) (?:сегмент\w*|аудитори\w*)"
+                     r"|first for|second for|segments|audiences)\b", message, re.I):
+            requirements["distinct_audiences"] = True
+        prices = quoted_prices(message, explicit=True)
+        if len(prices) == 1 and not re.search(
+                r"\b(?:без цен\w*|не (?:указывай|добавляй|упоминай)\w* цен\w*|no prices?)\b", message, re.I):
+            requirements["price"] = prices.pop()
+    if len(calls) == 1:
+        requirements["cta"] = calls.pop()
+    for match in _COPY_BOUND.finditer(message):
+        unit = "max_words" if match[2].casefold().startswith(("слов", "word")) else "max_characters"
+        requirements[unit] = int(match[1])
+    if not requirements:
+        return ()
+    return (AuthorizedContextFact("request.copy.format", "creator_copy_format", requirements,
+            source="Output shape and exact text requested by the user", module_relevance=frozenset({ModuleId.CREATOR})),)
+
+
 def explicit_calendar_weeks(intent):
     """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
     weeks = parse_calendar_weeks(intent.calendar_horizon)
-    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
+    if weeks is None or weeks == parse_calendar_weeks(intent.requested_output):
+        return weeks
+    from .execution_policy import requested_calendar_duration
+    explicit = requested_calendar_duration(intent.requested_output)
+    return weeks if explicit and weeks == parse_calendar_weeks(explicit) else None
 
 
 class OrchestratorAdapter:
@@ -73,6 +114,12 @@ class OrchestratorAdapter:
             weeks = strategy_evidence.resources.calendar_weeks or weeks
             limits = strategy_evidence.report(intent.actual_funnel)
             requirements = tuple(dict.fromkeys(deliverable.kind for deliverable in strategy_evidence.deliverables))
+            budget = strategy_evidence.resources.budget
+            if budget is not None and budget[0] == 0:
+                # A zero allocation is already reported. Do not instruct the
+                # strategist to choose paid uses or create paid stages.
+                requirements = tuple(kind for kind in requirements if kind != "budget_allocation")
+                constraints += ("Платное продвижение исключено. Используйте только бесплатные действия.",)
             excerpts = tuple(dict.fromkeys(item.source for item in strategy_evidence.deliverables))
             if excerpts:
                 requested_output += "\nExplicit user deliverables:\n" + "\n".join(excerpts)
@@ -101,8 +148,9 @@ class OrchestratorAdapter:
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),
         )
+        copy_format = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ()
         resolved = PlanningContext(
-            project_context=context.project_context, known_facts=context.known_facts,
+            project_context=(*context.project_context, *copy_format), known_facts=context.known_facts,
             upstream_findings=context.upstream_findings, assumptions=assumptions,
             constraints=constraints, available_tools=context.available_tools,
         )

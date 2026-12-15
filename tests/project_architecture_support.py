@@ -41,6 +41,7 @@ PROJECT_COPILOT_IMPORTS = {
         "app.marketing_copilot.api_errors.ProviderUnavailable", "app.marketing_copilot.provider_adapters.expected_provider_failure",
         "app.marketing_copilot.execution_store.ExecutionStore"},
     "app/services/project_context_service.py": {
+        "app.marketing_copilot.mentor.MentorAnswerRejected",
         "app.marketing_copilot.api_contracts.StrictDTO", "app.marketing_copilot.api_errors.CopilotAPIError",
         "app.marketing_copilot.api_errors.ProviderUnavailable", "app.marketing_copilot.mentor_contracts.MentorAnswer",
         "app.marketing_copilot.mentor_contracts.MentorQuestion", "app.marketing_copilot.provider_adapters.application_model_call",

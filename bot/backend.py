@@ -1,14 +1,26 @@
 """Shared credentials and actor mapping for trusted backend requests."""
-from app.config import BotScope, settings
 import asyncio
 import re
-import httpx
+from io import BytesIO
 
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+import httpx
+from PIL import Image
+
+from app.config import BotScope, settings
+from app.services.image_storage import MAX_STORED_IMAGE_BYTES
+
+MAX_IMAGE_BYTES = MAX_STORED_IMAGE_BYTES
 
 
 class BackendError(RuntimeError):
     pass
+
+
+class RejectedProjectReply(BackendError):
+    """Completed Mentor response failed validation."""
+
+    hint = ("Ответ наставника не прошёл проверку и не сохранён. Вызов модели мог быть оплачен. "
+            "Автоматического повтора не будет.")
 
 
 ONBOARDING_REQUIRED = "Чтобы начать запрос, завершите анкету через /start."
@@ -101,6 +113,14 @@ async def request(method, path, actor_id, *, payload=None):
         raise BackendError(ONBOARDING_REQUIRED)
     if hint := web_brand_hint(response):
         raise BackendError(hint)
+    if (method.upper() == "POST" and response.status_code == 503 and (
+            path == "/projects/context/messages" or re.fullmatch(r"/copilot/runs/[0-9a-f]{64}/mentor/questions", path))):
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if isinstance(error, dict) and error.get("code") == "execution_invalid":
+            raise RejectedProjectReply()
     if response.status_code >= 400:
         messages = {
             401: "Не удалось подтвердить доступ к серверу. Обратитесь к администратору.",
@@ -130,6 +150,13 @@ async def request(method, path, actor_id, *, payload=None):
         return data
     except ValueError as exc:
         raise BackendError("Сервер вернул некорректный ответ. Проверьте статус проекта позже.") from exc
+
+
+def _verified_png(data: bytes) -> bytes:
+    # Validate the archive bytes without re-encoding them for Telegram.
+    with Image.open(BytesIO(data), formats=["PNG"]) as image:
+        image.verify()
+    return data
 
 
 async def fetch_image(client, url: str, actor_id: int) -> bytes:
@@ -163,8 +190,8 @@ async def fetch_image(client, url: str, actor_id: int) -> bytes:
                     if len(data) + len(chunk) > MAX_IMAGE_BYTES:
                         raise ValueError()
                     data.extend(chunk)
-                if not data:
+                if response.headers.get("content-type", "").partition(";")[0].strip().lower() != "image/png":
                     raise ValueError()
-                return bytes(data)
-    except (ValueError, TypeError, httpx.HTTPError, TimeoutError) as exc:
+                return await asyncio.to_thread(_verified_png, bytes(data))
+    except (ValueError, TypeError, SyntaxError, OSError, Image.DecompressionBombError, httpx.HTTPError) as exc:
         raise BackendError("Не удалось загрузить изображение: недоступный адрес, файл или превышен размер.") from exc

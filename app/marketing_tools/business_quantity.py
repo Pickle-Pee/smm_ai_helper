@@ -37,7 +37,7 @@ _CURRENCIES = {
     "доллар": "USD", "доллара": "USD", "долларов": "USD",
     "eur": "EUR", "€": "EUR", "евро": "EUR", "euros": "EUR",
 }
-_QUALIFIER = r"(?:не более|максимум|до|at most|up to|max(?:imum)?|no more than) "
+_QUALIFIER = r"(?:не более|не больше|максимум|до|at most|up to|max(?:imum)?|no more than) "
 _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
 _WEEK_ADJECTIVE = re.compile(
     r"\b([0-9]{1,3})[-‐‑]недельн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми|ом)\b", re.I,
@@ -48,7 +48,7 @@ _CHANNEL_ADJECTIVE = re.compile(
 )
 _UNITS = {
     "weekly_hours": rf"(?:(?:час(?:а|ах|ов)?|ч\.?)\s*(?:специалиста\s+)?|(?:hours?|hrs?\.?|h)\s*){_WEEK}",
-    "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
+    "booking_capacity": r"(?:(?:свободных |дополнительных )?(?:окон|окна|окно|мест|места|место|слот(?:а|ов)?)|(?:available |free )?(?:appointment )?slots?)",
     "weekly_visits": rf"(?:выезд(?:а|ов)?(?: на замер)?|(?:on-site )?(?:visits?|trips?))\s*{_WEEK}",
     "calendar_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
     "pilot_weeks": r"(?:недел(?:ю|я|и|ь)|weeks?)",
@@ -129,3 +129,20 @@ def parse_resource_quantity(field, quote):
     if field == "weekly_hours":
         return value if value == value.quantize(Decimal("0.01")) else None
     return int(value) if value == value.to_integral_value() else None
+
+
+_PRICE = re.compile(
+    r"(?<![\w.,])(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[.,][0-9]{1,2})?"
+    r"\s*(?:₽|€|(?:руб(?:лей|ля|ль)?|rub|usd|eur|евро)\b)", re.I)
+_PRICE_PREFIX = re.compile(r"\b(?:цена|стоимость|за|price|for)\s*[:—-]?\s*$", re.I)
+
+
+def quoted_prices(text, *, explicit=False):
+    """Match literal offer prices without promoting an unrelated budget into ad copy."""
+    values = set()
+    for match in _PRICE.finditer(text):
+        if explicit and not _PRICE_PREFIX.search(text[:match.start()]):
+            continue
+        if price := parse_resource_quantity("budget", match[0]):
+            values.add(f"{price[0]:.2f} {price[1]}")
+    return values

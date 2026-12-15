@@ -72,6 +72,8 @@ def test_short_deliverable_does_not_start_a_strategy_even_when_misclassified(mes
 
 
 @pytest.mark.parametrize("message,overrides", [
+    ("Нужна стратегия для студии на месяц без рекламного бюджета. Ответь на английском.", {}),
+    ("I need a strategy for my studio. Reply in Russian.", {}),
     ("Разработай подробную стратегию на 4 недели. Каналы представь таблицей.", {}),
     ("Разработай подробную стратегию на месяц. Только таблица.", {}),
     ("Сравни конкурентов и дай один приоритет.", {"external_evidence_required": True}),

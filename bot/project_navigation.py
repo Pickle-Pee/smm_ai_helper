@@ -777,5 +777,7 @@ async def active_message(message: types.Message, state: FSMContext):
         if (not isinstance(data, dict) or not isinstance(data.get("reply"), str) or not data["reply"].strip()
                 or data.get("public_id") != current["active"]["public_id"]): raise ValueError("Invalid reply")
         await send_text(message, data["reply"], reply_markup=main_keyboard())
+    except backend.RejectedProjectReply as exc:
+        await send_text(message, exc.hint, reply_markup=main_keyboard())
     except (backend.BackendError, ValueError, TypeError, KeyError):
         await send_text(message, "Не удалось подтвердить ответ для текущего проекта. Проверьте историю обсуждения. При неизвестном исходе повторная генерация автоматически не запускается.", reply_markup=main_keyboard())

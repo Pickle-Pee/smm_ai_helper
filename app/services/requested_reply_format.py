@@ -12,7 +12,18 @@ _NUMBERS = {
 _NUMBER = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
 _SENTENCES = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|коротк\w*)\s+)?(?:sentences?|предложени\w*)\b")
 _ITEMS = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|bullet|коротк\w*|кратк\w*)\s+)?(?:points?|bullets?|items?|пункт\w*)\b")
-_WORDS = re.compile(r"\b(?:до|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+([1-9][0-9]{0,2})\s+(?:слов\w*|words?)\b")
+_WORD_COUNTS = {
+    **_NUMBERS, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "fifteen": 15, "twenty": 20, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9,
+    "десять": 10, "одиннадцать": 11, "двенадцать": 12, "пятнадцать": 15, "двадцать": 20,
+    "двух": 2, "трех": 3, "трёх": 3, "четырех": 4, "четырёх": 4, "пяти": 5, "шести": 6,
+    "семи": 7, "восьми": 8, "девяти": 9, "десяти": 10,
+}
+_WORD_COUNT = r"([1-9][0-9]{0,2}|" + "|".join(_WORD_COUNTS) + r")\s+(?:слов(?:а|о|ами|ах)?|words?)\b"
+_WORDS = re.compile(r"\b(?:до|максимум(?:\s+в)?|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+" + _WORD_COUNT)
+_EXACT_WORDS = re.compile(r"\b(?:ровно|exactly)\s+" + _WORD_COUNT)
+_ENGLISH = re.compile(r"\b(?:по[- ]английски|на английском(?: языке)?|in english)\b")
+_RUSSIAN = re.compile(r"\b(?:по[- ]русски|на русском(?: языке)?|in russian)\b")
 _ACTION = re.compile(r"\b(?:one|single|один|одно)\s+(?:(?:specific|concrete|конкретн\w*|главн\w*|приоритетн\w*)\s+)?(?:action|recommendation|priority|tip|действие|совет|приоритет|шаг)\b")
 _ONLY_TABLE = re.compile(r"\b(?:только\s+таблиц\w*|(?:a\s+)?table\s+only|only\s+(?:a\s+)?table)\b")
 _TABLE_NUMBERS = {**_NUMBERS, "одного": 1, "одной": 1, "двух": 2, "трех": 3, "трёх": 3,
@@ -90,6 +101,8 @@ class RequestedReplyFormat:
     table_rows: int | None = None
     name_only: bool = False
     one_question: bool = False
+    exact_words: bool = False
+    language: str | None = None
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
@@ -98,9 +111,13 @@ class RequestedReplyFormat:
         dimensions = _TABLE_DIMENSIONS.match(text[table.end():]) if table else None
         sizes = dimensions.group(1) if dimensions else ""
         data_rows = _quantity(_TABLE_DATA_ROWS, sizes, _TABLE_NUMBERS)
+        exact = _quantity(_EXACT_WORDS, text, _WORD_COUNTS)
+        english, russian = bool(_ENGLISH.search(text)), bool(_RUSSIAN.search(text))
         shape = cls(
             sentences=_quantity(_SENTENCES, text), items=_quantity(_ITEMS, text),
-            max_words=_quantity(_WORDS, text), one_action=bool(_ACTION.search(text)),
+            max_words=exact or _quantity(_WORDS, text, _WORD_COUNTS), exact_words=exact is not None,
+            language=None if english == russian else "English" if english else "Russian",
+            one_action=bool(_ACTION.search(text)),
             table_only=bool(table), list_only=bool(_ONLY_LIST.search(text)),
             plain_prose=bool(_PLAIN_PROSE.search(text)),
             table_columns=_quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS),
@@ -109,6 +126,12 @@ class RequestedReplyFormat:
             one_question=bool(_ONE_QUESTION.search(text)),
         )
         return shape if shape != cls() or _DIRECT.search(text) else None
+
+    @classmethod
+    def requests_bounded_reply(cls, text: str) -> bool:
+        shape = cls.from_text(text)
+        # A language preference alone does not reduce the requested scope.
+        return shape is not None and (shape != cls(language=shape.language) or bool(_DIRECT.search(text.casefold())))
 
     @staticmethod
     def asks_for_full_strategy(text: str) -> bool:
@@ -152,7 +175,7 @@ class RequestedReplyFormat:
     def response_properties(self) -> dict:
         if self.uses_word_array:
             return {"words": {"type": "array", "items": {"type": "string"},
-                              "minItems": 1, "maxItems": self.max_words}}
+                              "minItems": self.max_words if self.exact_words else 1, "maxItems": self.max_words}}
         if not self.separates_action_and_points:
             return {"reply": {"type": "string"}}
         return {
@@ -223,7 +246,8 @@ class RequestedReplyFormat:
                 if self.separates_action_and_points:
                     parts.append("Write the action in one line before the list, with no other prose.")
         if self.max_words is not None:
-            parts.append(f"Use at most {self.max_words} words in total.")
+            quantifier = "exactly" if self.exact_words else "at most"
+            parts.append(f"Use {quantifier} {self.max_words} words in total.")
             if self.uses_word_array and structured_action:
                 parts.append("Write the complete short answer as an array of words, in reading order. "
                              "Each item has one word, with punctuation attached if needed. "
@@ -263,8 +287,15 @@ class RequestedReplyFormat:
         if self.name_only and (len(lines) != 1 or _LIST_ITEM.match(lines[0])
                                or any(char in lines[0] for char in ":;=÷×|")):
             return False
-        if self.max_words is not None and len(_WORD_TOKEN.findall(reply)) > self.max_words:
-            return False
+        if self.language and re.search(r"[a-zа-яё]", reply, re.I):
+            latin = len(re.findall(r"[a-z]", reply, re.I))
+            cyrillic = len(re.findall(r"[а-яё]", reply, re.I))
+            if (self.language == "English" and cyrillic >= latin) or (self.language == "Russian" and not cyrillic):
+                return False
+        if self.max_words is not None:
+            count = len(_WORD_TOKEN.findall(reply))
+            if count > self.max_words or (self.exact_words and count != self.max_words):
+                return False
         if self.sentences is not None:
             plain = re.sub(r"https?://\S+|(?m:^\s*\d+[.)]\s+)", "", reply).strip()
             if len(_SENTENCE_END.findall(plain)) + int(bool(plain) and plain[-1] not in ".!?") != self.sentences:

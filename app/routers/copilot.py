@@ -12,6 +12,7 @@ from app.telegram_admission import require_ready_profile
 from app.security import require_actor
 from app.marketing_copilot.api_contracts import ExecuteRequest, ExecuteResponse, RunResponse, RunListResponse, StartedResponse, ErrorResponse
 from app.marketing_copilot.api_errors import CopilotAPIError
+from app.marketing_copilot.mentor import MentorAnswerRejected
 from app.marketing_copilot.mentor_contracts import MentorExplanation, MentorQuestion, MentorAnswer, CaseFeedback, SavedFeedback, MentorHistory
 from app.marketing_copilot.production import build_production_copilot_api
 from app.services.telegram_brand_selection import SelectedBrandContext, SelectionUnavailable
@@ -112,7 +113,10 @@ async def saved_explanation(run_id: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$
 @router.post("/runs/{run_id}/mentor/questions", response_model=MentorAnswer, dependencies=[Depends(require_ready_profile)])
 async def question_run(run_id: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$", max_length=64)], payload: MentorQuestion,
                        actor: int = Depends(require_actor), api=Depends(service)):
-    return await api.mentor.question(actor, run_id, payload)
+    try:
+        return await api.mentor.question(actor, run_id, payload)
+    except MentorAnswerRejected:
+        raise CopilotAPIError(503, "execution_invalid") from None
 
 
 @router.get("/runs/{run_id}/mentor/questions", response_model=MentorHistory)

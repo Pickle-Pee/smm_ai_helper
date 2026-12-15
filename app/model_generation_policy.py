@@ -6,7 +6,9 @@ class ModuleOutputBudget(Enum):
     # Include a profile identity so equally sized budgets do not become aliases.
     GENERIC = ("generic", 4000)
     MARKET_ANALYSIS = ("market_analysis", 4000)
-    POSITIONING_VERIFICATION = ("positioning_verification", 4000)
+    # The independent claim audit includes verbatim evidence and can outgrow
+    # the generic cap. Keep one strict attempt and the existing workflow limit.
+    POSITIONING_VERIFICATION = ("positioning_verification", 8000)
     POSITIONING_FULL = ("positioning_full", 16000)
     VIRTUAL_CMO = ("virtual_cmo", 16000)
     EXPERIMENTS_FULL = ("experiments_full", 16000)

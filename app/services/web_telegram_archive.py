@@ -163,6 +163,8 @@ def copilot_sections(stored):
         return [module_section(stored.result)]
     if isinstance(stored, DirectResponse):
         calc = stored.calculation
+        if calc.calculation_type == "observed_metrics":
+            return [("Расчёт", "\n".join(f"{key} — {value}" for key, value in calc.outputs.items()))]
         outputs = {"clicks": "Клики", "leads": "Лиды", "required_traffic": "Необходимый трафик", "required_budget": "Необходимый бюджет"}
         return [("Расчёт", "\n".join([calc.formula, *(
             f"{label} — {value}" for key, label in outputs.items() if (value := getattr(calc.outputs, key)) is not None

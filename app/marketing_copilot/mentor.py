@@ -265,6 +265,10 @@ def explanation(run_id, plan, accepted):
     return MentorExplanation(run_id=run_id, sections=[MentorSection(key=key, title=title, paragraphs=paragraphs(values)) for key, title, values in sections])
 
 
+class MentorAnswerRejected(ProviderUnavailable):
+    """The provider returned content that did not pass local validation."""
+
+
 class CaseMentorService:
     def __init__(self, sessions, graph, *, model_call=application_model_call, structured_grounding=False):
         self.sessions, self.graph, self.model_call = sessions, graph, model_call
@@ -350,6 +354,21 @@ class CaseMentorService:
             await self._source(session, actor, run_id)
             return MentorHistory(run_id=run_id, turns=await self._history(session, run_id, limit))
 
+    async def saved_question(self, session, actor, run_id, request):
+        """Read an existing result only. Never acquire a new generation claim."""
+        await self._source(session, actor, run_id)
+        saved = await self._artifact(session, run_id, "question:" + digest(request.request_key))
+        if saved is None or saved.payload_json.get("request") != request.model_dump(mode="json"):
+            raise ProviderUnavailable()
+        if saved.payload_json.get("state") == "rejected":
+            raise MentorAnswerRejected()
+        if saved.artifact_type != "case_mentor_answer.v1":
+            raise ProviderUnavailable()
+        answer = MentorAnswer.model_validate(saved.payload_json["value"])
+        if answer.run_id != run_id or answer.question != request.question:
+            raise ProviderUnavailable()
+        return answer
+
     async def _claim_question(self, actor, run_id, request, key, token):
         async with self.sessions() as session, session.begin():
             source = await self._source(session, actor, run_id, lock=True)
@@ -366,6 +385,8 @@ class CaseMentorService:
                     raise CopilotAPIError(409, "request_conflict")
                 if saved.artifact_type == "case_mentor_answer.v1":
                     return MentorAnswer.model_validate(saved.payload_json["value"])
+                if saved.payload_json.get("state") == "rejected":
+                    raise MentorAnswerRejected()
                 if saved.payload_json["expires"] <= time.time() or saved.payload_json["state"] != "executing":
                     # A crashed/unknown external call is never automatically reissued.
                     raise ProviderUnavailable()
@@ -423,7 +444,7 @@ class CaseMentorService:
             MarketingArtifact.artifact_type.in_(["case_mentor_execution.v1", "case_mentor_answer.v1"]),
             MarketingArtifact.created_at >= func.now() - timedelta(days=1)))
 
-    async def _finish_question(self, actor, run_id, key, token, answer):
+    async def _finish_question(self, actor, run_id, key, token, answer, *, rejected=False):
         async with self.sessions() as session, session.begin():
             await self._source(session, actor, run_id, lock=True)
             saved = await self._artifact(session, run_id, key)
@@ -432,7 +453,7 @@ class CaseMentorService:
             if saved is None or saved.payload_json.get("token") != token or active.get("token") != token:
                 raise ProviderUnavailable()
             payload = dict(saved.payload_json)
-            payload["state"] = "completed" if answer else "unknown"
+            payload["state"] = "completed" if answer else ("rejected" if rejected else "unknown")
             if answer:
                 payload["value"] = answer.model_dump(mode="json")
                 saved.artifact_type = answer.schema_version
@@ -474,12 +495,15 @@ class CaseMentorService:
         except BaseException as exc:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
-            await self._finish_question(actor, run_id, key, token, None)
+            rejected = isinstance(exc, MentorGroundingError)
+            await self._finish_question(actor, run_id, key, token, None, rejected=rejected)
             if isinstance(exc, mentor_structured.InvalidReplyFormat) and self.structured_grounding:
                 log.warning("Case Mentor response rejected at structured_reply_format")
             elif isinstance(exc, mentor_structured.InvalidReplyFormat):
                 log.warning("Case Mentor answer rejected stage=requested_reply_format")
-            if isinstance(exc, (ValidationError, MentorGroundingError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
+            if rejected:
+                raise MentorAnswerRejected() from exc
+            if isinstance(exc, (ValidationError, TimeoutError, asyncio.CancelledError, CopilotAPIError)) or expected_provider_failure(exc):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 raise ProviderUnavailable() from exc

@@ -24,6 +24,7 @@ from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.telegram_brand_selection import selected_brand_provider
 from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
+from app.services.brand_context_scope import excludes_saved_brand
 from app.services.workspace_dialogue import (
     is_document_edit_request, provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
 )
@@ -240,7 +241,7 @@ class CopilotAPIService:
         elif result.kind is ResultKind.DIRECT_RESULT:
             response = dto.DirectResponse(calculation=calculation_presentation(result.direct_result), owned_site=owned)
         elif result.kind is ResultKind.MODULE_RESULT:
-            response = dto.ModuleResponse(result=module_presentation(result.module_result), owned_site=owned)
+            response = dto.ModuleResponse(result=module_presentation(result.module_result, message=payload.message), owned_site=owned)
         elif result.kind is ResultKind.WORKFLOW_STARTED:
             rid = result.workflow.run_id
             response = dto.StartedResponse(run_id=rid, status_url=f"/copilot/runs/{rid}", owned_site=owned)
@@ -262,6 +263,8 @@ class CopilotAPIService:
         if not workspace_dialogue_enabled():
             raise ProviderUnavailable()
         await check_provider_admission()
+        if excludes_saved_brand(payload.message):
+            brand, business_context, dialogue = (), (), ()
         fields = {item.semantic_key: item.fact.value for item in (*business_context, *brand)}
         fields.update({item.semantic_key: item.fact.value for item in (
             entry(key, value) for key, value in payload.context.model_dump(exclude_unset=True).items()

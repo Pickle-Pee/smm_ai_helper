@@ -523,3 +523,27 @@ def test_conversation_callback_keeps_original_user_update_identity(monkeypatch):
 def test_oversized_database_identities_cannot_be_encoded_as_callbacks(public_id):
     with pytest.raises(ValueError):
         nav.pack(public_id)
+
+
+def test_project_mentor_rejection_explains_charge_and_no_retry(monkeypatch):
+    from bot.main import create_dispatcher
+    fake, sent = OfflineProjects(), AsyncMock(return_value=True)
+    fake.active = item()
+
+    async def request(method, path, actor, *, payload=None):
+        if path == "/projects/context/messages":
+            raise backend.RejectedProjectReply()
+        return await fake.request(method, path, actor, payload=payload)
+
+    monkeypatch.setattr(backend, "request", request)
+    monkeypatch.setattr(Bot, "__call__", sent)
+
+    async def check():
+        dp, bot = create_dispatcher(), Bot("123456:offline-token")
+        try:
+            await dp.feed_update(bot, update(1, "Объясни"))
+            assert any("не прошёл проверку" in str(call.args) and "оплачен" in str(call.args)
+                       and "повтора не будет" in str(call.args) for call in sent.call_args_list)
+        finally:
+            await close_dispatcher(dp, bot)
+    asyncio.run(check())

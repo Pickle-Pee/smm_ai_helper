@@ -175,6 +175,58 @@ def test_direct_http_routing_auth_rendering_and_duplicate(monkeypatch):
     asyncio.run(check())
 
 
+def test_ready_copy_is_one_publishable_message_without_repeated_cta(monkeypatch):
+    from app.marketing_copilot.presentation import module_presentation
+    from app.module_registry import ModuleId
+    from tests.test_module_executors import FakeModel, dispatch, request
+
+    def fill(result, data):
+        result["post"] = {"headline": "Новый блокнот", "body": "Для ваших идей. Пишите нам!", "cta": "Пишите нам!"}
+
+    msg = message("Напиши готовый пост. Верни только текст поста.")
+    result = dispatch(request(ModuleId.CREATOR), FakeModel(mutate=fill))
+    assert module_presentation(result).limitations
+    copied = module_presentation(result, message=msg.text)
+    response = dto.ModuleResponse(result=dto.Post.model_validate(copied.model_dump()))
+    api = SimpleNamespace(execute=AsyncMock(return_value=response), saved_execution=AsyncMock(return_value=response))
+    monkeypatch.setattr(flow, "client", api)
+    asyncio.run(flow.receive(msg, context()))
+    assert [c.args[0] for c in msg.answer.call_args_list if "блокнот" in c.args[0]] == [
+        "Новый блокнот\nДля ваших идей. Пишите нам!"]
+    assert text_sent(msg).count("Пишите нам!") == 1 and "post.body" not in text_sent(msg)
+    reopened = message("saved", mid=2)
+    asyncio.run(flow.saved_result(reopened, 123, "key"))
+    assert text_sent(reopened) == "Новый блокнот\nДля ваших идей. Пишите нам!"
+    api.execute.assert_awaited_once()
+
+
+def test_only_ready_copy_keeps_substantive_limitations_visible():
+    from app.marketing_copilot.presentation import module_presentation
+    from app.module_registry import ModuleId
+    from tests.test_module_executors import FakeModel, dispatch, request
+
+    warning = "Перед публикацией нужно получить согласие участников."
+
+    def partial(result, data):
+        result["assumptions"] = ["Срок публикации не согласован."]
+        result["limitations"] = [warning, "В post.body нет второго объявления."]
+
+    result = dispatch(request(ModuleId.CREATOR), FakeModel(mutate=partial))
+    copy = module_presentation(result, message="Верни только готовый текст.")
+    assert warning in copy.limitations
+    text = " ".join(render.module(dto.Post.model_validate(copy.model_dump())))
+    assert "нет второго объявления" in text and "не согласован" in text
+    assert "post.body" not in text
+
+
+def test_strategy_warnings_are_localized_without_technical_names():
+    from app.module_execution.executors.positioning import _SEED_LIMITATIONS, PositioningExecutor
+    for warning in (*_SEED_LIMITATIONS.values(), PositioningExecutor.limitation,
+                    "One or more roadmap weeks are missing the requested measurable checkpoint."):
+        text = render.human(warning)
+        assert "_" not in text and any("а" <= c <= "я" for c in text)
+
+
 def test_post_and_conversation_are_single_results(monkeypatch):
     from bot.handlers import chat
     legacy = AsyncMock()
@@ -1006,4 +1058,22 @@ def test_short_callback_edit_failure_provides_recovery(monkeypatch, name):
             await click(state, msg, "new", "new-after-failure")
             assert (await state.get_data())["copilot_pending"] is None
             assert "Напишите новый запрос" in text_sent(msg)
+    asyncio.run(check())
+
+
+def test_strategy_resource_clarification_keeps_brief_and_all_required_fields(monkeypatch):
+    api = SimpleNamespace(execute=AsyncMock(side_effect=[dto.NeedsInputResponse(
+        code="strategy_resources_unclear", alternatives=[["strategy_budget", "strategy_booking_capacity"]],
+        actions=["Бюджет?", "Свободные окна?"]), started()]))
+    monkeypatch.setattr(flow, "client", api)
+
+    async def check():
+        state, msg = context(), message("Составь стратегию на 5 недель для школы, только органика.")
+        await flow.receive(msg, state)
+        clarification = message("Бюджет 0 ₽. Свободно 3 окна в неделю.", mid=2)
+        await flow.receive(clarification, state)
+        first, second = [call.args[1] for call in api.execute.call_args_list]
+        assert first.request_key == second.request_key
+        assert first.message in second.message and second.message.endswith(clarification.text)
+        assert "ИЛИ" not in text_sent(msg)
     asyncio.run(check())

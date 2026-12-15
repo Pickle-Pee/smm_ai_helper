@@ -13,3 +13,18 @@ Every new POST reserves its ceiling in a committed database transaction. A defin
 For unresolved reservations, reconcile with authorized provider usage or invoice records before changing local counters. Pause provider dispatch and take the budget row lock before applying accounting adjustments. Update both the reservation and aggregate totals within one reviewed transaction. Provide the incident or billing evidence in the protected operations record. A measured charge above its reserve halts further spending.
 
 After a database restore the offline recovery command blocks the production envelope. Reconcile all post-snapshot provider activity and the former spending balance against the protected external records before reopening. Preserve the existing Redis staging ledger and its disposition separately.
+
+## Image receipts and recovery (UAT-BUG-006)
+
+A successful single-image envelope may return the requested alias, its exact
+ISO calendar date snapshot or no model field. The local estimate uses the
+reserved ceiling. Other model IDs, malformed envelopes and ambiguous failures
+keep their holds. This is separate from verifying the downloaded bytes.
+
+The transport records the call ID, sanitized provider ID and model, HTTP status,
+item count, available token counts and settlement state without prompts or image
+bytes. On local timeout or SQL failure it retries the transaction once with the
+same call ID. The budget lock and charged field fence concurrent settlement,
+including when a commit acknowledgement was lost. This does not repeat the POST.
+For missing or unconfirmed writes, reconcile using the protected receipt and
+ledger procedure above. Successful delivery alone cannot resolve an old hold.

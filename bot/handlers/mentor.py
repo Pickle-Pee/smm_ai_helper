@@ -163,6 +163,8 @@ async def question(message: types.Message, state: FSMContext):
                 or not isinstance(paragraphs, list) or not paragraphs or not all(isinstance(p, str) for p in paragraphs)):
             raise ValueError()
         await send_text(message, "\n\n".join(paragraphs))
+    except backend.RejectedProjectReply as exc:
+        await send_text(message, exc.hint)
     except (backend.BackendError, KeyError, TypeError, ValueError):
         await send_text(message, "Не удалось подтвердить ответ. Он мог сохраниться: проверьте /case_history. "
                         "При неизвестном исходе этот запрос автоматически не запускается повторно. "

@@ -202,14 +202,16 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         if not (facts_for(facts, "product_or_category") or facts_for(facts, "product")):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT,
                            "Supply product_or_category")
-        source_facts = facts_for(facts, "market_sources")
+        source_facts = (*facts_for(facts, "market_sources"), *facts_for(facts, "inline_market_excerpts"))
         targets = facts_for(facts, "market_source_urls")
         evidence = list(first_party_evidence(request, tuple(f for f in facts if f not in (*source_facts, *targets))))
         try:
+            total_rows = 0
             for fact in source_facts:
                 rows = plain(fact.value)
-                if not isinstance(rows, list) or not 1 <= len(rows) <= 8:
+                if not isinstance(rows, list) or not rows or total_rows + len(rows) > 8:
                     raise ValueError("Supply one to eight source records")
+                total_rows += len(rows)
                 for index, row in enumerate(rows):
                     source = SuppliedMarketSource.model_validate(row)
                     evidence.append(LocalEvidence(EvidenceRecord(

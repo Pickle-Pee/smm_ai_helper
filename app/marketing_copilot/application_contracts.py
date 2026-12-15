@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from app.marketing_orchestrator import UpstreamFinding
+from app.marketing_tools.observed_metrics import ObservedMetrics
 from app.marketing_tools import FunnelInput, FunnelOutput
 from app.module_execution import ModuleExecutionResult
 from app.module_registry import ToolCapability
@@ -120,7 +121,7 @@ class CopilotExecutionResult:
     execution_id: str
     decision: ExecutionDecision
     kind: ResultKind
-    direct_result: FunnelOutput | None = None
+    direct_result: FunnelOutput | ObservedMetrics | None = None
     module_result: ModuleExecutionResult | None = None
     workflow: WorkflowStarted | None = None
     clarification: Clarification | None = None
@@ -133,9 +134,9 @@ class CopilotExecutionResult:
             raise CopilotContractError("Typed decision and result kind required")
         ExecutionDecision.model_validate(self.decision)
         fields = (self.direct_result, self.module_result, self.workflow, self.clarification)
-        types = (FunnelOutput, ModuleExecutionResult, WorkflowStarted, Clarification)
+        types = ((FunnelOutput, ObservedMetrics), (ModuleExecutionResult,), (WorkflowStarted,), (Clarification,))
         for value, cls in zip(fields, types):
-            if value is not None and type(value) is not cls:
+            if value is not None and type(value) not in cls:
                 raise CopilotContractError("Incorrect result payload type")
         expected = {
             ResultKind.DIRECT_RESULT: 0, ResultKind.MODULE_RESULT: 1,

@@ -15,7 +15,7 @@ from app.llm import monetary_guard, usage_observer
 from app.llm.provider_admission import check_provider_admission
 from app.llm.provider_payload import reject_service_credentials
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
-from app.llm.telemetry import correlation_fields, safe_provider_id
+from app.llm.telemetry import correlation_fields, safe_label, safe_provider_id
 from app.services.safe_http import fetch_public
 
 log = logging.getLogger(__name__)
@@ -83,8 +83,20 @@ async def _observed_image_post(model, send, *, spend_payload=None):
                 data = None
             outcome = "unknown" if status is None or status == 408 or status >= 500 else (
                 "success" if response.is_success else "http_error")
+            if outcome == "success" and not monetary_guard.confirmed_image(model, data):
+                outcome = "unknown"
             if spend_reserved:
-                await monetary_guard.settle(call_id, status, data, sent=sent)
+                settlement = await monetary_guard.settle(call_id, status, data, sent=sent)
+                images = data.get("data") if isinstance(data, dict) else None
+                actual = data.get("model") if isinstance(data, dict) else None
+                usage = data.get("usage") if isinstance(data, dict) else None
+                counters = {key: usage[key] for key in ("input_tokens", "output_tokens")
+                            if isinstance(usage, dict) and type(usage.get(key)) is int and usage[key] >= 0}
+                request_id = response.headers.get("x-request-id") if response is not None else None
+                log.info("Provider image call_id=%s sent=%s status=%s request_id=%s actual_model=%s outcome=%s "
+                         "items=%s usage=%s settlement=%s", call_id, sent, status,
+                         safe_provider_id(request_id, "request"), safe_label(actual), outcome,
+                         len(images) if isinstance(images, list) else None, counters, settlement)
             if observed:
                 await usage_observer.finished(call_id, status, data, sent=sent, outcome=outcome)
 

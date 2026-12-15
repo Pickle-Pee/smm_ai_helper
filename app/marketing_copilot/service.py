@@ -16,6 +16,7 @@ from app.marketing_orchestrator.strategy import (
     explicitly_requests_market_research, explicitly_requests_researched_strategy, external_research_nodes,
 )
 from app.marketing_tools import ToolInputNeeded
+from app.marketing_tools.observed_metrics import ObservationsNeeded
 from app.module_execution import ModuleExecutionRequest
 from app.module_execution.acceptance import fully_accepted
 from app.module_registry import ModuleId, ModuleResultStatus
@@ -24,6 +25,7 @@ from app.services.safe_http import UnsafeURL
 from .application_contracts import (
     Clarification, CopilotExecutionResult, CopilotRequest, ResultKind, WorkflowStarted,
 )
+from .market_request import market_entries, market_request
 from .orchestrator_adapter import explicit_calendar_weeks
 from .context_resolver import ContextEntry
 from .context_projection import InterpretedRequest, merge_projected_context, validate_interpreted_request
@@ -62,7 +64,7 @@ class MarketingCopilotService:
         interpreted = validate_interpreted_request(interpreted, request.message)
         intent = interpreted.intent
         if (
-            intent.kind in {IntentKind.MARKETING_STRATEGY, IntentKind.COMPETITOR_ANALYSIS,
+            intent.kind in {IntentKind.MARKETING_STRATEGY, IntentKind.MARKET_ANALYSIS, IntentKind.COMPETITOR_ANALYSIS,
                             IntentKind.COMPARATIVE_POSITIONING}
             and explicitly_requests_researched_strategy(request.message)
         ):
@@ -72,6 +74,12 @@ class MarketingCopilotService:
         entries = list(merge_projected_context(
             source_entries(request.current_request), interpreted.projection, request.message,
             request_scoped=frozenset(entry.semantic_key for entry in request.owned_site_context)))
+        if (intent.kind is IntentKind.COMPETITOR_ANALYSIS and market_request(request.message)
+                and not any(e.semantic_key in {"competitor_urls", "competitor_or_category_scope"} and e.fact.value
+                            for e in entries)):
+            intent = intent.model_copy(update={"kind": IntentKind.MARKET_ANALYSIS})
+        if intent.kind is IntentKind.MARKET_ANALYSIS:
+            market_entries(request.message, entries)
         # Only literal request references, verified by the interpreter, enter as targets.
         # Existing explicit entries (including empty masks) retain precedence.
         # An owned-source declaration requires explicitly scoped competitor context;
@@ -124,13 +132,26 @@ class MarketingCopilotService:
         if decision.mode is ExecutionMode.DIRECT_TOOL:
             tool = self.tools.resolve(decision.tool_key)
             try:
-                inputs = request.calculation if request.calculation is not None else tool.parse(request.message)
-                output = tool.execute(inputs)
+                output = (tool.execute(request.calculation) if request.calculation is not None
+                          else tool.calculate_message(request.message))
+            except ObservationsNeeded as exc:
+                return needs("observed_metrics_incomplete", ((exc.field,),))
             except ToolInputNeeded as exc:
                 return needs(exc.code, exc.alternatives)
             except ValidationError:
                 return needs("invalid_calculation_range", (("valid_numeric_parameters",),))
             return result(ResultKind.DIRECT_RESULT, direct_result=output)
+
+        if decision.module_id is ModuleId.COPY_EDITOR:
+            return needs("original_text_required", (("original_text",),))
+        if decision.module_id is ModuleId.MARKET_ANALYSIS:
+            known = {fact.input_key.value if fact.input_key else fact.label
+                     for fact in (*context.known_facts, *context.project_context)}
+            if not known.intersection({"product", "product_or_category"}):
+                return needs("market_category_required", (("product_or_category",),))
+            if intent.external_evidence_required and not known.intersection(
+                    {"market_source_urls", "market_sources", "inline_market_excerpts"}):
+                return needs("external_evidence_required", (("market_research_source",),))
 
         strategy_evidence = None
         if decision.scenario_key == STRATEGY_SCENARIO:
@@ -139,7 +160,7 @@ class MarketingCopilotService:
                 if strategy_evidence.missing:
                     fields = tuple(f"strategy_{field}" for field in strategy_evidence.missing)
                     return needs("strategy_resources_unclear", (fields,), strategy_evidence.questions)
-            duration = explicit_calendar_weeks(intent)
+            duration = explicit_calendar_weeks(decision.intent)
             if duration is not None and not 1 <= duration <= 12:
                 return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
         interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,

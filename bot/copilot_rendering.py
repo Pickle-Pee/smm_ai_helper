@@ -1,4 +1,6 @@
 """Deterministic Russian presentation of the public HTTP contract, plain text only."""
+import re
+
 from bot import copilot_contracts as dto
 
 STRATEGY_NOTICE = ("Стратегические выводы ниже — рабочие гипотезы и рекомендации; "
@@ -36,6 +38,12 @@ FIELDS = {
     "up_to_three_valid_competitor_urls": "Пришлите до трёх ссылок на конкурентов и укажите их роли кнопками.",
     "external_research_source": "Пришлите ссылку на конкурента или источник о рынке и выберите её роль кнопкой.",
     "market_research_source": "Пришлите источник о рынке и выберите его роль кнопкой.",
+    "positive_denominator": "Деление на ноль невозможно. Укажите ненулевое исходное количество.",
+    "conversion_base": "Укажите исходное число обращений или посетителей той же группы.",
+    "cohort_counts": "Укажите точные числа для каждого этапа и периода отдельно, без диапазонов.",
+    "original_text": "Пришлите исходный текст вместе с пожеланиями к правке.",
+    "observed_count": "Сколько целевых действий получено за тот же период?",
+    "observed_spend": "Укажите сумму расходов и валюту за тот же период.",
     "budget": "Какой бюджет?",
     "cpl": "Какова стоимость одного лида?",
     "cpc": "Какова стоимость одного клика?",
@@ -55,6 +63,16 @@ BLOCKED_CONTEXT_MESSAGES = {
 
 
 TRANSLATIONS = {
+    "customer_job_or_need was not supplied; customer job and demand context are hypotheses requiring validation.":
+        "Задача клиента не указана. Предположения о потребности и ситуации спроса нужно проверить.",
+    "relevant_alternative was not supplied; category, frame of reference and points of parity are hypotheses requiring validation.":
+        "Альтернатива не указана. Категорию, критерии сравнения и общие свойства предложений нужно проверить.",
+    "Positioning uses supplied product truth and optional predecessor claims; uniqueness and customer response require validation.":
+        "Позиционирование основано на предоставленных сведениях. Уникальность и реакцию клиентов нужно проверить.",
+    "Validate working strategic hypotheses before treating them as confirmed conclusions.":
+        "Проверьте рабочие гипотезы стратегии, прежде чем делать выводы.",
+    "One or more roadmap weeks are missing the requested measurable checkpoint.":
+        "Для части недель не указано, как измерить результат.",
     "Additional context or an accessible source is required.": "Нужны дополнительные сведения или доступный источник.",
     "Review the supplied context and sources, then submit a new request key.": "Проверьте сведения и источники, затем начните новый запрос: /new",
     "Market research was not supplied.": "Источники исследования рынка не предоставлены.",
@@ -92,7 +110,14 @@ def limits(values):
     return ["⚠ Ограничения\n" + bullets(values)] if values else []
 
 
-def calculation(value: dto.Calculation) -> list[str]:
+def calculation(value: dto.Calculation | dto.ObservedCalculation) -> list[str]:
+    if isinstance(value, dto.ObservedCalculation):
+        if value.table:
+            rows = ["Показатель | Расчёт", "--- | ---"]
+            rows.extend(f"{label} | {answer}" for label, answer in value.outputs.items())
+        else:
+            rows = [f"{label}: {answer}" for label, answer in value.outputs.items()]
+        return ["\n".join(rows)]
     labels = dict(budget="Бюджет", cpc="Стоимость клика", cpl="Стоимость лида", traffic="Посещения",
         conversion_rate_percent="Конверсия, %", required_leads="Нужно лидов", clicks="Клики", leads="Лиды",
         required_traffic="Нужное число посещений", required_budget="Нужный бюджет")
@@ -109,7 +134,13 @@ def calculation(value: dto.Calculation) -> list[str]:
 
 def module(value: dto.Post | dto.Findings) -> list[str]:
     if isinstance(value, dto.Post):
-        cta = ["Призыв к действию\n" + value.cta] if value.cta.strip() else []
+        cta_text = value.cta.strip()
+        ending = cta_text.rstrip(" .!?…")
+        if ending and re.search(rf"(?<!\w){re.escape(ending)}[ .!?…]*$", value.body, re.I):
+            cta_text = ""
+        if not value.limitations:
+            return ["\n".join(part for part in (value.headline, value.body, cta_text) if part.strip())]
+        cta = ["Призыв к действию\n" + cta_text] if cta_text else []
         return [value.headline, value.body, *cta] + limits(value.limitations)
     messages = [{"competitor_analysis": "Анализ конкурента", "market_analysis": "Анализ рынка",
                  "positioning": "Позиционирование"}[value.kind]]

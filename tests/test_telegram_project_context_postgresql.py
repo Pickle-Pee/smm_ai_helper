@@ -109,3 +109,61 @@ def test_graph_switch_restart_replays_and_preserves_mentor_feedback(mvp_database
             await client.aclose()
             await remove_actor(mvp_database, actor)
     asyncio.run(exercise())
+
+
+def test_mentor_production_defaults_and_recovery_from_interrupted_project_save(mvp_database, monkeypatch):
+    from app.config import Settings
+    from app.models import ProjectDiscussionTurn
+    from app.services.project_context_service import ProjectContextService
+    from app.services.project_history_service import ProjectHistoryService
+    from app.marketing_copilot.api_errors import ProviderUnavailable
+    import pytest
+
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "api-test")
+    defaults = Settings.model_construct(DEPLOYMENT_ENV="production")
+    assert defaults.COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED
+    assert not Settings.model_construct(DEPLOYMENT_ENV="production",
+        COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED=False).COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED
+    monkeypatch.setattr(settings, "COPILOT_MENTOR_STRUCTURED_GROUNDING_ENABLED", True)
+    calls = []
+
+    async def model(**kwargs):
+        calls.append(kwargs)
+        if len(calls) > 1:
+            raise TimeoutError()
+        records = json.loads(kwargs["text"])["quantity_evidence"]
+        record = next(r for r in records if "7 заказов" in r["text"] and "стратегии" in r["source"])
+        return json.dumps({"focus": "evidence", "blocks": [
+            {"text": None, "evidence_id": record["evidence_id"]},
+            {"text": "Разделите число заказов на число обращений за тот же период.", "evidence_id": None}]})
+
+    async def exercise():
+        actor = int(uuid.uuid4().hex[:12], 16)
+        api = configured(mvp_database, IntentKind.MARKETING_STRATEGY,
+                         module_model=StrategyModel(use_parents=True), mentor_model=model)
+        history = ProjectHistoryService(mvp_database, graph_reader=api.reader, mentor=api.mentor)
+        service = ProjectContextService(mvp_database, history, mentor=api.mentor)
+        try:
+            rid = await completed_case(mvp_database, api, actor, product_truth="Цель из брифа — 7 заказов в неделю.")
+            await service.switch(actor, actor, 0, "g:" + rid)
+            key = f"tg:{actor}:{actor}:51"
+            args = actor, actor, 1, key, "Откуда ориентир в 7 заказов? Как считать конверсию?"
+            service._finish = AsyncMock(side_effect=RuntimeError("interrupted"))
+            with pytest.raises(RuntimeError, match="interrupted"):
+                await service.message(*args)
+            fresh = ProjectContextService(mvp_database, history, mentor=api.mentor)
+            restored = await fresh.message(*args)
+            assert "7 заказов в неделю" in restored["reply"] and "Разделите" in restored["reply"]
+            assert await fresh.message(*args) == restored
+            assert len(calls) == 1
+            async with mvp_database() as db:
+                row = await db.scalar(select(ProjectDiscussionTurn).where(ProjectDiscussionTurn.request_key == key))
+                assert row.status == "completed" and row.reply == restored["reply"]
+            for _ in range(2):
+                with pytest.raises(ProviderUnavailable):
+                    await fresh.message(actor, actor, 1, key + "2", "Предложи альтернативу.")
+            assert len(calls) == 2
+        finally:
+            await remove_actor(mvp_database, actor)
+
+    asyncio.run(exercise())
