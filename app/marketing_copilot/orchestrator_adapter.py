@@ -54,7 +54,11 @@ def _copy_requirements(message):
 def explicit_calendar_weeks(intent):
     """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
     weeks = parse_calendar_weeks(intent.calendar_horizon)
-    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
+    if weeks is None or weeks == parse_calendar_weeks(intent.requested_output):
+        return weeks
+    from .execution_policy import requested_calendar_duration
+    explicit = requested_calendar_duration(intent.requested_output)
+    return weeks if explicit and weeks == parse_calendar_weeks(explicit) else None
 
 
 class OrchestratorAdapter:

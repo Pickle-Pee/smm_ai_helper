@@ -20,6 +20,9 @@ from tests.test_strategy_builder import strategy_context, strategy_executors
 
 @pytest.mark.parametrize("kind", [IntentKind.POSITIONING, IntentKind.MARKETING_STRATEGY, IntentKind.POST_GENERATION])
 @pytest.mark.parametrize("request_text, weeks", [
+    ("Сделай позиционирование и контент-план на 2 недели.", 2),
+    ("Пожалуйста, подготовьте позиционирование и контент-план на 2 недели.", 2),
+    ("Please create positioning and a content calendar for five weeks.", 5),
     ("Напиши позиционирование мастерской и контент-план на 2 недели.", 2),
     ("Create positioning for the studio and a content calendar for five weeks.", 5),
     ("Составь календарь публикаций на три недели и позиционирование бренда.", 3),
@@ -73,4 +76,12 @@ def test_standalone_positioning_and_missing_strategy_inputs_keep_their_own_gates
 def test_recovered_explicit_calendar_cannot_bypass_horizon_limit():
     result = run(service(IntentKind.POSITIONING), "Составь позиционирование и контент-план на 15 недель.")
     assert result.kind is ResultKind.NEEDS_INPUT
+    assert result.clarification.code == "invalid_calendar_horizon"
+
+
+def test_a_separate_baseline_duration_does_not_hide_an_invalid_calendar():
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(IntentKind.POSITIONING, requested_output="Позиционирование по данным за 4 недели"),
+        module_model=None)
+    result = run(svc, "Составь позиционирование и контент-план на 15 недель.")
     assert result.clarification.code == "invalid_calendar_horizon"
