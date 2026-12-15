@@ -19,11 +19,23 @@ def message_fingerprint(message: str) -> str:
 
 def validate_interpretation(raw, message: str) -> InterpretedRequest:
     """JSON hydration retains strict enum/tuple parsing and all grounding checks."""
+    # The rollback classifier must not advertise or dispatch market analysis.
+    # Preserve the stored revision, including source grounding, for a later upgrade.
+    intent = raw.get("intent") if isinstance(raw, dict) else None
+    market = isinstance(intent, dict) and intent.get("kind") == "MARKET_ANALYSIS"
+    if market:
+        raw = {**raw, "intent": {**intent, "kind": "UNSUPPORTED"}}
     try:
         result = InterpretedRequest.model_validate_json(json.dumps(raw, allow_nan=False))
         validate_interpreted_request(result, message)
     except (ValidationError, ValueError, TypeError, RecursionError) as exc:
         raise CopilotContractError("Invalid persisted marketing interpretation") from exc
+    if market:
+        # Keep the more restrictive evidence gate in memory only. This prevents
+        # Workspace follow-ups and short-format questions from delegating to chat.
+        result = result.model_copy(update={
+            "intent": result.intent.model_copy(update={"external_evidence_required": True})
+        })
     return result
 
 
