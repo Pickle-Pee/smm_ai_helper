@@ -389,7 +389,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         audience_sources,
                     ),
                 })
-            if statement_version in (7, 8) and not has_need:
+            if statement_version == 7 and not has_need:
                 proposed["value_proposition"] = (
                     f"Гипотеза ценности для аудитории {audience_quote}: предложение может подойти "
                     "для задачи, которую человек назовёт сам. В беседе попросить назвать задачу и проверить, "
@@ -398,8 +398,18 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 )
             elif statement_version == 8:
                 need = f" Задача аудитории — {_quoted(audience_need[1])}." if situation else ""
+                if not has_need:
+                    need = " В беседе попросить назвать задачу и проверить, важна ли эта выгода."
+                benefit = _offer_benefit(product)
+                proposed["positioning_statement"] = (
+                    f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                    f"Гипотеза причины выбора — возможность {benefit}.{need} "
+                    "Проверить в беседе, какое из указанных условий важно при выборе "
+                    "и чего человеку не хватает в нынешнем решении.",
+                    statement_sources,
+                )
                 proposed["value_proposition"] = (
-                    f"Гипотеза ценности для аудитории {audience_quote} — {_offer_benefit(product)}."
+                    f"Гипотеза ценности для аудитории {audience_quote} — {benefit}."
                     f"{need} Описание владельца: {offer_quote}",
                     statement_sources,
                 )

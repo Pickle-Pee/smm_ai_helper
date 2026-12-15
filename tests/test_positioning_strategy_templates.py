@@ -477,10 +477,43 @@ def test_distinct_need_is_preserved_and_schedule_value_is_not_inferred(offer):
     assert value["required_source_ids"] == sorted(evidence)
 
 
-def test_new_value_hypothesis_preserves_existing_choices_without_authorized_need():
+def test_new_value_hypothesis_does_not_invent_or_bind_an_unauthorized_need():
     offer = "Вечерние экскурсии по предварительной записи."
     evidence = choice_evidence(truth=offer, product=offer, audience="Путешественники")
     for need in (None, "Уточнить условия\nЦель недоступна"):
         if need:
             evidence["evd_need"] = {"role": "customer_need", "text": need}
-        assert bound_offer_choices(evidence, statement_version=8) == bound_offer_choices(evidence, statement_version=7)
+        previous = bound_offer_choices(evidence, statement_version=7)
+        current = bound_offer_choices(evidence, statement_version=8)
+        assert current["value_proposition"]["required_source_ids"] == previous["value_proposition"]["required_source_ids"]
+        assert "Цель недоступна" not in current["value_proposition"]["text"]
+        assert previous["value_proposition"] in build_strategy_choices(evidence, bound_offer=True)["value_proposition"]
+
+
+@pytest.mark.parametrize("offer,need", [
+    ("Абонемент в мастерскую по предварительной записи.", "планирующие занятия"),
+    ("Практикум для начинающих с обратной связью.", "осваивающие новое направление"),
+])
+def test_positioning_statement_gives_a_reason_to_compare_without_claiming_superiority(offer, need):
+    audience = f"Взрослые, {need}"
+    evidence = choice_evidence(truth=offer, product=offer, audience=audience)
+    evidence["evd_need"] = {"role": "customer_need", "text": need}
+    row, = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)["positioning_statement"]
+    assert "указанная возможность подходит для задачи аудитории" not in row["text"]
+    assert row["text"].count(need) == 1
+    assert f"«{offer}»" in row["text"] and "Гипотеза" in row["text"]
+    assert "нынешн" in row["text"] and "услови" in row["text"]
+    assert row["required_source_ids"] == sorted(evidence)
+    assert row in build_strategy_choices(evidence, bound_offer=True)["positioning_statement"]
+
+
+@pytest.mark.parametrize("offer", [
+    "Проверка документов и консультация по результатам.",
+    "Сопровождение поездок по предварительной записи.",
+])
+def test_unstated_need_uses_conditional_benefit_without_presuming_customer_task(offer):
+    evidence = choice_evidence(truth=offer, product=offer, audience="Специалисты отделов закупок")
+    choice, = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)["value_proposition"]
+    assert "предложение может подойти для задачи" not in choice["text"]
+    assert "Гипотеза" in choice["text"] and "попросить назвать задачу" in choice["text"]
+    assert f"«{offer}»" in choice["text"] and choice["required_source_ids"] == sorted(evidence)
