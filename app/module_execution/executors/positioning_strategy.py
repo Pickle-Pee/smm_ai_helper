@@ -205,7 +205,27 @@ BOUND_OFFER_OUTPUTS = frozenset({
     "message_hierarchy", "positioning_statement", "value_proposition", "differentiation",
     "points_of_difference", "USP_directions", "category", "points_of_parity",
 })
-CURRENT_BOUND_OFFER_VERSION = 7
+CURRENT_BOUND_OFFER_VERSION = 8
+
+# Pick a prospective benefit only from an explicit scheduling condition in
+# the approved offer. Never infer availability or quote a term in isolation.
+_SCHEDULED_OFFER = re.compile(
+    r"\b(?:по (?:предварительной записи|расписанию)|время по договор[её]нности"
+    r"|(?:при[её]м|визит|обслуживание|консультаци[яи]|съ[её]мка|гигиена|заняти[ея]) (?:только )?по записи"
+    r"|by (?:prior )?appointment(?: only)?|by reservation)\s*[.!]?\s*$", re.I,
+)
+_NEGATED_TERMS = re.compile(r"\b(?:не|нет|без|no|not|without|never)\b", re.I)
+
+
+def _offer_benefit(offer):
+    if _SCHEDULED_OFFER.search(offer) and not _NEGATED_TERMS.search(offer):
+        return "заранее выделить время в расписании и снизить риск накладок с другими делами"
+    return "сэкономить время на поиске, заранее определив, что можно получить здесь и что понадобится отдельно"
+
+
+def _contains_need(audience, need):
+    phrase = need.strip().removesuffix(".").rstrip()
+    return bool(phrase and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", audience, re.I))
 
 
 def _numbered_positioning_choice(identity, truth, audience):
@@ -240,7 +260,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
     from .positioning_assurance import has_product_assurance
 
     if product != truth[1]:
-        if statement_version in (3, 4, 5, 6, 7):
+        if statement_version in (3, 4, 5, 6, 7, 8):
             return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
@@ -299,10 +319,14 @@ def bound_offer_choices(evidence, *, statement_version=3):
                 statement_sources,
             ),
         }
-        if statement_version in (4, 5, 6, 7):
+        if statement_version in (4, 5, 6, 7, 8):
             # Quote the complete approved offer. A comparison axis describes what
             # to compare, and says nothing about the actual alternative.
-            situation = f" в ситуации {_quoted(audience_need[1])}" if len(statement_sources) > len(audience_sources) else ""
+            has_need = len(statement_sources) > len(audience_sources)
+            situation = f" в ситуации {_quoted(audience_need[1])}" if has_need else ""
+            if statement_version == 8 and situation and _contains_need(audience[1], audience_need[1]):
+                # The full audience quotation already cites this need. Retain both source bindings.
+                situation = ""
             proposed.update({
                 "positioning_statement": (
                     f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
@@ -327,7 +351,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                     audience_sources,
                 ),
             })
-            if statement_version in (5, 6, 7):
+            if statement_version in (5, 6, 7, 8):
                 proposed.update({
                     "value_proposition": (
                         f"Предлагаемая ценность для аудитории {audience_quote} — выбрать предложение, "
@@ -349,7 +373,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         audience_sources,
                     ),
                 })
-            if statement_version in (6, 7):
+            if statement_version in (6, 7, 8):
                 proposed.update({
                     "positioning_statement": (
                         f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
@@ -366,12 +390,29 @@ def bound_offer_choices(evidence, *, statement_version=3):
                         audience_sources,
                     ),
                 })
-            if statement_version == 7 and not situation:
+            if statement_version == 7 and not has_need:
                 proposed["value_proposition"] = (
                     f"Гипотеза ценности для аудитории {audience_quote}: предложение может подойти "
                     "для задачи, которую человек назовёт сам. В беседе попросить назвать задачу и проверить, "
                     f"помогает ли приведённое описание решить, стоит ли обратиться. Описание владельца: {offer_quote}",
                     audience_sources,
+                )
+            elif statement_version == 8:
+                need = f" Задача аудитории — {_quoted(audience_need[1])}." if situation else ""
+                if not has_need:
+                    need = " В беседе попросить назвать задачу и проверить, важна ли эта выгода."
+                benefit = _offer_benefit(product)
+                proposed["positioning_statement"] = (
+                    f"Рабочее позиционирование для аудитории {audience_quote} — {offer_quote} "
+                    f"Гипотеза причины выбора — возможность {benefit}.{need} "
+                    "Проверить в беседе, какое из указанных условий важно при выборе "
+                    "и чего человеку не хватает в нынешнем решении.",
+                    statement_sources,
+                )
+                proposed["value_proposition"] = (
+                    f"Гипотеза ценности для аудитории {audience_quote} — {benefit}."
+                    f"{need} Описание владельца: {offer_quote}",
+                    statement_sources,
                 )
             return {name: {"text": value, "required_source_ids": sorted(source_ids)}
                     for name, (value, source_ids) in proposed.items() if len(value) <= 4000}
