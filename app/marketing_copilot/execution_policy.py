@@ -29,7 +29,7 @@ _CALENDAR = re.compile(
     r"(?:content|publication|editorial) (?:calendar|schedule|plan))\b", re.I)
 _DELIVERABLE = rf"(?:позиционирование|positioning|{_CALENDAR.pattern})\b"
 _COMPOSITE_REQUEST = re.compile(
-    rf"(?:^|[.!?;\n])\s*(?:(?:напиши|предложи|сформулируй|подготовь|составь|разработай|дай)(?:те)?|"
+    rf"(?:^|[.!?;\n])\s*(?:(?:пожалуйста|please),?\s+)?(?:(?:сделай|напиши|предложи|сформулируй|подготовь|составь|разработай|дай)(?:те)?|"
     rf"write|prepare|develop|draft|propose|create)\s+(?:a\s+)?({_DELIVERABLE}[^.!?;\n]{{0,300}})(?=[.!?;\n]|$)",
     re.I,
 )
@@ -45,6 +45,12 @@ _EDIT_SOURCE = re.compile(
 _CONCEPT = re.compile(r"(?:^|[.!?]\s+)(?:why|what (?:is|are)|how (?:does|do)|зачем|почему)\s+[^?]{1,250}\?", re.I)
 _MISSING_NUMBER = re.compile(r"\b(?:which|what)\s+(?:number|value|count)\s+is\s+missing\b|"
                              r"какого (?:числа|значения) не хватает", re.I)
+
+
+def requested_calendar_duration(text):
+    """Only a duration attached to the calendar can disambiguate other time spans."""
+    durations = {match[1].casefold() for match in _CALENDAR_DURATION.finditer(text)}
+    return next(iter(durations)) if len(durations) == 1 else None
 
 
 def _composite_calendar(intent, message):
@@ -64,9 +70,9 @@ def _composite_calendar(intent, message):
     update = {"kind": IntentKind.MARKETING_STRATEGY}
     if literal not in intent.requested_output and len(intent.requested_output) + len(literal) < 2000:
         update["requested_output"] = intent.requested_output + "\n" + literal
-    durations = [match[1] for match in _CALENDAR_DURATION.finditer(literal)]
-    if not intent.calendar_horizon and len(durations) == 1 and parse_calendar_weeks(durations[0]) is not None:
-        update["calendar_horizon"] = durations[0]
+    duration = requested_calendar_duration(literal)
+    if duration and parse_calendar_weeks(duration) is not None:
+        update["calendar_horizon"] = duration
     return MarketingIntent.model_validate({**intent.model_dump(), **update})
 
 
