@@ -247,10 +247,10 @@ def test_chat_sends_every_returned_image_and_continues_after_delivery_failure(mo
     fetch = AsyncMock(side_effect=[BackendError("failed"), b"two", b"three", b"four"])
     monkeypatch.setattr(chat, "fetch_image", fetch)
     msg = message()
-    msg.answer_photo = AsyncMock()
+    msg.answer_document = AsyncMock()
     asyncio.run(chat._send_images_from_response(msg, {"images": [{"url": f"/images/{i}.png"} for i in range(4)]}, actor_id=123))
     assert fetch.await_count == 4
-    assert msg.answer_photo.await_count == 3
+    assert msg.answer_document.await_count == 3
     assert "Не удалось доставить" in msg.answer.call_args.args[0]
 
 
@@ -269,13 +269,13 @@ def test_image_handoff_uses_stable_request_and_resets_fsm(monkeypatch, lost_resp
     patch_http(monkeypatch, respond)
     async def check():
         fsm, msg = context(), message("-")
-        msg.answer_photo = AsyncMock()
+        msg.answer_document = AsyncMock()
         await fsm.update_data(image_payload={"platform": "telegram", "message": "Synthetic banner"})
         await agent_flow.image_overlay(msg, fsm)
         assert await fsm.get_state() is None
         assert calls == [("/workflows/image", {"platform": "telegram", "message": "Synthetic banner",
                                               "request_key": "tg:123:123:1"})]
-        msg.answer_photo.assert_not_awaited()
+        msg.answer_document.assert_not_awaited()
         expected = "проверьте /runs перед повтором" if lost_response else "/status " + "a" * 32
         assert expected in msg.answer.call_args.args[0]
         # Completion preserves deduplication before routing back to generic chat.

@@ -3,6 +3,7 @@ import re
 
 import httpx
 from aiogram import F, Router, types
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 
 from app.config import settings
@@ -144,6 +145,10 @@ async def saved_run(message: types.Message):
                 for image in artifact["images"]:
                     async with httpx.AsyncClient(timeout=20) as client:
                         content = await backend.fetch_image(client, image["url"], message.from_user.id)
-                    await message.answer_photo(types.BufferedInputFile(content, filename="creative.png"))
+                    try:
+                        await message.answer_document(types.BufferedInputFile(content, filename="creative.png"))
+                    except TelegramAPIError:
+                        await message.answer(f"Не удалось подтвердить доставку файла. Повторите /result {run_id} "
+                                             "для скачивания без новой генерации.")
     except (backend.BackendError, httpx.HTTPError):
         await message.answer("Не удалось получить сохранённый результат. Повторите команду позже.")

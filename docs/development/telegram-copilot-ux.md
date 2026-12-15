@@ -293,3 +293,13 @@ commercial evidence. When the owner asks for ready copy only, the accepted
 receipt contains publishable text without explanatory notes. Reopening it
 uses the same presentation. Graph limitations and failure states remain
 visible. These changes do not migrate existing receipts.
+
+## Saved images (UAT-BUG-005)
+
+Telegram receives the original stored creative as a PNG document on initial
+delivery, in chat and through /result. This is the final composed asset at
+the selected dimensions. Telegram photo compression previously changed it
+into a JPEG. The bot checks the private actor-bound response, size, MIME
+and PNG integrity before uploading the same bytes. Reopening uses GET only.
+Older photo messages remain unchanged. Owners can use /result while the
+original file is retained.
