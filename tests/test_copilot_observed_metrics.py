@@ -80,3 +80,36 @@ def test_no_cross_cohort_or_undefined_value(message):
     result = run(service(IntentKind.LEAD_FUNNEL_CALCULATION), message)
     assert result.kind is ResultKind.NEEDS_INPUT
     assert not {"budget", "cpl", "cpc", "traffic"}.intersection(*result.clarification.alternatives[:1])
+
+
+def test_conversion_by_stage_includes_only_neighbors():
+    rows = calculate("Конверсия по этапам воронки: 100 посетителей, 20 заявок, 4 покупки.")
+    assert rows.splitlines() == ["посетители → заявки: 20/100 × 100 = 20%", "заявки → покупки: 4/20 × 100 = 20%"]
+
+
+@pytest.mark.parametrize("period", ["1–7 ноября", "17-21 мая 2026 года", "01.02.2026 – 07.02.2026",
+                                     "2026-03-01 — 2026-03-14"])
+def test_period_range_is_not_a_count_range(period):
+    assert "500/10 = 50 ₽" in calculate(f"За {period} расходы 500 ₽, 10 лидов. Посчитай CPL.")
+
+
+@pytest.mark.parametrize("message", [
+    "Расход 500 ₽. Получено 10 лидов. Посчитай CPL.",
+    "Потрачено 500 ₽. 10 лидов. Какая стоимость лида?",
+    "Расход за неделю 500 ₽. За этот же период получили 10 лидов. Рассчитай CPL.",
+])
+def test_one_unambiguous_spend_and_count_in_adjacent_clauses(message):
+    assert "500/10 = 50 ₽" in calculate(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Март: расход 500 ₽. Апрель: 10 лидов. Посчитай CPL.",
+    "Расход 500 ₽. В соседнем проекте получено 10 лидов. Посчитай CPL.",
+    "Расход 500 ₽. Получено 10 лидов. Получено 20 лидов. Посчитай CPL.",
+    "Расход 500 ₽. Получено 10–20 лидов в ноябре. Посчитай CPL.",
+    "1–7 марта: расходы 500 ₽, 10–15 лидов. Посчитай CPL.",
+    "1–7 марта: расходы 500 ₽, 8–14 марта получено 10 лидов. Посчитай CPL.",
+    "Общая конверсия: 100 посетителей, 30 заявок и 4–9 покупок.",
+])
+def test_mixed_and_uncertain_clauses_are_not_combined(message):
+    assert run(service(IntentKind.LEAD_FUNNEL_CALCULATION), message).kind is ResultKind.NEEDS_INPUT

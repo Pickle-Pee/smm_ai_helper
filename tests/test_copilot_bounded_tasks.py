@@ -87,3 +87,20 @@ def test_market_requires_authorized_sources_before_external_research():
     result = run(svc, "Проведи анализ рынка книг по внешним данным.")
     assert result.kind is ResultKind.NEEDS_INPUT
     assert result.clarification.alternatives == (("market_research_source",),)
+
+
+def test_owner_only_market_example_preserves_owner_totals():
+    message = ("Сделай анализ рынка доставки. Без внешнего поиска и без ссылок. "
+               "Только данные владельца за ноябрь — 25 заявок, 5 заказов. Про конкурентов данных нет.")
+    model, site = FakeModel(), analyzer()
+    ingress = intent_model(IntentKind.MARKET_ANALYSIS, facts={"product": "доставки"})
+    svc = build_marketing_copilot_service(intent_model=ingress, registry_version="1.3.0", module_model=model,
+                                         market_analyzer=site)
+    result = run(svc, message)
+    assert result.kind is ResultKind.MODULE_RESULT
+    site.analyze.assert_not_awaited()
+    data = json.loads(model.calls[0]["text"])["local_evidence"]
+    owner = [item for item in data if item["input_key"] == "internal_sales_data"]
+    assert len(owner) == 1 and owner[0]["source_class"] == "FIRST_PARTY"
+    assert owner[0]["value"] == "Только данные владельца за ноябрь — 25 заявок, 5 заказов"
+    assert run(service(IntentKind.CONVERSATION), message).kind is ResultKind.CONVERSATION

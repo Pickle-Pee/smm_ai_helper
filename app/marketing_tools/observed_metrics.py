@@ -40,6 +40,16 @@ _REQUESTED_ACTION = re.compile(
 _PERIOD = re.compile(
     r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b"
     r"|\b(?:в|за|на)\s+(день|сутки|недел\w*|месяц|квартал|год)\b", re.I)
+_DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DATE = rf"(?:{_DAY}\.{_MONTH}\.[0-9]{{4}}|[0-9]{{4}}-{_MONTH}-{_DAY})"
+_DATE_RANGE = re.compile(
+    rf"(?<![\w+−–—-])(?:{_DATE}\s*[-–—]\s*{_DATE}\b|"
+    rf"{_DAY}\s*[-–—]\s*{_DAY}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
+    rf"сентября|октября|ноября|декабря)\b)", re.I)
+_STANDALONE_COUNT = re.compile(
+    rf"\s*(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
+    rf"{_COUNT}\s+(?:состоявшихся\s+)?(?:{_UNIT})\s*", re.I)
 _CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи])\b", re.I)
 _COST = re.compile(r"\b(?:стоимост\w*|стоит|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
 _PRECISION = re.compile(r"до (одного|двух|тр[её]х|четыр[её]х|[0-6]) зна(?:к|ка|ков)\b", re.I)
@@ -79,7 +89,7 @@ def _check_period(text):
             months.add(month)
         else:
             periods.add(period[:4])
-    if len(months) > 1 or len(periods) > 1:
+    if len(months) > 1 or len(periods) > 1 or len(set(_DATE_RANGE.findall(text))) > 1:
         raise ObservationsNeeded("cohort_counts")
 
 
@@ -104,8 +114,17 @@ def _cost_rows(text, places):
     groups = [part for part in parts if _MONEY.search(part)]
     if not groups:
         raise ObservationsNeeded("observed_spend")
-    if len(groups) > 12 or any(_STAGE.search(part) and not _RATIO.search(part) for part in parts if part not in groups):
+    if len(groups) > 12:
         raise ObservationsNeeded("cohort_counts")
+    detached = [i for i, part in enumerate(parts)
+                if part not in groups and _STAGE.search(part) and not _RATIO.search(part)]
+    if detached:
+        # Only a plain, adjacent count can complete a single otherwise missing denominator.
+        if (len(groups) != 1 or len(detached) != 1 or detached[0] != parts.index(groups[0]) + 1
+                or _STAGE.search(_MONEY.sub(" ", groups[0]))
+                or not _STANDALONE_COUNT.fullmatch(parts[detached[0]])):
+            raise ObservationsNeeded("cohort_counts")
+        groups[0] += ". " + parts[detached[0]]
     targets = {_stage_key(match[1]) for match in _REQUESTED_ACTION.finditer(text)}
     cpl = re.search(r"\bcpl\b", text, re.I)
     if re.search(r"\bcpc\b", text, re.I):
@@ -146,12 +165,14 @@ def _conversion_rows(text, places):
     stages = _stages(text)
     if len(stages) < 2:
         raise ObservationsNeeded("conversion_base")
-    if len(stages) > 2 and not re.search(r"соседн|кажд|этап|воронк|общ\w+ конверси", text, re.I):
+    adjacent = re.search(r"\b(?:соседн\w*|кажд\w+ этап\w*|поэтапн\w*|по этапам)\b", text, re.I)
+    overall = re.search(r"\b(?:общ|итогов)\w+ конверси", text, re.I)
+    if len(stages) > 2 and not (adjacent or overall):
         raise ObservationsNeeded("cohort_counts")
-    if len(stages) == 2 or re.search(r"соседн|кажд|поэтапн", text, re.I):
+    if len(stages) == 2 or adjacent:
         for (start, base), (end, count) in zip(stages, stages[1:]):
             yield f"{start} → {end}", equation(count, base, "%", places)
-    if len(stages) > 2 and re.search(r"общ\w+ конверси|итогов\w+ конверси", text, re.I):
+    if len(stages) > 2 and overall:
         yield "Общая конверсия", equation(stages[-1][1], stages[0][1], "%", places)
 
 
@@ -162,7 +183,7 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
     cost = _COST.search(text)
     if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return None
-    if _AMBIGUOUS.search(text):
+    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)):
         raise ObservationsNeeded("cohort_counts")
     precision = _PRECISION.search(text)
     places = None
