@@ -52,8 +52,9 @@ model failures retain `execution_invalid`. No migration or business contract cha
 `app/model_generation_policy.py` defines the runtime-neutral internal enum
 `ModuleOutputBudget`. Every executor defaults to GENERIC (4000). Only Positioning
 with the complete server Registry output set selects POSITIONING_FULL (16000).
-Partial Positioning, other modules, intent interpretation and owned-site
-extraction keep 4000. Names are validated before generation; user text never
+Independent claim verification uses POSITIONING_VERIFICATION (8000) once.
+Partial Positioning, Market Analysis, intent interpretation and owned-site
+extraction keep 4000. Names are validated before generation. User text never
 selects a profile. Arbitrary numeric budgets are rejected by the adapter, and
 numeric transport overrides alone still clamp to `MAX_OUTPUT_TOKENS_CAP=4000`.
 The profile override requires strict JSON Schema single-attempt mode.
