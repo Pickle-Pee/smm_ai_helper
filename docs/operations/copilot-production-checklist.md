@@ -44,12 +44,12 @@ The first installation of the control requires its legacy bootstrap gate; an old
 worker ignores the new row. The fresh-install sequence below is not a drain
 procedure for running workers.
 
-1. Back up PostgreSQL and retain the shared image volume. Verify the target image/tag.
+1. Back up PostgreSQL and retain the shared image volume. Verify the target image/tag. For deployments using the [provider dispatch switch](provider-dispatch-stop.md), prepare its closed bind source and include the switch overlay before starting services.
 2. Start PostgreSQL and optionally Redis: `docker compose up -d db redis`.
 3. Apply migrations: `docker compose run --rm migrate` (`alembic upgrade head`).
 4. Start backend and worker: `docker compose up -d backend worker`.
 5. Check `/health` and `/ready`, and worker startup lane/Registry logs.
-6. Start bot: `docker compose up -d bot`; verify private-chat commands.
+6. Start bot: `docker compose up -d bot`; verify private-chat commands. Run the [three-service switch check](provider-dispatch-stop.md) before resuming admission and after restart or rollback.
 
 Task L introduced no migration and its historical head was `20260917_0009`.
 Worker Drain Control adds `20261014_0012` after `20261006_0011`; use the target

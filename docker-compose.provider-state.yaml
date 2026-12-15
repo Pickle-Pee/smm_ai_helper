@@ -1,0 +1,22 @@
+# Mount the directory so atomic file replacements reach all three services.
+x-switch: &switch
+  type: bind
+  source: ${BRENVIO_PROVIDER_STATE_DIRECTORY:?set the prepared provider-state directory}
+  target: /run/brenvio-provider
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  backend:
+    environment:
+      PROVIDER_DISPATCH_STATE_FILE: /run/brenvio-provider/state
+    volumes: [*switch]
+  worker:
+    environment:
+      PROVIDER_DISPATCH_STATE_FILE: /run/brenvio-provider/state
+    volumes: [*switch]
+  bot:
+    environment:
+      PROVIDER_DISPATCH_STATE_FILE: /run/brenvio-provider/state
+    volumes: [*switch]
