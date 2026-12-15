@@ -251,7 +251,9 @@ async def execution_result(db, uid, message_id, reader, *, result_only=False):
     if result_only:
         if outcome.snapshot is not None:
             return results.project_snapshot(outcome.snapshot, message, author)
-        if outcome.state in {"expired", "ambiguous"}:
+        if outcome.state in {"expired", "ambiguous"} or (
+            outcome.state == "failed" and message.input_json.get("image") is None
+        ):
             raise WebFailure(410, "result_gone")
         raise WebFailure(409, "result_not_ready")
     user = await user_message(db, uid, message, outcome)
