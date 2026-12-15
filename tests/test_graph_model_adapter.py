@@ -52,7 +52,7 @@ def test_adapter_preserves_schema_bound_and_raw_text(monkeypatch):
      ("gpt-6-luna", "low", "medium", ("low", "medium", "low")),
      ("gpt-5.6-luna", "medium", "medium", ("low", "low", "low"))],
 )
-def test_role_effort_uses_same_model_and_keeps_both_request_caps(
+def test_only_independent_positioning_verification_gets_extra_output_capacity(
     monkeypatch, model, market_effort, review_effort, expected_efforts,
 ):
     posted = []
@@ -79,7 +79,7 @@ def test_role_effort_uses_same_model_and_keeps_both_request_caps(
     asyncio.run(execute())
     assert [payload["model"] for payload in posted] == [model] * 3
     assert [payload["reasoning"]["effort"] for payload in posted] == list(expected_efforts)
-    assert [payload["max_output_tokens"] for payload in posted] == [4000] * 3
+    assert [payload["max_output_tokens"] for payload in posted] == [4000, 8000, 4000]
 
 
 @pytest.mark.parametrize(("details", "value", "state"), [

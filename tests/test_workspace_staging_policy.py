@@ -360,13 +360,14 @@ def test_market_reasoning_profile_can_dispatch_reviewed_staging_request(reviewed
 
 
 def test_staging_bounds_the_independent_positioning_verifier_like_a_compiled_module(reviewed, monkeypatch):
-    from app.model_generation_policy import ModuleOutputBudget
+    from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
     from app.orchestration_runtime.claim_verification import VERIFIER_INSTRUCTION
 
     model = settings.DEFAULT_TEXT_MODEL_HARD
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {model})
     payload = {
         **reviewed, "model": model, "reasoning": {"effort": "low"},
+        "max_output_tokens": module_output_tokens(ModuleOutputBudget.POSITIONING_VERIFICATION),
         "input": [{"role": "system", "content": VERIFIER_INSTRUCTION},
                   {"role": "user", "content": "Synthetic approved draft. " + "x" * 70_000}],
         "text": {"format": {"type": "json_schema", "name": "module_output", "strict": True,
