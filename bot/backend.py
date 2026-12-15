@@ -11,6 +11,13 @@ class BackendError(RuntimeError):
     pass
 
 
+class RejectedProjectReply(BackendError):
+    """Completed Mentor response failed validation."""
+
+    hint = ("Ответ наставника не прошёл проверку и не сохранён. Вызов модели мог быть оплачен. "
+            "Автоматического повтора не будет.")
+
+
 ONBOARDING_REQUIRED = "Чтобы начать запрос, завершите анкету через /start."
 WEB_BRAND_ERRORS = {
     "web_brand_context_unavailable": "Выбранный Web-бренд недоступен. Проверьте список /webbrands.",
@@ -101,6 +108,14 @@ async def request(method, path, actor_id, *, payload=None):
         raise BackendError(ONBOARDING_REQUIRED)
     if hint := web_brand_hint(response):
         raise BackendError(hint)
+    if (method.upper() == "POST" and response.status_code == 503 and (
+            path == "/projects/context/messages" or re.fullmatch(r"/copilot/runs/[0-9a-f]{64}/mentor/questions", path))):
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if isinstance(error, dict) and error.get("code") == "execution_invalid":
+            raise RejectedProjectReply()
     if response.status_code >= 400:
         messages = {
             401: "Не удалось подтвердить доступ к серверу. Обратитесь к администратору.",

@@ -43,7 +43,8 @@ def test_invented_mentor_quantity_is_rejected_before_answer_persistence(text):
             return packet(), None
         async def model(**kwargs):
             return generation(text)
-        async def finish(*args):
+        async def finish(*args, rejected):
+            assert rejected
             finished.append(args[-1])
         service._claim_question = claim
         service._finish_question = finish

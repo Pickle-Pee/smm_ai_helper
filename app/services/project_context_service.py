@@ -19,6 +19,7 @@ from app.llm.provider_admission import check_provider_admission
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.execution_store import ExecutionStore
 from app.services.chat_execution_service import ChatExecutionService
+from app.marketing_copilot.mentor import MentorAnswerRejected
 from app.marketing_copilot.mentor_contracts import MentorAnswer, MentorQuestion
 from app.marketing_copilot.provider_adapters import application_model_call, expected_provider_failure
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -211,7 +212,7 @@ class ProjectContextService:
                 User.telegram_id == actor).with_for_update(of=ActiveProjectBinding))
             thread = await self._thread(db, binding)
             old = await db.scalar(select(ProjectDiscussionTurn).where(
-                ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == request_key))
+                ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == request_key).with_for_update())
             fingerprint = hashlib.sha256(question.encode()).hexdigest()
             if old:
                 if old.fingerprint != fingerprint:
@@ -220,7 +221,17 @@ class ProjectContextService:
                 if thread is None or old.session_id != thread.session_id or binding.version != expected_version:
                     raise CopilotAPIError(409, "stale_context")
                 if old.status != "completed":
-                    raise ProviderUnavailable()
+                    if thread.mode != "mentor":
+                        raise ProviderUnavailable()
+                    # The answer may have committed just before process loss.
+                    # Repair the projection only from the same authorized claim.
+                    await self.history.authorize(db, actor, thread.public_id)
+                    try:
+                        answer = await self.mentor.saved_question(db, actor, thread.source_id,
+                            MentorQuestion(request_key=request_key, question=question))
+                    except MentorAnswerRejected:
+                        raise CopilotAPIError(503, "execution_invalid") from None
+                    old.reply, old.status = "\n\n".join(answer.paragraphs), "completed"
                 return thread, old, True, None
             if binding is None or thread is None or binding.version != expected_version:
                 raise CopilotAPIError(409, "stale_context")
@@ -254,6 +265,8 @@ class ProjectContextService:
         async with self.sessions() as db, db.begin():
             turn = await db.scalar(select(ProjectDiscussionTurn).where(
                 ProjectDiscussionTurn.turn_id == turn_id).with_for_update())
+            if turn is not None and turn.status == "completed" and turn.reply == reply:
+                return
             if turn is None or turn.status != "running":
                 raise ProviderUnavailable()
             turn.reply, turn.status = reply, "completed" if reply is not None else "unknown"
@@ -303,6 +316,8 @@ class ProjectContextService:
             # Shield the short completion transaction; a crash still leaves a
             # committed running row that is never automatically reissued.
             await asyncio.shield(self._finish(turn.turn_id, None))
+            if isinstance(exc, MentorAnswerRejected):
+                raise CopilotAPIError(503, "execution_invalid") from None
             if isinstance(exc, (TimeoutError, ValidationError)) or expected_provider_failure(exc):
                 raise ProviderUnavailable() from exc
             raise
