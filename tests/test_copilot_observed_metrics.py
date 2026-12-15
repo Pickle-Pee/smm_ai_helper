@@ -113,3 +113,16 @@ def test_one_unambiguous_spend_and_count_in_adjacent_clauses(message):
 ])
 def test_mixed_and_uncertain_clauses_are_not_combined(message):
     assert run(service(IntentKind.LEAD_FUNNEL_CALCULATION), message).kind is ResultKind.NEEDS_INPUT
+
+
+@pytest.mark.parametrize("requested", ["Сколько стоит продажа?", "Какова стоимость одной продажи?",
+                                         "Сколько стоит регистрация?"])
+def test_cost_never_substitutes_the_only_supplied_stage(requested):
+    result = run(service(IntentKind.LEAD_FUNNEL_CALCULATION), "Расходы 1000 ₽, 20 лидов. " + requested)
+    assert result.kind is ResultKind.NEEDS_INPUT
+    assert result.clarification.alternatives == (("observed_count",),)
+
+
+def test_cost_of_sale_uses_completed_sales_even_with_lead_count():
+    report = calculate("Расходы 1000 ₽, 20 лидов и 5 продаж. Сколько стоит продажа?")
+    assert report == "Стоимость продажи: 1000/5 = 200 ₽"
