@@ -24,6 +24,7 @@ _UNITS = {
     "посетители": r"посетител\w*", "обращения": r"обращени\w*",
     "лиды": r"лид(?:а|ов|ы)?", "заявки": r"заяв(?:ка|ок|ки|ку)",
     "записи": r"запис(?:ей|и|ь|ях)", "визиты": r"визит\w*",
+    "продажи": r"продаж(?:а|и|у)?",
     "покупки": r"покуп(?:ка|ки|ок|ку)", "заказы": r"заказ(?:а|ов|ы)?", "клики": r"клик\w*",
 }
 _UNIT = "|".join(_UNITS.values())
@@ -32,11 +33,13 @@ _STAGE = re.compile(
     rf"|\b({_UNIT})\s*[:=]?\s*({_COUNT})(?![\w-]|[., ][0-9])", re.I)
 _COST_NAMES = {
     "лиды": "CPL", "заявки": "Стоимость заявки", "записи": "Стоимость записи",
+    "продажи": "Стоимость продажи",
     "визиты": "Стоимость визита", "покупки": "Стоимость покупки", "заказы": "Стоимость заказа",
     "обращения": "Стоимость обращения", "клики": "CPC", "посетители": "Стоимость посетителя",
 }
 _REQUESTED_ACTION = re.compile(
-    rf"\b(?:стоимость|стоит|цена|за)\s+(?:од(?:ного|ной|ин|на)\s+)?({_UNIT})\b", re.I)
+    rf"\b(?:стоимость|стоит|цена|за|делени[ея] расходов на)\s+"
+    rf"(?:од(?:ного|ной|ин|на|ну)\s+)?({_UNIT})\b", re.I)
 _PERIOD = re.compile(
     r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b"
     r"|\b(?:в|за|на)\s+(день|сутки|недел\w*|месяц|квартал|год)\b", re.I)
@@ -141,7 +144,7 @@ def _cost_rows(text, places):
         wanted = targets.copy()
         if cpl:
             wanted.add("лиды" if any(key == "лиды" for key, _ in stages) else "заявки")
-        if not stages or not wanted.issubset(dict(stages)) or (len(stages) > 1 and not wanted):
+        if not wanted or not wanted.issubset(dict(stages)):
             raise ObservationsNeeded("observed_count")
         label = ""
         if len(groups) > 1:
@@ -150,7 +153,7 @@ def _cost_rows(text, places):
                 raise ObservationsNeeded("cohort_counts")
             label = prefix + " · "
         for key, value in stages:
-            if not wanted or key in wanted:
+            if key in wanted:
                 yield label + _COST_NAMES[key], equation(_number(amount), value, currency, places)
 
 
