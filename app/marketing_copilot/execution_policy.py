@@ -84,7 +84,7 @@ class ExecutionPolicy:
                 and _bounded_task(intent.kind, message)):
             return conversation(ReasonCode.CONVERSATION_REQUEST)
         if (not intent.external_evidence_required and not intent.provided_urls
-                and RequestedReplyFormat.from_text(message) is not None
+                and RequestedReplyFormat.requests_bounded_reply(message)
                 and not RequestedReplyFormat.asks_for_full_strategy(message)):
             if intent.kind is IntentKind.MARKETING_STRATEGY or (
                 intent.kind in {IntentKind.TEXT_EDITING, IntentKind.COMPETITOR_ANALYSIS, IntentKind.UNSUPPORTED}

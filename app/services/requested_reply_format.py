@@ -127,6 +127,12 @@ class RequestedReplyFormat:
         )
         return shape if shape != cls() or _DIRECT.search(text) else None
 
+    @classmethod
+    def requests_bounded_reply(cls, text: str) -> bool:
+        shape = cls.from_text(text)
+        # A language preference alone does not reduce the requested scope.
+        return shape is not None and (shape != cls(language=shape.language) or bool(_DIRECT.search(text.casefold())))
+
     @staticmethod
     def asks_for_full_strategy(text: str) -> bool:
         return bool(_FULL_STRATEGY.search(text.casefold()))
