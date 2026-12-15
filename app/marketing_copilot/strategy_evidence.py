@@ -42,6 +42,15 @@ _PRODUCTION_LIMIT = re.compile(
     r"(?:\s*[:=—-]\s*|\s+)(?:(?:не более(?: чем на)?|до|up to|at most)\s+)?"
     rf"(?P<quantity>{_PRODUCTION_QUANTITY})(?=[ \t]*(?:[.!;\n]|$))", re.I,
 )
+_COMBINED_LIMIT = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:ресурс(?:ы)?|лимит времени)\s*[:—-]?\s*"
+    r"(?P<hours>[0-9]{1,3}(?:[.,][0-9]{1,2})?\s+(?:ч|час(?:а|ов)?)\s+в\s+неделю)"
+    r"\s+и\s+не более\s+(?P<quantity>[0-9]{1,6}\s+[а-яё]{2,30}\s+в\s+неделю)"
+    r"(?=[ \t]*(?:[.!;\n]|$))", re.I,
+)
+_TYPED_UNIT = re.compile(
+    r"\b(?:час\w*|минут\w*|дн\w*|день|дня|недел\w*|месяц\w*|руб\w*|доллар\w*|евро|запис\w*|мест\w*)\b", re.I,
+)
 _VISIT_MENTION = re.compile(r"\b(?:выезд\w*|визит(?:ов|а|ы|ами)?|поезд(?:к\w*|ок)|посещени\w*|разъезд\w*|visits?|trips?|on-site)\b", re.I)
 _BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
 _BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
@@ -114,7 +123,12 @@ class ResolvedStrategyEvidence:
     def report(self, actual_funnel):
         limits = operating_resource_report(self.resources, actual_funnel)
         if self.production_limit:
-            return (*limits, f"Ограничение выпуска — {self.production_limit}.")
+            line = f"Ограничение пользователя — не более {self.production_limit}."
+            # The graph accepts four lines. Keep every independently verified
+            # limit and place the last two space-separated on the final line.
+            if len(limits) == 4:
+                return (*limits[:3], f"{limits[3]} {line}")
+            return (*limits, line)
         return limits
 
     def schedule(self, actual_funnel, requirements):
@@ -236,6 +250,10 @@ class StrategyEvidence(_StrictContract):
                     missing.add(field)
                 else:
                     resolved.add(parsed)
+            if field == "weekly_hours" and production and production.re is _COMBINED_LIMIT:
+                # The literal work limit was validated along with the unit
+                # limit. A different current quote must still block the plan.
+                resolved.add(parse_resource_quantity(field, production["hours"]))
             if field == "booking_capacity" and field not in missing:
                 values.update(slot_limits)
             if field == "booking_capacity" and field in missing and not candidates:
@@ -288,7 +306,7 @@ class StrategyEvidence(_StrictContract):
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
                                         bool(self.fixed_allocations) or self.withhold_proposed_split
-                                        or "included_reserve" in values, production["quantity"] if production else None)
+                                        or "included_reserve" in values, " ".join(production["quantity"].split()) if production else None)
 
 
 def _literal_matches(text, excerpt):
@@ -307,12 +325,17 @@ def _grounded_quote(message, candidate):
 
 def _production_capacity(message, history_ranges):
     # Only an explicit operating ceiling, never a target or a past observation.
-    matches = list(_PRODUCTION_LIMIT.finditer(message))
+    matches = [*_PRODUCTION_LIMIT.finditer(message), *_COMBINED_LIMIT.finditer(message)]
     if len(matches) != 1:
         return None
     match, = matches
+    if match.re is _COMBINED_LIMIT:
+        if (_VISIT_MENTION.search(match["quantity"]) or _BOOKING_MENTION.search(match["quantity"])
+                or _TYPED_UNIT.search(match["quantity"].split()[1])
+                or parse_resource_quantity("weekly_hours", match["hours"]) is None):
+            return None
     start, end = match.span("quantity")
-    if any(start < right and end > left for left, right in history_ranges):
+    if any(match.start() < right and end > left for left, right in history_ranges):
         return None
     clause = re.split(r"[.!?;\n]", message[:start])[-1]
     if message[match.start():].startswith(","):
