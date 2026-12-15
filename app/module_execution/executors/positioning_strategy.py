@@ -210,7 +210,8 @@ CURRENT_BOUND_OFFER_VERSION = 8
 # Pick a prospective benefit only from an explicit scheduling condition in
 # the approved offer. Never infer availability or quote a term in isolation.
 _SCHEDULED_OFFER = re.compile(
-    r"\b(?:по (?:предварительной )?(?:записи|договор[её]нности)|по расписанию"
+    r"\b(?:по (?:предварительной записи|расписанию)|время по договор[её]нности"
+    r"|(?:при[её]м|визит|обслуживание|консультаци[яи]|съ[её]мка|гигиена|заняти[ея]) (?:только )?по записи"
     r"|by (?:prior )?appointment(?: only)?|by reservation)\s*[.!]?\s*$", re.I,
 )
 _NEGATED_TERMS = re.compile(r"\b(?:не|нет|без|no|not|without|never)\b", re.I)

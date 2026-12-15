@@ -466,6 +466,9 @@ def test_planning_value_binds_full_terms_and_avoids_repeating_the_audience_need(
     "Выдача пропусков без записи.",
     "Обслуживание не по записи, а в порядке очереди.",
     "Мастерская по записи звука.",
+    "Доставка цветов, цена по договорённости.",
+    "Разбор тренировки по записи.",
+    "Оценка звука по записи.",
 ])
 def test_distinct_need_is_preserved_and_schedule_value_is_not_inferred(offer):
     evidence = choice_evidence(truth=offer, product=offer, audience="Участники клуба")
