@@ -40,6 +40,11 @@ _MISSING = re.compile(r"\b(?:неизвест\w*|не (?:указа|сообщ|�
 _PREVIOUS = re.compile(r"\b(?:предыдущ\w* сообщени\w*|prior message)\b", re.I)
 _ADVICE_AFTER_REPORT = re.compile(r"(?<=[.!])\s+(?=(?:что|как|какие|which|what|how)\b)", re.I)
 _ADVICE_END = re.compile(r"\?(?:\s*$|\s+(?:ответь\w*|выведи\w*|answer|format)\b)", re.I)
+_OTHER_SOURCE = re.compile(
+    r"\b(?:профил\w*|документ\w*|отч[её]т\w*|profile|documents?|reports?)\b"
+    r"|(?:\b(?:и|или|and|or)\s+|,\s*)(?:как[оаиуе]\w*|сколько|укажи\w*|назови\w*|what|how (?:many|much))\b",
+    re.I,
+)
 _SCENARIO_INPUT = re.compile(r"\b(?:представь\w*|например|допустим|предполож\w*|imagine|suppose|for example)\b", re.I)
 _SAVED = re.compile(r"\b(?:сохран[её]н\w* стратеги\w*|saved strategy)\b", re.I)
 _IGNORED = re.compile(
@@ -173,10 +178,17 @@ def _resolve(question, catalog, shape, *, quantity_check):
 def prepare_evidence(packet, shape, *, quantity_check):
     question = packet["current_question"]
     current_report = None
-    if shape is not None:
-        parts = _ADVICE_AFTER_REPORT.split(question, maxsplit=1)
-        if (len(parts) == 2 and _ADVICE_END.search(parts[1]) and _contains_report(parts[0])
-                and not _SCENARIO_INPUT.search(parts[0]) and contains_quantity(parts[0], quantity_check)):
+    parts = _ADVICE_AFTER_REPORT.split(question, maxsplit=1)
+    if (len(parts) == 2 and (end := _ADVICE_END.search(parts[1])) and _contains_report(parts[0])
+            and not _SCENARIO_INPUT.search(parts[0]) and contains_quantity(parts[0], quantity_check)):
+        # Bind the complete owner update even without a format directive. Keep
+        # separate quantities, source lookups and mixed requests in the full catalog.
+        advice = parts[1][:end.start()]
+        if (
+            "?" not in advice and not contains_quantity(advice, quantity_check)
+            and not (_SAVED.search(advice) or _PREVIOUS.search(advice))
+            and not (_LOOKUP.match(advice) or _OTHER_SOURCE.search(advice))
+        ):
             current_report = parts[0]
     complete = evidence_catalog(
         packet, quantity_check=quantity_check, bounded=False, current_report=current_report,

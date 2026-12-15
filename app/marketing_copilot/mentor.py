@@ -94,7 +94,8 @@ for interpretation. No new arithmetic, paraphrase or numeric allocation."""
 
 STRUCTURED_QUANTITY_POLICY = """Return ordered blocks. For qualitative advice, put the entire block in text and set
 evidence_id to null. Free text must contain no digits or spelled quantities, including in
-list markers. To cite a quantitative report, select its evidence_id and set text to null.
+list markers. The following evidence selection rules apply only when required_quantity_evidence
+is absent. To cite a quantitative report, select its evidence_id and set text to null.
 The server renders the complete attributed report. When a relevant report answers the question,
 return its evidence_id so its key values remain visible. For a concise numerical answer, choose the
 matching current report as the answer block. Never restate, endorse, or reinterpret figures in prose. Distinguish historical inputs, hypotheticals, and actual user reports. If
@@ -103,7 +104,9 @@ The server will include all required_quantity_evidence with source attribution, 
 blocks omit those IDs. Do not restate their values or claim the required facts are missing.
 If the catalog lacks the necessary evidence, say what is unknown and give a qualitative next step.
 When asked for both customer-facing wording and an assessment, put the usable wording in a
-qualitative block and the assessment in the next qualitative block. For a one-sentence reply,
+qualitative block and the assessment in the next qualitative block. Address each part of the
+question directly. When asked what cannot be concluded, name the unsupported conclusion and
+explain the gap between the observation and that conclusion. For a one-sentence reply,
 each block should contain a short clause with no sentence-ending punctuation. The server
 joins the blocks into one sentence. Do not combine a full quote and a second sentence in
 one block. Use this same structure when recovering a rejected qualitative answer."""
@@ -521,6 +524,12 @@ class CaseMentorService:
             packet["quantity_evidence"] = [vars(record) for record in catalog.values()]
             schema = mentor_structured.response_schema({} if coverage is not None else catalog)
             quantity_policy = STRUCTURED_QUANTITY_POLICY
+            if coverage is not None:
+                quantity_policy += (
+                    "\nFor this request the server has already selected all evidence. "
+                    "Return qualitative advice only, with nonempty text and evidence_id null in every block. "
+                    "Do not quote numbers or spell them out, even in suggested customer wording."
+                )
         instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
         if self.structured_grounding:
             instruction = instruction.replace(
@@ -580,7 +589,8 @@ class CaseMentorService:
                         coverage=coverage,
                     )
                 except mentor_structured.InvalidQualitativeBlock:
-                    if coverage is None and mentor_structured.contains_quantity(
+                    # Binding a report must not enable an additional paid attempt.
+                    if (coverage is None or reply_format is None) and mentor_structured.contains_quantity(
                         mentor_structured.user_statement(packet["current_question"]), structured_quantity_check,
                     ):
                         raise
