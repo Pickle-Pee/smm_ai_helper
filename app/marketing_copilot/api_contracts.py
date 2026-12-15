@@ -201,6 +201,24 @@ class Calculation(StrictDTO):
     assumptions: list[Text] = Field(max_length=8)
 
 
+class ObservedCalculation(StrictDTO):
+    calculation_type: Literal["observed_metrics"] = "observed_metrics"
+    formula: Short
+    inputs: CalculationInputs = Field(default_factory=CalculationInputs)
+    outputs: dict[Short, Short] = Field(min_length=1, max_length=12)
+    assumptions: list[Text] = Field(default_factory=list, max_length=8)
+    table: bool = False
+    row_order: list[Short] = Field(min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def ordered_rows(self):
+        # PostgreSQL JSONB does not preserve the insertion order of object keys.
+        if len(self.row_order) != len(self.outputs) or set(self.row_order) != self.outputs.keys():
+            raise ValueError("Invalid metric order")
+        self.outputs = {label: self.outputs[label] for label in self.row_order}
+        return self
+
+
 class ResponseBase(StrictDTO):
     schema_version: Literal["copilot_api.v1"] = "copilot_api.v1"
     owned_site: OwnedSiteResult | None = None
@@ -213,7 +231,7 @@ class ConversationResponse(ResponseBase):
 
 class DirectResponse(ResponseBase):
     kind: Literal["DIRECT_RESULT"] = "DIRECT_RESULT"
-    calculation: Calculation
+    calculation: Calculation | ObservedCalculation
 
 
 class ModuleResponse(ResponseBase):
