@@ -126,3 +126,31 @@ def test_cost_never_substitutes_the_only_supplied_stage(requested):
 def test_cost_of_sale_uses_completed_sales_even_with_lead_count():
     report = calculate("Расходы 1000 ₽, 20 лидов и 5 продаж. Сколько стоит продажа?")
     assert report == "Стоимость продажи: 1000/5 = 200 ₽"
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Конверсия в покупку за неделю: покупок 7, обращений 20. Вычисли 7 ÷ 20 × 100%.", "7/20 × 100 = 35%"),
+    ("Посчитай конверсию в заявку: заявок 6, посетителей 30.", "6/30 × 100 = 20%"),
+    ("Расходы 1 800 рублей за 9 состоявшихся визитов. Вычисли 1800 / 9 в рублях за визит.", "1800/9 = 200 ₽"),
+    ("Расходы 250 EUR за 10 записей. Покажи 250 ÷ 10 в EUR за запись.", "250/10 = 25 EUR"),
+    ("Сколько будет стоить заявка при 4500 рублей расходов и 15 заявках?", "4500/15 = 300 ₽"),
+    ("Составь стратегию. Бюджет 2000 ₽. Цель 3 записи.\n\nУточнение пользователя:\n"
+     "Сколько будет стоить заявка при 3000 ₽ расходов и 6 заявках? Вместо стратегии нужен расчёт.",
+     "3000/6 = 500 ₽"),
+])
+def test_requested_direction_and_unit_in_observed_arithmetic(message, expected):
+    assert expected in calculate(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Конверсия в покупку: покупок 7, обращений 20. Вычисли 7 ÷ 40 × 100%.",
+    "Конверсия в покупку: покупок 7, обращений 0. Вычисли 7 ÷ 20 × 100%.",
+    "Расходы 1800 рублей за 9 визитов. Вычисли 1800 / 0 в рублях за визит.",
+    "Расходы 1800 рублей за 9 визитов. Вычисли 1800 / 7 в рублях за визит.",
+    "Расходы 1800 рублей за 9 визитов. Вычисли 1800 / 9 в рублях за запись.",
+    "Сколько будет стоить заявка при 4500 рублей расходов и 15 покупках?",
+])
+def test_conflicting_explicit_divisors_and_stage_units_are_not_silently_substituted(message):
+    result = run(service(IntentKind.LEAD_FUNNEL_CALCULATION), message)
+    assert result.kind is ResultKind.NEEDS_INPUT
+    assert not any("cpl" in group for group in result.clarification.alternatives)

@@ -22,7 +22,7 @@ _MONEY = re.compile(_START + rf"({_AMOUNT})\s*(₽|руб(?:лей|ля|ль)?\b
 _RATIO = re.compile(_START + rf"({_COUNT})(?:\s+[а-яёa-z]+)?\s+из\s+({_COUNT})(?![\w-]|[., ][0-9])", re.I)
 _UNITS = {
     "посетители": r"посетител\w*", "обращения": r"обращени\w*",
-    "лиды": r"лид(?:а|ов|ы)?", "заявки": r"заяв(?:ка|ок|ки|ку)",
+    "лиды": r"лид(?:а|ов|ы)?", "заявки": r"заяв(?:ка|ок|ки|ку|ках)",
     "записи": r"запис(?:ей|и|ь|ях)", "визиты": r"визит\w*",
     "продажи": r"продаж(?:а|и|у)?",
     "покупки": r"покуп(?:ка|ки|ок|ку)", "заказы": r"заказ(?:а|ов|ы)?", "клики": r"клик\w*",
@@ -38,7 +38,7 @@ _COST_NAMES = {
     "обращения": "Стоимость обращения", "клики": "CPC", "посетители": "Стоимость посетителя",
 }
 _REQUESTED_ACTION = re.compile(
-    rf"\b(?:стоимость|стоит|цена|за|делени[ея] расходов на)\s+"
+    rf"\b(?:стоимость|стоить?|цена|за|делени[ея] расходов на)\s+"
     rf"(?:од(?:ного|ной|ин|на|ну)\s+)?({_UNIT})\b", re.I)
 _PERIOD = re.compile(
     r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b"
@@ -54,7 +54,9 @@ _STANDALONE_COUNT = re.compile(
     rf"\s*(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
     rf"{_COUNT}\s+(?:состоявшихся\s+)?(?:{_UNIT})\s*", re.I)
 _CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи])\b", re.I)
-_COST = re.compile(r"\b(?:стоимост\w*|стоит|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
+_CONVERSION_TARGET = re.compile(rf"\bконверси\w*\s+в\s+({_UNIT})\b", re.I)
+_DIVISION = re.compile(_START + rf"({_AMOUNT})\s*[/÷]\s*({_COUNT})(?![\w-]|[., ][0-9])")
+_COST = re.compile(r"\b(?:стоимост\w*|стоить?|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
 _PRECISION = re.compile(r"до (одного|двух|тр[её]х|четыр[её]х|[0-6]) зна(?:к|ка|ков)\b", re.I)
 _AMBIGUOUS = re.compile(r"\b(?:около|примерно|более|менее|свыше|минимум|максимум|порядка|или)\b|"
                         r"[0-9]\s*[-–—+]\s*[0-9]|[+−-]\s*[0-9]|\bот\s+[0-9]+\s+до\b", re.I)
@@ -168,6 +170,13 @@ def _conversion_rows(text, places):
     stages = _stages(text)
     if len(stages) < 2:
         raise ObservationsNeeded("conversion_base")
+    target = _CONVERSION_TARGET.search(text)
+    if target:
+        destination = _stage_key(target[1])
+        if destination not in dict(stages):
+            raise ObservationsNeeded("cohort_counts")
+        if len(stages) == 2 and stages[0][0] == destination:
+            stages.reverse()
     adjacent = re.search(r"\b(?:соседн\w*|кажд\w+ этап\w*|поэтапн\w*|по этапам)\b", text, re.I)
     overall = re.search(r"\b(?:общ|итогов)\w+ конверси", text, re.I)
     if len(stages) > 2 and not (adjacent or overall):
@@ -182,8 +191,14 @@ def _conversion_rows(text, places):
 def observed_metrics(message: str) -> ObservedMetrics | None:
     """Return None for the separate, whole-message forecasting grammar."""
     text = message.replace("\u00a0", " ").replace("\u202f", " ")
+    # A user replacing a strategy with a standalone calculation supplies a new
+    # cohort. Never borrow amounts or denominators from the discarded strategy.
+    _, boundary, latest = text.rpartition("\n\nУточнение пользователя:\n")
+    if boundary and re.search(r"\bвместо (?:стратегии|плана)\b", latest, re.I):
+        text = latest
     conversion = _CONVERSION.search(text)
-    cost = _COST.search(text)
+    divisions = list(_DIVISION.finditer(text))
+    cost = _COST.search(text) or (divisions and _REQUESTED_ACTION.search(text))
     if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return None
     if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)):
@@ -200,4 +215,11 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
         rows.extend(_cost_rows(text, places))
     if not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
         raise ObservationsNeeded("cohort_counts")
+    # An explicit equation must agree with the independently extracted stage counts.
+    for division in divisions:
+        numerator, denominator = map(_number, division.groups())
+        if not denominator:
+            raise ObservationsNeeded("positive_denominator")
+        if not any(answer.startswith(f"{_fmt(numerator)}/{_fmt(denominator)} ") for _, answer in rows):
+            raise ObservationsNeeded("cohort_counts")
     return ObservedMetrics(tuple(rows), bool(re.search(r"\bтаблиц", text, re.I)))
