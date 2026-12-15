@@ -1,5 +1,6 @@
 """Offline media trust-boundary and independent delivery regression evidence."""
 import asyncio
+import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,9 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage
 
 from bot import backend, delivery
+
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGNkaGBgYGBgAhEMDAAGKgCE2O/yUgAAAABJRU5ErkJggg==")
 
 
 def run(coro):
@@ -36,8 +40,8 @@ def test_image_streams_owned_backend_resource_and_rejects_redirect(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
             with pytest.raises(backend.BackendError):
                 await backend.fetch_image(client, "/images/a.png", 123)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"png"))) as client:
-            assert await backend.fetch_image(client, "http://test/images/a.png", 123) == b"png"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=PNG, headers={"content-type": "image/png"}))) as client:
+            assert await backend.fetch_image(client, "http://test/images/a.png", 123) == PNG
     run(check())
 
 
@@ -98,3 +102,48 @@ def test_delivery_acks_current_claim_without_regeneration(monkeypatch, outcome):
                 assert acks[0]["message_id"] == 9
         assert all("delivery" in path for path in calls)
     run(check())
+
+
+@pytest.mark.parametrize(("mime", "content"), [
+    ("image/jpeg", PNG), ("image/png", b"\xff\xd8not-png"), ("image/png", PNG[:28]),
+])
+def test_telegram_document_fails_closed_for_wrong_mime_or_corrupt_bytes(monkeypatch, mime, content):
+    monkeypatch.setattr(backend.settings, "API_BASE_URL", "http://test")
+
+    async def check():
+        response = httpx.Response(200, content=content, headers={"content-type": mime})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: response)) as client:
+            with pytest.raises(backend.BackendError):
+                await backend.fetch_image(client, "/images/asset.png", 123)
+    run(check())
+
+
+def test_result_download_after_telegram_failure_is_get_only(monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendDocument
+    from bot.handlers.workflow import saved_run
+    from tests.test_telegram_copilot import message, patch_http, text_sent
+
+    rid = "d" * 32
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        assert request.headers["X-Telegram-User-ID"] == "123"
+        if request.url.path == "/images/asset.png":
+            return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+        assert request.url.path == "/workflows/" + rid
+        artifact = {"run_id": rid, "schema_version": "telegram_image_artifact.v1", "step": "image",
+                    "images": [{"image_id": "asset", "url": "/images/asset.png"}]}
+        return httpx.Response(200, json={"run_id": rid, "status": "completed", "current_step": "image",
+            "error": None, "missing_fields": [], "artifacts": {"image": artifact}, "jobs": [], "delivery": []})
+
+    patch_http(monkeypatch, respond)
+    msg = message("/result " + rid)
+    failed = TelegramBadRequest(method=SendDocument(chat_id=123, document="fixture"), message="failed")
+    msg.answer_document = AsyncMock(side_effect=[failed, None])
+    run(saved_run(msg))
+    assert "Повторите /result" in text_sent(msg)
+    run(saved_run(msg))
+    assert calls == ["GET"] * 4
+    assert [call.args[0].data for call in msg.answer_document.await_args_list] == [PNG, PNG]

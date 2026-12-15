@@ -20,7 +20,7 @@ class FakeImages:
         if before_generation is not None:
             await before_generation()
         self.calls.append(kwargs)
-        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jA8sAAAAASUVORK5CYII=")
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGNkaGBgYGBgAhEMDAAGKgCE2O/yUgAAAABJRU5ErkJggg==")
         image_id = ImageOrchestrator()._save_image(png, kwargs["user_id"])
         return {"image_ids": [image_id]}
 

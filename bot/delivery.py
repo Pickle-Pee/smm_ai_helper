@@ -56,6 +56,10 @@ async def _send_run(bot, client, base, actor, payload, ack):
     return sent
 
 
+async def send_image_document(bot, actor, image):
+    return await bot.send_document(actor, types.BufferedInputFile(image, filename="creative.png"), request_timeout=30)
+
+
 async def deliver_once(bot, client):
     base = settings.API_BASE_URL.rstrip("/")
     headers = service_headers("delivery")
@@ -70,7 +74,7 @@ async def deliver_once(bot, client):
         async with asyncio.timeout(60):
             if payload["kind"] == "image":
                 image = await fetch_image(client, f"/images/{payload['image_id']}.png", actor)
-                sent = await bot.send_photo(actor, types.BufferedInputFile(image, filename="creative.png"), request_timeout=30)
+                sent = await send_image_document(bot, actor, image)
             elif payload["kind"] == "copilot_run":
                 sent = await _send_run(bot, client, base, actor, payload, ack)
                 if sent is None:
