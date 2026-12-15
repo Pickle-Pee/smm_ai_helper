@@ -129,10 +129,14 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
     budget, windows = resources.budget, resources.booking_capacity
     if budget is not None:
         amount, currency = budget
-        line = f"Общий лимит — {metric_number(amount)} {currency}." if currency else "Платный бюджет отсутствует."
-        if resources.budget_period:
+        if not currency:
+            cadence = f" ({resources.budget_period})" if resources.budget_period else ""
+            line = f"Платный бюджет отсутствует{cadence}."
+        elif resources.budget_period:
             line = f"Лимит — {metric_number(amount)} {currency} {resources.budget_period}."
-        if resources.included_reserve is not None:
+        else:
+            line = f"Общий лимит — {metric_number(amount)} {currency}."
+        if currency and resources.included_reserve is not None:
             line += f" В том числе резерв — {metric_number(resources.included_reserve)} {currency}."
         if (amount > 0 and not resources.budget_period and resources.included_reserve is None
                 and windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None):

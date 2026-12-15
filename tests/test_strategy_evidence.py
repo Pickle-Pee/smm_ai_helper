@@ -326,3 +326,31 @@ def test_included_reserve_respects_currency_and_total(reserve, accepted):
         assert not result.missing and result.resources.included_reserve == Decimal("2000")
     else:
         assert result.missing == ("budget",)
+
+
+@pytest.mark.parametrize("source,quantity,period", [
+    ("Платного бюджета нет в месяц", "Платного бюджета нет", "в месяц"),
+    ("no paid budget per month", "no paid budget per month", "в месяц"),
+    ("Бюджет 0", "0", ""),
+    ("Бюджет: 0.", "Бюджет: 0", ""),
+    ("Budget 0 per week", "0 per week", "в неделю"),
+])
+def test_currency_free_zero_budget_is_explicit_and_retains_cadence(source, quantity, period):
+    result = StrategyEvidence(budget=quote(source, quantity)).resolve(source, None)
+    assert result.missing == ()
+    assert result.resources.budget == (Decimal(0), None)
+    assert result.resources.budget_period == period
+    suffix = f" ({period})" if period else ""
+    assert result.report(None) == (f"Платный бюджет отсутствует{suffix}.",)
+    assert result.schedule(None, ("budget_allocation",)).spending_limit is None
+
+
+@pytest.mark.parametrize("source", ["Есть 0 окон.", "Бюджет 0 или 100.", "Бюджет 0,5.", "Бюджет 0–10."])
+def test_unlabelled_or_ambiguous_zero_does_not_authorize_zero_budget(source):
+    result = StrategyEvidence(budget=quote(source, "0")).resolve(source, None)
+    assert result.missing == ("budget",)
+
+
+def test_cropped_zero_quote_cannot_hide_a_fractional_budget():
+    result = StrategyEvidence(budget=quote("Бюджет 0", "0")).resolve("Бюджет 0,5.", None)
+    assert result.missing == ("budget",)

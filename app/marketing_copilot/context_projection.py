@@ -1,9 +1,10 @@
 """Bounded, non-authoritative request excerpts and server-owned conversion."""
 import logging
-import re
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
+
+from app.services.brand_context_scope import excludes_saved_brand
 
 from .contracts import CopilotContractError, MarketingIntent, _StrictContract, _nonblank
 from .context_resolver import ContextEntry
@@ -130,9 +131,7 @@ def merge_projected_context(
     masked = projection.masked_keys
     # A self-contained, explicitly fictional business has no implicit relationship
     # to the account's brand. Preserve explicit answers, supplied site and excerpts.
-    if re.search(r"\b(?:(?:для|о|об)\s+(?:вымышленн|гипотетическ|синтетическ)\w*\s+\w+"
-                 r"|(?:for|about)\s+(?:a |an |the )?(?:fictional|hypothetical|imaginary)\s+\w+"
-                 r"|не используй(?:те)? (?:мой )?(?:бренд|профиль)\b)", text, re.I):
+    if excludes_saved_brand(text):
         masked = get_args(BusinessFactKey)
         keys.update(item.semantic_key for item in projected)
     masks = tuple(entry(key, None, layer="request.projection")
