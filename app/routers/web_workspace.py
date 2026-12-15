@@ -155,6 +155,12 @@ async def mentor_history(message_id: UUID, request: Request, db: DB, principal: 
     return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "history", limit=limit)
 
 
+@router.get("/messages/{message_id}/mentor/questions/{request_key}")
+async def get_mentor_question(message_id: UUID, request_key: dto.RequestKey, request: Request,
+                              db: DB, principal: Principal) -> dto.MentorAnswerResult:
+    return await project_mentor(db, principal.user_id, message_id, mentor_runtime(request), "receipt", request_key=request_key)
+
+
 @router.post("/messages/{message_id}/mentor/questions")
 async def ask_mentor(message_id: UUID, body: dto.WorkspaceMentorQuestion, request: Request,
                      db: DB, principal: Principal) -> dto.MentorAnswerResult:

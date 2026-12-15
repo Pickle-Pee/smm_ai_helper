@@ -46,6 +46,10 @@ from .execution_store import ExecutionStore
 log = logging.getLogger(__name__)
 
 
+class _WorkspaceReplyRejected(ExecutionInvalid):
+    """The chat service returned a reply that cannot be published."""
+
+
 class CopilotAPIService:
     def __init__(self, *, sessions, copilot, acquisition, queue, mentor_model=application_model_call):
         self.sessions, self.copilot, self.acquisition, self.queue = sessions, copilot, acquisition, queue
@@ -125,7 +129,7 @@ class CopilotAPIService:
                     conversation=tuple(entry(key, value, layer="conversation") for key, value in context.conversation.items()),
                     dialogue=context.dialogue,
                 )
-        except ExecutionInvalid:
+        except _WorkspaceReplyRejected:
             # A complete response did not pass local validation. Do not
             # advertise this as an uncertain provider outcome or retry it.
             await asyncio.shield(self.executions.finish(
@@ -283,5 +287,5 @@ class CopilotAPIService:
         )
         reply = result.get("reply")
         if not reply or len(reply) > 16000:
-            raise ExecutionInvalid()
+            raise _WorkspaceReplyRejected()
         return WebChatReply(reply=reply, follow_up_question=result.get("follow_up_question"))

@@ -9,6 +9,7 @@ import pytest
 from app.marketing_copilot.api_errors import ProviderUnavailable
 from app.marketing_copilot.mentor import CaseMentorService, context_packet, explanation
 from app.marketing_copilot.mentor_contracts import MentorQuestion
+from app.marketing_copilot.mentor_grounding import MentorGroundingError
 from app.services import telegram_brand_selection, workspace_execution
 from tests.test_case_mentor import case
 
@@ -17,6 +18,9 @@ from tests.test_case_mentor import case
     (["Формат ограничен тридцатью пятью миллиметрами.", "Стеклянные пластины вне услуги."], 2, True),
     (["Формат ограничен тридцатью пятью миллиметрами."] * 2, 2, False),
     ([TimeoutError()], 1, False),
+    ([MentorGroundingError("provider exception")], 1, False),
+    (["Формат ограничен тридцатью пятью миллиметрами.", TimeoutError()], 2, False),
+    (["Формат ограничен тридцатью пятью миллиметрами.", MentorGroundingError("provider exception")], 2, False),
     ([json.JSONDecodeError("Invalid", "", 0)], 1, False),
 ])
 def test_qualitative_recovery_runs_only_after_completed_invalid_block(events, calls, success):
@@ -46,6 +50,7 @@ def test_qualitative_recovery_runs_only_after_completed_invalid_block(events, ca
         with pytest.raises(ProviderUnavailable):
             asyncio.run(service.question(7, run_id, question))
         assert service._finish_question.await_args.args[-1] is None
+        assert service._finish_question.await_args.kwargs["rejected"] is isinstance(events[-1], str)
     service._claim_question.assert_awaited_once()
     service._finish_question.assert_awaited_once()
     assert model.await_count == calls
@@ -131,8 +136,9 @@ def test_scoped_mentor_rechecks_access_before_a_recovery_call(lane, monkeypatch)
     service._claim_question = AsyncMock(return_value=(packet, reference))
     service._finish_question = AsyncMock()
 
-    with pytest.raises(error):
+    with pytest.raises(ProviderUnavailable if lane == "workspace" else error):
         asyncio.run(service.question(actor, run_id, question))
+    assert service._finish_question.await_args.kwargs["rejected"] is False
 
     assert admission.await_count == 2
     model.assert_awaited_once()
