@@ -240,7 +240,7 @@ class CopilotAPIService:
         elif result.kind is ResultKind.DIRECT_RESULT:
             response = dto.DirectResponse(calculation=calculation_presentation(result.direct_result), owned_site=owned)
         elif result.kind is ResultKind.MODULE_RESULT:
-            response = dto.ModuleResponse(result=module_presentation(result.module_result), owned_site=owned)
+            response = dto.ModuleResponse(result=module_presentation(result.module_result, message=payload.message), owned_site=owned)
         elif result.kind is ResultKind.WORKFLOW_STARTED:
             rid = result.workflow.run_id
             response = dto.StartedResponse(run_id=rid, status_url=f"/copilot/runs/{rid}", owned_site=owned)

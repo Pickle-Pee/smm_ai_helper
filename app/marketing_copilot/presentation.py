@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit, urlunsplit
 
 from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
+from app.marketing_tools.observed_metrics import ObservedMetrics
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
@@ -12,6 +13,7 @@ from app.product_context.contracts import KnowledgeKind
 from app.product_context.projection import PRODUCT_TRUTH_FIELDS
 from app.services.safe_http import validate_url, UnsafeURL
 from . import api_contracts as dto
+from .market_request import sample_calculations
 
 SCHEMAS = {ModuleId.COMPETITOR_ANALYSIS: CompetitorOutput, ModuleId.POSITIONING: PositioningOutput,
     ModuleId.CREATOR: CreatorOutput, ModuleId.MARKET_ANALYSIS: MarketOutput,
@@ -80,7 +82,7 @@ def creator_brief_presentation(result):
     return dto.Post(headline="Текстовый бриф", body=brief, cta="", limitations=limitations(result, wire))
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
+def module_presentation(result, *, message="", calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
@@ -136,9 +138,10 @@ def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resour
     if result.module_id is ModuleId.EXPERIMENTS:
         return dto.Experiments(designs=[dto.Experiment(**e.model_dump(exclude={"related_strategic_claim_ids"}))
             for e in wire.experiments], limitations=limits)
+    samples = [dto.SourceSummary(label=label) for label in sample_calculations(result, message)]
     return dto.Findings(kind=result.module_id.value.lower(), findings=[dto.Finding(
         topic=s.output_name.rstrip("."), text=s.text, kind=s.kind, confidence=s.confidence) for s in wire.outputs],
-        sources=sources(result), limitations=limits)
+        sources=[*samples, *sources(result)][:64], limitations=limits)
 
 
 COVERAGE_MESSAGES = {
@@ -170,6 +173,14 @@ def coverage_presentation(raw, nodes):
 
 
 def calculation_presentation(value):
+    if isinstance(value, ObservedMetrics):
+        formulas = []
+        if any(answer.endswith("%") for _, answer in value.rows):
+            formulas.append("целевые действия / исходное число × 100%")
+        if any(not answer.endswith("%") for _, answer in value.rows):
+            formulas.append("расходы / число действий")
+        return dto.ObservedCalculation(outputs=dict(value.rows), table=value.table,
+                                       row_order=[label for label, _ in value.rows], formula=", ".join(formulas))
     inputs = {k: str(v) for k, v in value.inputs.model_dump().items() if k != "target" and v is not None}
     outputs = {k: str(getattr(value, k)) for k in ("clicks", "leads", "required_traffic", "required_budget")
                if getattr(value, k) is not None}
