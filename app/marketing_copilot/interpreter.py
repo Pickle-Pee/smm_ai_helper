@@ -18,6 +18,16 @@ _INSTRUCTION = """Interpret the user's marketing request as one JSON object matc
 The semantic intent describes meaning only. Never choose an executor, tool key, module ID, scenario, Job type,
 execution permission or binding. Do not return reasoning, chain-of-thought or extra fields.
 POST_GENERATION means writing a post; TEXT_EDITING means revising existing text.
+A standalone publication calendar or content plan is CONVERSATION, even with a
+business goal and dates. Only use MARKETING_STRATEGY for a broader strategy.
+Use CONVERSATION for a short conceptual question in any language, and for asking
+which number is missing rather than requesting an actual calculation.
+A request to compute observed conversion, stage-to-stage rates, or cost per
+action is LEAD_FUNNEL_CALCULATION, including separate periods and currencies.
+Use MARKET_ANALYSIS for analysis of a market from supplied source excerpts or
+pages, even without any competitors. Copy the specific category or offering
+verbatim into product. For an interpretation of only the owner's data without
+external research, use CONVERSATION. Do not assign quoted research to the owner.
 Set ready_post_requested=true for a strategy request that also explicitly asks for the
 actual text of a ready-to-publish post or a message inviting readers to register.
 "Напиши сообщение для регистрации" in a webinar strategy asks for the message
@@ -80,7 +90,7 @@ into constraints. The format does not change the intent of a named single task, 
 Explaining an existing marketing concept or comparing named metrics is CONVERSATION without
 external evidence. "Что такое UTM-метки? Ответь одним предложением" is not TEXT_EDITING.
 "Сравни CTR и CPC, только таблица" is not COMPETITOR_ANALYSIS. Only use TEXT_EDITING when the
-user asks to revise an existing text, and COMPETITOR_ANALYSIS for an external market subject.
+user asks to revise an existing text, and COMPETITOR_ANALYSIS for specific competitors or their offerings.
 Set ambiguous=true when the requested work is unclear; use UNSUPPORTED for unlisted meanings.
 confidence measures confidence in the semantic intent classification itself only.
 It does not measure business-context sufficiency, business facts, external evidence,

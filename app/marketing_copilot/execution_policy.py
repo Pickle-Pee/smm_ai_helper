@@ -1,4 +1,5 @@
 """Allowlisted deterministic depth selection; proposals never execute anything."""
+import re
 from types import MappingProxyType
 
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey
@@ -10,6 +11,7 @@ from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode, I
 
 
 _MODULES = MappingProxyType({
+    IntentKind.MARKET_ANALYSIS: ModuleId.MARKET_ANALYSIS,
     IntentKind.POST_GENERATION: ModuleId.CREATOR,
     IntentKind.TEXT_EDITING: ModuleId.COPY_EDITOR,
     IntentKind.COMPETITOR_ANALYSIS: ModuleId.COMPETITOR_ANALYSIS,
@@ -19,6 +21,31 @@ _POSITIONING_KEYS = frozenset({
     PlanningInputKey.CUSTOMER_JOB_OR_NEED, PlanningInputKey.RELEVANT_ALTERNATIVE,
     PlanningInputKey.PRODUCT_TRUTH,
 })
+
+
+_CALENDAR = re.compile(
+    r"\b(?:календар\w* (?:публикаци\w*|постов|контента)|контент[ -]?(?:план|календарь)|"
+    r"(?:content|publication|editorial) (?:calendar|schedule|plan))\b", re.I)
+_EDIT_SOURCE = re.compile(
+    r"\b(?:текст|исходник|пост|оригинал|text|original|post)\s*:\s*\S|"
+    r"\b(?:перепиши|отредактируй|перефразируй|сократи|rewrite|edit|rephrase)\b[^.!?]{0,300}"
+    r"[«\"“„][^»\"”\n]{3,}[»\"”“]", re.I)
+_CONCEPT = re.compile(r"(?:^|[.!?]\s+)(?:why|what (?:is|are)|how (?:does|do)|зачем|почему)\s+[^?]{1,250}\?", re.I)
+_MISSING_NUMBER = re.compile(r"\b(?:which|what)\s+(?:number|value|count)\s+is\s+missing\b|"
+                             r"какого (?:числа|значения) не хватает", re.I)
+
+
+def _bounded_task(kind, message):
+    if kind is IntentKind.TEXT_EDITING:
+        return bool(_EDIT_SOURCE.search(message))
+    if kind is IntentKind.LEAD_FUNNEL_CALCULATION:
+        return bool(_MISSING_NUMBER.search(message))
+    if re.search(r"\b(?:стратеги\w*|strategy)\b", message, re.I):
+        return False
+    if kind in {IntentKind.MARKETING_STRATEGY, IntentKind.POST_GENERATION} and _CALENDAR.search(message):
+        return True
+    return (kind is IntentKind.MARKETING_STRATEGY and _CONCEPT.search(message)
+            and not re.search(r"\b(?:plan|план)\b", message, re.I))
 
 
 class ExecutionPolicy:
@@ -51,6 +78,11 @@ class ExecutionPolicy:
         def conversation(reason):
             return decision(ExecutionMode.CONVERSATION, reason)
 
+        # Respect source roles and retain full strategies, even with an embedded calendar.
+        if (not intent.ambiguous and not intent.external_evidence_required and not intent.provided_urls
+                and not RequestedReplyFormat.asks_for_full_strategy(message)
+                and _bounded_task(intent.kind, message)):
+            return conversation(ReasonCode.CONVERSATION_REQUEST)
         if (not intent.external_evidence_required and not intent.provided_urls
                 and RequestedReplyFormat.from_text(message) is not None
                 and not RequestedReplyFormat.asks_for_full_strategy(message)):

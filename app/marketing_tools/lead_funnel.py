@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .observed_metrics import ObservedMetrics, observed_metrics
+
 
 class StrictValue(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True, revalidate_instances="always")
@@ -69,6 +71,16 @@ class FunnelOutput(StrictValue):
 
 class LeadFunnelCalculator:
     key = "lead_funnel_calculator_v1"
+
+    def calculate_message(self, message: str) -> FunnelOutput | ObservedMetrics:
+        try:
+            inputs = self.parse(message)
+        except ToolInputNeeded:
+            report = observed_metrics(message)
+            if report is None:
+                raise
+            return report
+        return self.execute(inputs)
 
     def execute(self, inputs: FunnelInput) -> FunnelOutput:
         inputs = FunnelInput.model_validate(inputs)
