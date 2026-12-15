@@ -80,6 +80,29 @@ _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)")
 _TABLE_RULE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*)?$")
 
 
+_LIST_INSTRUCTION = re.compile(
+    r"\b(?:list|give|suggest|provide|return|include|write|show|name|(?:answer|reply|respond) (?:in|with)|list (?:of|with))"
+    r"\s+(?:me\s+)?(?:(?:exactly|only|just)\s+)?$"
+)
+_SYMBOL = r"(?:[—–-]|[₽€$£%][.,!?]?)"
+
+
+def _item_count(text: str) -> int | None:
+    for match in _ITEMS.finditer(text):
+        # Bare inventory counts are not a request for a list.
+        if (re.search(r"\bitems?$", match[0]) and not _LIST_INSTRUCTION.search(text[:match.start()])
+                and not re.search(r"\b(?:short|bullet)\s+items?$", match[0])):
+            continue
+        return _quantity(_ITEMS, match[0])
+    return None
+
+
+def _word_part(value) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(rf"(?:\S+|{_SYMBOL} \S+|\S+ {_SYMBOL})", value):
+        return False
+    return len(_WORD_TOKEN.findall(value)) == 1 or bool(re.fullmatch(_SYMBOL, value))
+
+
 def _quantity(pattern: re.Pattern, text: str, numbers: dict[str, int] = _NUMBERS) -> int | None:
     match = pattern.search(text)
     if match is None:
@@ -114,7 +137,7 @@ class RequestedReplyFormat:
         exact = _quantity(_EXACT_WORDS, text, _WORD_COUNTS)
         english, russian = bool(_ENGLISH.search(text)), bool(_RUSSIAN.search(text))
         shape = cls(
-            sentences=_quantity(_SENTENCES, text), items=_quantity(_ITEMS, text),
+            sentences=_quantity(_SENTENCES, text), items=_item_count(text),
             max_words=exact or _quantity(_WORDS, text, _WORD_COUNTS), exact_words=exact is not None,
             language=None if english == russian else "English" if english else "Russian",
             one_action=bool(_ACTION.search(text)),
@@ -208,8 +231,8 @@ class RequestedReplyFormat:
         if self.uses_word_array:
             words = response.get("words")
             if (not isinstance(words, list) or not 1 <= len(words) <= self.max_words
-                    or any(not isinstance(word, str) or not re.fullmatch(r"\S+", word)
-                           or len(_WORD_TOKEN.findall(word)) != 1 for word in words)):
+                    or not all(_word_part(word) for word in words)
+                    or not any(_WORD_TOKEN.search(word) for word in words)):
                 return ""
             return " ".join(words)
         if not self.separates_action_and_points:
@@ -251,6 +274,7 @@ class RequestedReplyFormat:
             if self.uses_word_array and structured_action:
                 parts.append("Write the complete short answer as an array of words, in reading order. "
                              "Each item has one word, with punctuation attached if needed. "
+                             "Group a spaced currency symbol or dash with its adjacent word or number. "
                              "The server joins the items with spaces.")
         if self.name_only:
             parts.append("Give only the requested name on one line. Omit the formula, definition and commentary.")

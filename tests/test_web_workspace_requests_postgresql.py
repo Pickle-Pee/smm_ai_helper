@@ -33,7 +33,7 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "live_graph"])
+@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "live_graph"])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -50,7 +50,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     live = kind == "live_graph"
     if live:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
-    if kind == "dialogue":
+    if kind in {"dialogue", "rejected"}:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
         monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
         monkeypatch.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
@@ -68,7 +68,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
         intent = {"graph": IntentKind.MARKETING_STRATEGY, "live_graph": IntentKind.MARKETING_STRATEGY,
                   "continuation": IntentKind.POST_GENERATION,
-                  "dialogue": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
+                  "dialogue": IntentKind.CONVERSATION, "rejected": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         mentor_model = AsyncMock(return_value=json.dumps({
@@ -116,6 +116,23 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                if kind == "rejected":
+                    rejected = AsyncMock(return_value=(json.dumps({"words": ["Недопустимый", "текст"]}), {}))
+                    monkeypatch.setattr(assistant_core, "openai_chat", rejected)
+                    body = {"request_key": key, "revision": 1,
+                            "message": "In English, name a useful metric, at most six words."}
+                    response = await owner.post(path, json=body)
+                    assert response.status_code == 200 and response.json()["state"] == "failed", response.text
+                    assert response.json()["assistant_message"] is None
+                    assert response.json()["next_action"] == "start_new_request"
+                    mid = response.json()["user_message"]["id"]
+                    app.state.copilot_api = composition()
+                    assert (await second_device.get(f"/v2/threads/{thread}/requests/{key}")).json()["state"] == "failed"
+                    assert (await owner.get(f"/v2/messages/{mid}/result")).status_code == 410
+                    assert (await owner.post(path, json=body)).json()["state"] == "failed"
+                    rejected.assert_awaited_once()
+                    interpreter.assert_awaited_once()
+                    return
                 if kind == "dialogue":
                     attempts = []
                     entered, release = asyncio.Event(), asyncio.Event()

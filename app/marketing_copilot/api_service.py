@@ -125,6 +125,13 @@ class CopilotAPIService:
                     conversation=tuple(entry(key, value, layer="conversation") for key, value in context.conversation.items()),
                     dialogue=context.dialogue,
                 )
+        except ExecutionInvalid:
+            # A complete response did not pass local validation. Do not
+            # advertise this as an uncertain provider outcome or retry it.
+            await asyncio.shield(self.executions.finish(
+                scope.owner_id, payload, token, workspace_scope=scope, rejected=True,
+            ))
+            raise
         except BaseException:
             await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope))
             raise

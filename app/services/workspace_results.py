@@ -121,6 +121,8 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
                     saved = await store_snapshot(db, message, state, "RUN", result.model_dump(mode="json"), graph, graph=True)
             return Outcome(state, snapshot=saved, live=live)
     if receipt is not None:
+        if receipt.status == "ambiguous" and receipt.state_json.get("outcome") == "rejected":
+            return Outcome("failed")
         return Outcome("ambiguous" if receipt.status == "ambiguous" else "running")
     if message.core_claimed:
         return Outcome("expired", reason="receipt_expired")

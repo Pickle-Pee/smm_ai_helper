@@ -431,3 +431,43 @@ def test_explicit_language_and_spelled_word_limits(monkeypatch, prompt, answer, 
     assert schema["minItems"] == minimum and schema["maxItems"] == maximum
     assert "English" in provider.call_args.kwargs["messages"][0]["content"]
     provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("answer", [
+    "Коробка 5 л — 170 ₽. Закажите в чате.",
+    "Встреча в пятницу — 25 €. Позвоните нам.",
+])
+def test_word_limited_copy_keeps_standalone_currency_and_dash(monkeypatch, answer):
+    provider = AsyncMock(return_value=(json.dumps({"words": answer.split()}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    reply = asyncio.run(ChatResponseService().generate(
+        "Сократи объявление до 15 слов.", "", {}, [], workspace_dialogue=True))
+    assert reply["reply"] == answer
+    provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("text,count", [
+    ("We sold four items last week. Answer in one sentence.", None),
+    ("A set with five items costs $60. Reply in one sentence.", None),
+    ("I have 9 items in stock. Give two bullet points.", 2),
+    ("One item was returned. Explain in one short sentence.", None),
+    ("Give three items to check.", 3),
+    ("Reply in three short items.", 3),
+    ("List exactly four items.", 4),
+])
+def test_business_item_counts_are_not_answer_shape(text, count):
+    from app.services.requested_reply_format import RequestedReplyFormat
+    shape = RequestedReplyFormat.from_text(text)
+    assert shape is not None and shape.items == count
+    if count is None:
+        assert shape.sentences == 1 and shape.accepts("How many inquiries did you receive?")
+
+
+def test_punctuation_at_exact_word_limit_does_not_hide_extra_words():
+    from app.services.requested_reply_format import RequestedReplyFormat
+    shape = RequestedReplyFormat.from_text("Ответь ровно три слова.")
+    rendered = shape.render({"words": ["Цена —", "170 ₽", "сегодня."]})
+    assert rendered == "Цена — 170 ₽ сегодня." and shape.accepts(rendered)
+    assert not shape.render({"words": ["Цена ниже", "170 ₽", "сегодня."]})
+    assert not shape.render({"words": ["—", "€", "₽"]})
+    assert not shape.accepts("Цена — 170 ₽ только сегодня.")

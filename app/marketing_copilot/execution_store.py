@@ -186,7 +186,7 @@ class ExecutionStore:
             # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
             raise ProviderUnavailable()
 
-    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None):
+    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False):
         from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
 
         rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
@@ -211,7 +211,10 @@ class ExecutionStore:
                     or row.status != "running" or row.state_json.get("token") != token):
                 raise CopilotAPIError(409, "request_conflict")
             if response is None:
-                row.status, row.state_json = "ambiguous", {}
+                # Older readers must still fence this key and must never
+                # interpret a new receipt status as an in-progress request.
+                row.status = "ambiguous"
+                row.state_json = {"outcome": "rejected"} if rejected else {}
             else:
                 wire = response.model_dump(mode="json")
                 if workspace_scope is None:
