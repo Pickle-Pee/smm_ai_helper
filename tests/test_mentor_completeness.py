@@ -122,6 +122,10 @@ def test_current_numeric_report_is_kept_with_formatted_advice(report, followup, 
     assert ("Из вашего запроса" in rendered) == required
     assert followup not in rendered and "99 мест" not in rendered
     assert bool(json.loads(model.await_args.kwargs["text"]).get("required_quantity_evidence")) == required
+    if required:
+        instruction = model.await_args.kwargs["instruction"]
+        assert "evidence selection rules apply only when required_quantity_evidence" in instruction
+        assert "evidence_id null in every block" in instruction
     model.assert_awaited_once()
 
 
@@ -138,3 +142,37 @@ def test_required_source_survives_provider_catalog_limit():
     key, = coverage.required
     assert list(catalog) == [key]
     assert catalog[key].text == "Цена абонемента — 320 ₽ за сеанс."
+
+
+@pytest.mark.parametrize("report,followup,required", [
+    ("На складе 32 детали.", "Как обновить описание и что спросить у покупателя?", True),
+    ("Осталось 7 слотов при подтверждении расписания.", "Что изменить в плане?", True),
+    ("We received 15 messages.", "How should we update the offer?", True),
+    ("Допустим, доступно 16 мест.", "Как изменить план?", False),
+    ("Доступно 12 мест.", "Какой бюджет указан в сохранённой стратегии?", False),
+    ("Свободно 18 мест.", "Что изменить в плане и какой бюджет указан в профиле?", False),
+    ("Есть 3 записи.", "Что изменить с учётом бюджета из сохранённой стратегии? Ответь одним предложением.", False),
+    ("Есть 22 места.", "Что делать, если придут 50 человек?", False),
+    ("Всего 10 заказов.", "Как изменить план? Бюджет пока неизвестен.", False),
+])
+def test_unformatted_advice_binds_the_complete_report_without_swallowing_other_questions(report, followup, required):
+    from app.marketing_copilot.mentor import structured_quantity_check
+    from app.marketing_copilot.mentor_coverage import prepare_evidence
+
+    question = f"{report} {followup}"
+    packet = {
+        "run_id": "a" * 64, "current_question": question,
+        "reported_inputs": ["Бюджет 500 рублей."], "dialogue": [], "feedback": [],
+    }
+    shape = RequestedReplyFormat.from_text(question)
+    catalog, coverage = prepare_evidence(packet, shape, quantity_check=structured_quantity_check)
+    if required:
+        assert coverage is not None and not coverage.factual_lookup
+        key, = coverage.required
+        assert catalog[key].text == report
+        assert coverage.render(catalog, None, prose=["Проверьте условия."]) == [
+            "Проверьте условия.", f"Из вашего запроса: «{report}»",
+        ]
+    else:
+        assert coverage is None
+        assert any("500 ₽" in item.text for item in catalog.values())
