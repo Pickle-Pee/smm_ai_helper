@@ -1,0 +1,200 @@
+"""Deterministic calculations on observed counts, separate from lead forecasts."""
+from dataclasses import dataclass
+from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
+import re
+
+
+class ObservationsNeeded(ValueError):
+    def __init__(self, field):
+        self.field = field
+
+
+@dataclass(frozen=True)
+class ObservedMetrics:
+    rows: tuple[tuple[str, str], ...]
+    table: bool
+
+
+_COUNT = r"(?:[0-9]{1,3}(?: [0-9]{3}){1,4}|[0-9]{1,15})"
+_AMOUNT = rf"{_COUNT}(?:[.,][0-9]{{1,8}})?"
+_START = r"(?<![\w+−–—-])(?<![0-9][., ])"
+_MONEY = re.compile(_START + rf"({_AMOUNT})\s*(₽|руб(?:лей|ля|ль)?\b|RUB\b|USD\b|EUR\b|€|\$|GBP\b|£|KZT\b|₸)", re.I)
+_RATIO = re.compile(_START + rf"({_COUNT})(?:\s+[а-яёa-z]+)?\s+из\s+({_COUNT})(?![\w-]|[., ][0-9])", re.I)
+_UNITS = {
+    "посетители": r"посетител\w*", "обращения": r"обращени\w*",
+    "лиды": r"лид(?:а|ов|ы)?", "заявки": r"заяв(?:ка|ок|ки|ку)",
+    "записи": r"запис(?:ей|и|ь|ях)", "визиты": r"визит\w*",
+    "покупки": r"покуп(?:ка|ки|ок|ку)", "заказы": r"заказ(?:а|ов|ы)?", "клики": r"клик\w*",
+}
+_UNIT = "|".join(_UNITS.values())
+_STAGE = re.compile(
+    _START + rf"({_COUNT})\s+(?:состоявшихся\s+)?({_UNIT})\b"
+    rf"|\b({_UNIT})\s*[:=]?\s*({_COUNT})(?![\w-]|[., ][0-9])", re.I)
+_COST_NAMES = {
+    "лиды": "CPL", "заявки": "Стоимость заявки", "записи": "Стоимость записи",
+    "визиты": "Стоимость визита", "покупки": "Стоимость покупки", "заказы": "Стоимость заказа",
+    "обращения": "Стоимость обращения", "клики": "CPC", "посетители": "Стоимость посетителя",
+}
+_REQUESTED_ACTION = re.compile(
+    rf"\b(?:стоимость|стоит|цена|за)\s+(?:од(?:ного|ной|ин|на)\s+)?({_UNIT})\b", re.I)
+_PERIOD = re.compile(
+    r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b"
+    r"|\b(?:в|за|на)\s+(день|сутки|недел\w*|месяц|квартал|год)\b", re.I)
+_DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DATE = rf"(?:{_DAY}\.{_MONTH}\.[0-9]{{4}}|[0-9]{{4}}-{_MONTH}-{_DAY})"
+_DATE_RANGE = re.compile(
+    rf"(?<![\w+−–—-])(?:{_DATE}\s*[-–—]\s*{_DATE}\b|"
+    rf"{_DAY}\s*[-–—]\s*{_DAY}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
+    rf"сентября|октября|ноября|декабря)\b)", re.I)
+_STANDALONE_COUNT = re.compile(
+    rf"\s*(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
+    rf"{_COUNT}\s+(?:состоявшихся\s+)?(?:{_UNIT})\s*", re.I)
+_CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи])\b", re.I)
+_COST = re.compile(r"\b(?:стоимост\w*|стоит|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
+_PRECISION = re.compile(r"до (одного|двух|тр[её]х|четыр[её]х|[0-6]) зна(?:к|ка|ков)\b", re.I)
+_AMBIGUOUS = re.compile(r"\b(?:около|примерно|более|менее|свыше|минимум|максимум|порядка|или)\b|"
+                        r"[0-9]\s*[-–—+]\s*[0-9]|[+−-]\s*[0-9]|\bот\s+[0-9]+\s+до\b", re.I)
+
+
+def _number(value):
+    return Decimal(value.replace(" ", "").replace(",", "."))
+
+
+def _fmt(number):
+    return format(number.normalize(), "f").replace(".", ",")
+
+
+def equation(numerator, denominator, unit, places=None):
+    if denominator <= 0:
+        raise ObservationsNeeded("positive_denominator")
+    if unit == "%" and numerator > denominator:
+        raise ObservationsNeeded("cohort_counts")
+    with localcontext(Context(prec=34, rounding=ROUND_HALF_UP)):
+        value = numerator / denominator
+        expression = f"{_fmt(numerator)}/{_fmt(denominator)}"
+        if unit == "%":
+            value *= 100
+            expression += " × 100"
+        rounded = value.quantize(Decimal(1).scaleb(-(2 if places is None else places)))
+        answer = _fmt(rounded) if places is None else format(rounded, "f").replace(".", ",")
+        return f"{expression} = {answer}" + ("%" if unit == "%" else f" {unit}")
+
+
+def _check_period(text):
+    months = set()
+    periods = set()
+    for month, period in _PERIOD.findall(text.casefold()):
+        if month:
+            months.add(month)
+        else:
+            periods.add(period[:4])
+    if len(months) > 1 or len(periods) > 1 or len(set(_DATE_RANGE.findall(text))) > 1:
+        raise ObservationsNeeded("cohort_counts")
+
+
+def _stage_key(name):
+    return next(k for k, pattern in _UNITS.items() if re.fullmatch(pattern, name, re.I))
+
+
+def _stages(text):
+    stages = []
+    for match in _STAGE.finditer(text):
+        count, name = (match[1], match[2]) if match[1] else (match[4], match[3])
+        key = _stage_key(name)
+        stages.append((key, _number(count)))
+    if len(set(key for key, _ in stages)) != len(stages):
+        raise ObservationsNeeded("cohort_counts")
+    return stages
+
+
+def _cost_rows(text, places):
+    # A separate spend requires its own clause, unit and denominator. Never sum currencies.
+    parts = re.split(r"(?<!\bруб)[.!?;\n](?![0-9])", text, flags=re.I)
+    groups = [part for part in parts if _MONEY.search(part)]
+    if not groups:
+        raise ObservationsNeeded("observed_spend")
+    if len(groups) > 12:
+        raise ObservationsNeeded("cohort_counts")
+    detached = [i for i, part in enumerate(parts)
+                if part not in groups and _STAGE.search(part) and not _RATIO.search(part)]
+    if detached:
+        # Only a plain, adjacent count can complete a single otherwise missing denominator.
+        if (len(groups) != 1 or len(detached) != 1 or detached[0] != parts.index(groups[0]) + 1
+                or _STAGE.search(_MONEY.sub(" ", groups[0]))
+                or not _STANDALONE_COUNT.fullmatch(parts[detached[0]])):
+            raise ObservationsNeeded("cohort_counts")
+        groups[0] += ". " + parts[detached[0]]
+    targets = {_stage_key(match[1]) for match in _REQUESTED_ACTION.finditer(text)}
+    cpl = re.search(r"\bcpl\b", text, re.I)
+    if re.search(r"\bcpc\b", text, re.I):
+        targets.add("клики")
+    for group in groups:
+        amounts = list(_MONEY.finditer(group))
+        if len(amounts) != 1 or re.search(r"\b(?:цена продукта|выручк\w*|прибыл\w*|чек)\b", group, re.I):
+            raise ObservationsNeeded("cohort_counts")
+        _check_period(group if len(groups) > 1 else text)
+        amount, currency = amounts[0].groups()
+        if currency.lower().startswith("руб"):
+            currency = "₽"
+        stages = _stages(_MONEY.sub(" ", group))
+        wanted = targets.copy()
+        if cpl:
+            wanted.add("лиды" if any(key == "лиды" for key, _ in stages) else "заявки")
+        if not stages or not wanted.issubset(dict(stages)) or (len(stages) > 1 and not wanted):
+            raise ObservationsNeeded("observed_count")
+        label = ""
+        if len(groups) > 1:
+            prefix = group.partition(":")[0].strip()
+            if ":" not in group or len(prefix) > 80 or not prefix:
+                raise ObservationsNeeded("cohort_counts")
+            label = prefix + " · "
+        for key, value in stages:
+            if not wanted or key in wanted:
+                yield label + _COST_NAMES[key], equation(_number(amount), value, currency, places)
+
+
+def _conversion_rows(text, places):
+    _check_period(text)
+    ratios = list(_RATIO.finditer(text))
+    if ratios:
+        if len(ratios) != 1:
+            raise ObservationsNeeded("cohort_counts")
+        yield "Конверсия", equation(_number(ratios[0][1]), _number(ratios[0][2]), "%", places)
+        return
+    stages = _stages(text)
+    if len(stages) < 2:
+        raise ObservationsNeeded("conversion_base")
+    adjacent = re.search(r"\b(?:соседн\w*|кажд\w+ этап\w*|поэтапн\w*|по этапам)\b", text, re.I)
+    overall = re.search(r"\b(?:общ|итогов)\w+ конверси", text, re.I)
+    if len(stages) > 2 and not (adjacent or overall):
+        raise ObservationsNeeded("cohort_counts")
+    if len(stages) == 2 or adjacent:
+        for (start, base), (end, count) in zip(stages, stages[1:]):
+            yield f"{start} → {end}", equation(count, base, "%", places)
+    if len(stages) > 2 and overall:
+        yield "Общая конверсия", equation(stages[-1][1], stages[0][1], "%", places)
+
+
+def observed_metrics(message: str) -> ObservedMetrics | None:
+    """Return None for the separate, whole-message forecasting grammar."""
+    text = message.replace("\u00a0", " ").replace("\u202f", " ")
+    conversion = _CONVERSION.search(text)
+    cost = _COST.search(text)
+    if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
+        return None
+    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)):
+        raise ObservationsNeeded("cohort_counts")
+    precision = _PRECISION.search(text)
+    places = None
+    if precision:
+        token = precision[1].casefold().replace("ё", "е")
+        places = int(token) if token.isdigit() else ("", "одного", "двух", "трех", "четырех").index(token)
+    rows = []
+    if conversion:
+        rows.extend(_conversion_rows(text, places))
+    if cost:
+        rows.extend(_cost_rows(text, places))
+    if not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
+        raise ObservationsNeeded("cohort_counts")
+    return ObservedMetrics(tuple(rows), bool(re.search(r"\bтаблиц", text, re.I)))

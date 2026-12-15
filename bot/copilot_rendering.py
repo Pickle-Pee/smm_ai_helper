@@ -36,6 +36,12 @@ FIELDS = {
     "up_to_three_valid_competitor_urls": "Пришлите до трёх ссылок на конкурентов и укажите их роли кнопками.",
     "external_research_source": "Пришлите ссылку на конкурента или источник о рынке и выберите её роль кнопкой.",
     "market_research_source": "Пришлите источник о рынке и выберите его роль кнопкой.",
+    "positive_denominator": "Деление на ноль невозможно. Укажите ненулевое исходное количество.",
+    "conversion_base": "Укажите исходное число обращений или посетителей той же группы.",
+    "cohort_counts": "Укажите точные числа для каждого этапа и периода отдельно, без диапазонов.",
+    "original_text": "Пришлите исходный текст вместе с пожеланиями к правке.",
+    "observed_count": "Сколько целевых действий получено за тот же период?",
+    "observed_spend": "Укажите сумму расходов и валюту за тот же период.",
     "budget": "Какой бюджет?",
     "cpl": "Какова стоимость одного лида?",
     "cpc": "Какова стоимость одного клика?",
@@ -92,7 +98,14 @@ def limits(values):
     return ["⚠ Ограничения\n" + bullets(values)] if values else []
 
 
-def calculation(value: dto.Calculation) -> list[str]:
+def calculation(value: dto.Calculation | dto.ObservedCalculation) -> list[str]:
+    if isinstance(value, dto.ObservedCalculation):
+        if value.table:
+            rows = ["Показатель | Расчёт", "--- | ---"]
+            rows.extend(f"{label} | {answer}" for label, answer in value.outputs.items())
+        else:
+            rows = [f"{label}: {answer}" for label, answer in value.outputs.items()]
+        return ["\n".join(rows)]
     labels = dict(budget="Бюджет", cpc="Стоимость клика", cpl="Стоимость лида", traffic="Посещения",
         conversion_rate_percent="Конверсия, %", required_leads="Нужно лидов", clicks="Клики", leads="Лиды",
         required_traffic="Нужное число посещений", required_budget="Нужный бюджет")
