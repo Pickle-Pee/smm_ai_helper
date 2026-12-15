@@ -250,7 +250,10 @@ async def execute(message, actor, state, pending, *, processing_text=None):
             groups = (response.actions if response.code == "strategy_resources_unclear" else
                       ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
                        for group in response.alternatives])
-            text = "Чтобы продолжить, пришлите уточнённый запрос:\n" + "\nИЛИ\n".join(groups)
+            if response.code == "strategy_resources_unclear":
+                text = "Дополните исходный запрос. Для другой задачи начните новый запрос /new.\n" + "\n".join(groups)
+            else:
+                text = "Чтобы продолжить, пришлите уточнённый запрос:\n" + "\nИЛИ\n".join(groups)
             if any(k in {"budget", "traffic", "cpl", "cpc"} for group in response.alternatives for k in group):
                 text += "\nНапример: Рассчитай лиды при бюджете 10000 и CPL 500"
             await send_text(message, text, reply_markup=keyboard([("Отмена", action(pending, "cancel"))]))
@@ -318,7 +321,13 @@ async def receive(message, state: FSMContext):
             return
     elif pending.get("phase") == "rewrite":
         # API v1's deterministic calculator reads the whole message, not context.
-        pending["payload"]["message"] = message.text
+        text = message.text
+        if (pending.get("requirements") or {}).get("code") == "strategy_resources_unclear":
+            text = pending["payload"]["message"] + "\n\nУточнение пользователя:\n" + text
+            if len(text) > 12000:
+                await send_text(message, "Запрос с уточнением длиннее 12000 символов. Сократите уточнение.")
+                return
+        pending["payload"]["message"] = text
     await execute(message, actor, state, pending)
 
 

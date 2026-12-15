@@ -208,8 +208,8 @@ BOUND_OFFER_OUTPUTS = frozenset({
 CURRENT_BOUND_OFFER_VERSION = 7
 
 
-def _numbered_positioning_choice(identity, truth, audience):
-    if not audience or not any(char.isdigit() for char in identity[1] + audience[1]):
+def _separate_offer_choice(identity, truth, audience):
+    if not audience:
         return {}
     from .positioning_assurance import has_product_assurance
 
@@ -241,7 +241,7 @@ def bound_offer_choices(evidence, *, statement_version=3):
 
     if product != truth[1]:
         if statement_version in (3, 4, 5, 6, 7):
-            return _numbered_positioning_choice(identity, truth, _single_source(evidence, "audience"))
+            return _separate_offer_choice(identity, truth, _single_source(evidence, "audience"))
         return {}
     if (any(mark in product for mark in "«»\r\n")
             or has_product_assurance(f"«{product}»", product_sources=(product,))):

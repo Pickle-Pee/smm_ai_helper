@@ -410,3 +410,13 @@ def test_value_proposition_without_owner_need_names_a_check_and_keeps_old_propos
 
     evidence["evd_need"] = {"role": "customer_need", "text": "Согласовать работу между участниками команды"}
     assert bound_offer_choices(evidence, statement_version=6) == bound_offer_choices(evidence, statement_version=7)
+
+
+def test_separate_product_and_terms_without_numbers_still_ground_the_proposal():
+    data = {"p": {"role": "product_identity", "text": "Очная консультация"},
+            "t": {"role": "product_truth", "text": "Подбор растений для дома"},
+            "a": {"role": "audience", "text": "Жители города"}}
+    choices = build_strategy_choices(data, prefer_specific=True, bound_offer=True)
+    statement, = choices["positioning_statement"]
+    assert all(row["text"] in statement["text"] for row in data.values())
+    assert sorted(data) == statement["required_source_ids"]

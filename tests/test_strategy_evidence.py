@@ -253,3 +253,64 @@ def test_channel_pilot_reads_a_literal_compound_channel_count(word, count):
     checked = invented.grounded(request).resolve(request, None)
     assert checked.missing == ("pilot_channels",)
     assert checked.schedule(None, {"channel_pilot"}).pilot_channels is None
+
+
+def test_periods_are_preserved_without_converting_calendar_months_to_week_totals():
+    source = "Бюджет 500 EUR в месяц. Свободно 9 окон на месяц. Составь план на 7 недель."
+    result = StrategyEvidence(budget=quote(source, "500 EUR в месяц"),
+        booking_capacity=quote(source, "9 окон на месяц"),
+        calendar_weeks=quote(source, "7 недель")).resolve(source, None)
+    assert not result.missing
+    report = " ".join(result.report(None))
+    assert "500 EUR в месяц" in report and "9 в месяц" in report
+    assert result.resources.calendar_weeks == 7
+    assert result.schedule(None, ("budget_allocation",)).spending_limit is None
+
+
+def test_included_reserve_and_capacity_with_explicit_total_are_not_conflicting_limits():
+    budget = "Бюджет на весь срок 9000 рублей, включая резерв 2000."
+    capacity = "Не больше 3 свободных мест за неделю, 15 окон за весь период."
+    terms = "План на 5 недель."
+    evidence = StrategyEvidence(
+        budget=(*quote(budget, "9000 рублей"), *quote(budget, "2000")),
+        booking_capacity=(*quote(capacity, "Не больше 3 свободных мест за неделю"), *quote(capacity, "15 окон")),
+        calendar_weeks=quote(terms, "5 недель"))
+    result = evidence.resolve(" ".join((terms, budget, capacity)), None)
+    assert not result.missing
+    report = " ".join(result.report(None))
+    assert all(value in report for value in ("9000 ₽", "2000 ₽", "3 в неделю", "15"))
+    assert result.fixed_split
+    assert result.schedule(None, ("budget_allocation",)).spending_limit is None
+
+
+@pytest.mark.parametrize("quantity", ["0 ₽", "Платного бюджета нет"])
+def test_explicit_zero_is_preserved_and_requests_no_paid_spending(quantity):
+    result = StrategyEvidence(budget=quote(quantity, quantity)).resolve(quantity, None)
+    assert result.resources.budget[0] == 0
+    assert result.schedule(None, ("budget_allocation",)).spending_limit is None
+    assert result.report(None)
+    assert StrategyEvidence().resolve("Составь план", None).report(None) == ()
+
+
+def test_period_does_not_authorize_ambiguous_budgets_or_historical_limits():
+    source = "Бюджет 500 EUR в месяц или 900 EUR в месяц."
+    evidence = StrategyEvidence(budget=(*quote(source, "500 EUR в месяц"), *quote(source, "900 EUR в месяц")))
+    assert evidence.resolve(source, None).missing == ("budget",)
+    assert not evidence.resolve(source, source).report(source)
+
+
+def test_zero_budget_never_instructs_cmo_to_create_paid_stages():
+    from app.marketing_copilot.orchestrator_adapter import OrchestratorAdapter
+    from app.marketing_copilot.execution_policy import ExecutionPolicy
+    from app.marketing_orchestrator import PlanningContext
+    from tests.test_marketing_copilot import intent
+
+    text = "План на 5 недель. Бюджет 0 ₽. Распредели бюджет."
+    resolution = StrategyEvidence(budget=quote(text, "0 ₽"), calendar_weeks=quote(text, "5 недель"),
+        deliverables=(StrategyDeliverable(kind="budget_allocation", source="Распредели бюджет."),)).resolve(text, None)
+    context = PlanningContext()
+    decision = ExecutionPolicy().decide(intent(IntentKind.MARKETING_STRATEGY), context)
+    adapted, scoped = OrchestratorAdapter().adapt(decision, context, message=text, strategy_evidence=resolution)
+    assert adapted.calendar_weeks == 5 and "0 ₽" in adapted.resource_limits[0]
+    assert "budget_allocation" not in adapted.strategy_requirements
+    assert any("Платное продвижение исключено" in line for line in scoped.constraints)
