@@ -129,3 +129,20 @@ def parse_resource_quantity(field, quote):
     if field == "weekly_hours":
         return value if value == value.quantize(Decimal("0.01")) else None
     return int(value) if value == value.to_integral_value() else None
+
+
+_PRICE = re.compile(
+    r"(?<![\w.,])(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[.,][0-9]{1,2})?"
+    r"\s*(?:₽|€|(?:руб(?:лей|ля|ль)?|rub|usd|eur|евро)\b)", re.I)
+_PRICE_PREFIX = re.compile(r"\b(?:цена|стоимость|за|price|for)\s*[:—-]?\s*$", re.I)
+
+
+def quoted_prices(text, *, explicit=False):
+    """Match literal offer prices without promoting an unrelated budget into ad copy."""
+    values = set()
+    for match in _PRICE.finditer(text):
+        if explicit and not _PRICE_PREFIX.search(text[:match.start()]):
+            continue
+        if price := parse_resource_quantity("budget", match[0]):
+            values.add(f"{price[0]:.2f} {price[1]}")
+    return values
