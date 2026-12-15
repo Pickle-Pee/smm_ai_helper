@@ -314,3 +314,15 @@ def test_zero_budget_never_instructs_cmo_to_create_paid_stages():
     assert adapted.calendar_weeks == 5 and "0 ₽" in adapted.resource_limits[0]
     assert "budget_allocation" not in adapted.strategy_requirements
     assert any("Платное продвижение исключено" in line for line in scoped.constraints)
+
+
+@pytest.mark.parametrize(("reserve", "accepted"), [
+    ("2 000", True), ("2 000 RUB", True), ("2000 евро", False), ("12 000 ₽", False),
+])
+def test_included_reserve_respects_currency_and_total(reserve, accepted):
+    source = f"Всего 10 000 ₽, включая резерв {reserve}."
+    result = StrategyEvidence(budget=(*quote(source, "10 000 ₽"), *quote(source, reserve))).resolve(source, None)
+    if accepted:
+        assert not result.missing and result.resources.included_reserve == Decimal("2000")
+    else:
+        assert result.missing == ("budget",)

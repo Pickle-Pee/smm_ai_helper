@@ -420,3 +420,13 @@ def test_separate_product_and_terms_without_numbers_still_ground_the_proposal():
     statement, = choices["positioning_statement"]
     assert all(row["text"] in statement["text"] for row in data.values())
     assert sorted(data) == statement["required_source_ids"]
+
+
+def test_separate_terms_do_not_gain_numeric_exemption_on_replay():
+    data = {"p": {"role": "product_identity", "text": "Очная консультация"},
+            "t": {"role": "product_truth", "text": "Подбор 4 растений"},
+            "a": {"role": "audience", "text": "Жители города"}}
+    for version in range(1, 8):
+        assert not bound_offer_choices(data, statement_version=version)
+    choices = build_strategy_choices(data, prefer_specific=True, bound_offer=True)
+    assert all("4" not in row["text"] for row in choices["positioning_statement"])

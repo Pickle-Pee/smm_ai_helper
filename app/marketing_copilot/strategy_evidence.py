@@ -1,7 +1,6 @@
 """Grounded proposals from the existing intent call, without execution authority."""
 import re
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
@@ -46,7 +45,8 @@ _CURRENT_BOOKING_CAPACITY = re.compile(
 _CADENCE = re.compile(r"\s+(?:(?:в|на|за)\s+(неделю|месяц)|(?:per|a|each)\s+(week|month)"
                       r"|(?:за|на)\s+весь\s+(?:срок|период))\b", re.I)
 _INCLUDED_RESERVE = re.compile(r"(?:включая|в том числе|из них)\s+резерв\s*[—:-]?\s*"
-                               r"([0-9]{1,9}(?:[.,][0-9]{1,2})?)\s*[.!]?\s*$", re.I)
+                               r"([0-9][0-9 \u00a0\u202f]*(?:[.,][0-9]{1,2})?(?:\s*(?:[а-яa-z]+|₽|€))?)"
+                               r"\s*[.!]?\s*$", re.I)
 
 
 def _period_quantity(candidate, match):
@@ -168,8 +168,8 @@ class StrategyEvidence(_StrictContract):
                     for quantity in current_quantities:
                         text, period = _period_quantity(candidate, quantity)
                         if field == "budget" and (reserve := _INCLUDED_RESERVE.search(candidate.source)):
-                            reserves.add(Decimal(reserve[1].replace(",", ".")))
-                            if quantity.span() == reserve.span(1):
+                            reserves.add(reserve[1].strip())
+                            if reserve.start(1) <= quantity.start() and quantity.end() <= reserve.end(1):
                                 continue
                         value = parse_resource_quantity(field, text)
                         if value is None:
@@ -204,12 +204,15 @@ class StrategyEvidence(_StrictContract):
                 else:
                     values[field] = resolved.pop()
         if reserves:
-            if (len(reserves) != 1 or "budget" not in values or values["budget"][1] is None
-                    or max(reserves) > values["budget"][0]):
+            amount, currency = values.get("budget", (None, None))
+            parsed = {parse_resource_quantity("budget", text) or
+                      parse_resource_quantity("budget", f"{text} {currency}") for text in reserves}
+            included = parsed.pop() if len(parsed) == 1 else None
+            if included is None or currency is None or included[1] != currency or included[0] > amount:
                 missing.add("budget")
                 values.pop("budget", None)
             else:
-                values["included_reserve"] = reserves.pop()
+                values["included_reserve"] = included[0]
         if any(not list(_literal_matches(message, item.source)) for item in self.deliverables):
             raise CopilotContractError("Strategy deliverables must be literal request excerpts")
         if any(item.count is not None and (item.kind != "channel_pilot"
