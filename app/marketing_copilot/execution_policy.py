@@ -3,6 +3,7 @@ import re
 from types import MappingProxyType
 
 from app.marketing_orchestrator import PlanningContext, PlanningInputKey
+from app.marketing_orchestrator.strategy import parse_calendar_weeks
 from app.module_registry import ModuleId, ModuleRegistry
 from app.services.requested_reply_format import RequestedReplyFormat
 
@@ -26,6 +27,17 @@ _POSITIONING_KEYS = frozenset({
 _CALENDAR = re.compile(
     r"\b(?:календар\w* (?:публикаци\w*|постов|контента)|контент[ -]?(?:план|календарь)|"
     r"(?:content|publication|editorial) (?:calendar|schedule|plan))\b", re.I)
+_DELIVERABLE = rf"(?:позиционирование|positioning|{_CALENDAR.pattern})\b"
+_COMPOSITE_REQUEST = re.compile(
+    rf"(?:^|[.!?;\n])\s*(?:(?:напиши|предложи|сформулируй|подготовь|составь|разработай|дай)(?:те)?|"
+    rf"write|prepare|develop|draft|propose|create)\s+(?:a\s+)?({_DELIVERABLE}[^.!?;\n]{{0,300}})(?=[.!?;\n]|$)",
+    re.I,
+)
+_COORDINATED = re.compile(
+    rf"(?:^|\b(?:и|and)\s+|,\s*)(?:a\s+)?({_DELIVERABLE})"
+    r"(?!\s+(?:уже|не|готов\w*|утвержден\w*|есть|already|is)\b)", re.I)
+_CALENDAR_DURATION = re.compile(
+    rf"{_CALENDAR.pattern}\s+(?:на|for)\s+((?:\d{{1,3}}|[^\W\d_]+)\s+(?:недел(?:ю|я|и|ь)|weeks?))\b", re.I)
 _EDIT_SOURCE = re.compile(
     r"\b(?:текст|исходник|пост|оригинал|text|original|post)\s*:\s*\S|"
     r"\b(?:перепиши|отредактируй|перефразируй|сократи|rewrite|edit|rephrase)\b[^.!?]{0,300}"
@@ -33,6 +45,29 @@ _EDIT_SOURCE = re.compile(
 _CONCEPT = re.compile(r"(?:^|[.!?]\s+)(?:why|what (?:is|are)|how (?:does|do)|зачем|почему)\s+[^?]{1,250}\?", re.I)
 _MISSING_NUMBER = re.compile(r"\b(?:which|what)\s+(?:number|value|count)\s+is\s+missing\b|"
                              r"какого (?:числа|значения) не хватает", re.I)
+
+
+def _composite_calendar(intent, message):
+    """Only explicit requests for both outputs qualify, never profile mentions."""
+    if intent.ambiguous or intent.kind not in {
+        IntentKind.POSITIONING, IntentKind.MARKETING_STRATEGY, IntentKind.POST_GENERATION,
+    } or not _CALENDAR.search(message):
+        return None
+    clauses = [match[1] for match in _COMPOSITE_REQUEST.finditer(message)]
+    outputs = [match[1] for clause in clauses for match in _COORDINATED.finditer(clause)]
+    if not (any(_CALENDAR.fullmatch(value) for value in outputs)
+            and any(value.casefold() in {"позиционирование", "positioning"} for value in outputs)):
+        return None
+    # Keep a literal planning request when intake retained only the positioning
+    # part. Do not recover a calendar length from goals or the reporting period.
+    literal = ". ".join(clauses)
+    update = {"kind": IntentKind.MARKETING_STRATEGY}
+    if literal not in intent.requested_output and len(intent.requested_output) + len(literal) < 2000:
+        update["requested_output"] = intent.requested_output + "\n" + literal
+    durations = [match[1] for match in _CALENDAR_DURATION.finditer(literal)]
+    if not intent.calendar_horizon and len(durations) == 1 and parse_calendar_weeks(durations[0]) is not None:
+        update["calendar_horizon"] = durations[0]
+    return MarketingIntent.model_validate({**intent.model_dump(), **update})
 
 
 def _bounded_task(kind, message):
@@ -68,6 +103,9 @@ class ExecutionPolicy:
         if type(intent) is not MarketingIntent or type(context) is not PlanningContext:
             raise CopilotContractError("Policy requires MarketingIntent and resolved PlanningContext")
         intent = MarketingIntent.model_validate(intent)
+        bundle = _composite_calendar(intent, message)
+        if bundle is not None:
+            intent = bundle
 
         def decision(mode, reason, **selector):
             reasons = (reason,)
@@ -79,11 +117,11 @@ class ExecutionPolicy:
             return decision(ExecutionMode.CONVERSATION, reason)
 
         # Respect source roles and retain full strategies, even with an embedded calendar.
-        if (not intent.ambiguous and not intent.external_evidence_required and not intent.provided_urls
+        if (bundle is None and not intent.ambiguous and not intent.external_evidence_required and not intent.provided_urls
                 and not RequestedReplyFormat.asks_for_full_strategy(message)
                 and _bounded_task(intent.kind, message)):
             return conversation(ReasonCode.CONVERSATION_REQUEST)
-        if (not intent.external_evidence_required and not intent.provided_urls
+        if (bundle is None and not intent.external_evidence_required and not intent.provided_urls
                 and RequestedReplyFormat.from_text(message) is not None
                 and not RequestedReplyFormat.asks_for_full_strategy(message)):
             if intent.kind is IntentKind.MARKETING_STRATEGY or (

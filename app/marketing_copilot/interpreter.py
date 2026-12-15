@@ -19,7 +19,11 @@ The semantic intent describes meaning only. Never choose an executor, tool key, 
 execution permission or binding. Do not return reasoning, chain-of-thought or extra fields.
 POST_GENERATION means writing a post; TEXT_EDITING means revising existing text.
 A standalone publication calendar or content plan is CONVERSATION, even with a
-business goal and dates. Only use MARKETING_STRATEGY for a broader strategy.
+business goal and dates. Requesting both new positioning and a publication calendar
+is MARKETING_STRATEGY, even if the request begins with positioning. Keep all requested
+deliverables in requested_output, including the calendar horizon, ready posts and
+visual briefs. Extract strategy evidence for the entire plan. Existing positioning
+provided as background does not turn a standalone calendar into strategy.
 Use CONVERSATION for a short conceptual question in any language, and for asking
 which number is missing rather than requesting an actual calculation.
 A request to compute observed conversion, stage-to-stage rates, or cost per
