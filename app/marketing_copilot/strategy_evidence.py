@@ -32,6 +32,17 @@ _RANGE_BEFORE = re.compile(r"(?:[0-9]\s*[–—−-]\s*|[-−])$")
 _BUDGET_PERIOD = re.compile(r"\s+(?:на|for|over)\s+([^;,.!?]{2,36})[.!?]?\s*$", re.IGNORECASE)
 _CALENDAR_ANCHOR = re.compile(r"\b(?:план|календарь|roadmap|plan|calendar)\s+(?:на|for|over)\s+", re.I)
 _CALENDAR_END = re.compile(r"[ \t]*(?=[.!?;\n]|(?:при|with)\b|$)", re.I)
+_PRODUCTION_QUANTITY = (
+    r"[0-9]{1,6}\s+(?:(?:заказ(?:а|ов)?|издели[еяй]|единиц(?:а|ы)?|штук[аи]?)\s+(?:в|за)\s+неделю"
+    r"|(?:units?|items?|orders?)\s+(?:each|per|a)\s+week)"
+)
+_PRODUCTION_LIMIT = re.compile(
+    r"(?:^|[.!?;\n,])\s*(?:лимит(?: выпуска| производства)?|мощност(?:ь|и)(?: хватает)?"
+    r"|можем (?:изготовить|выпустить|выполнить)|(?:production )?capacity|we can (?:make|produce))"
+    r"(?:\s*[:=—-]\s*|\s+)(?:(?:не более(?: чем на)?|до|up to|at most)\s+)?"
+    rf"(?P<quantity>{_PRODUCTION_QUANTITY})(?=[ \t]*(?:[.!;\n]|$))", re.I,
+)
+_VISIT_MENTION = re.compile(r"\b(?:выезд\w*|визит(?:ов|а|ы|ами)?|поезд(?:к\w*|ок)|посещени\w*|разъезд\w*|visits?|trips?|on-site)\b", re.I)
 _BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
 _BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
 _CURRENT_BOOKING_CAPACITY = re.compile(
@@ -94,13 +105,17 @@ class ResolvedStrategyEvidence:
     deliverables: tuple[StrategyDeliverable, ...]
     missing: tuple[str, ...]
     fixed_split: bool
+    production_limit: str | None = None
 
     @property
     def questions(self):
         return tuple(_QUESTIONS[field] for field in self.missing)
 
     def report(self, actual_funnel):
-        return operating_resource_report(self.resources, actual_funnel)
+        limits = operating_resource_report(self.resources, actual_funnel)
+        if self.production_limit:
+            return (*limits, f"Ограничение выпуска — {self.production_limit}.")
+        return limits
 
     def schedule(self, actual_funnel, requirements):
         counts = {parse_resource_quantity("pilot_channels", item.count)
@@ -160,8 +175,17 @@ class StrategyEvidence(_StrictContract):
         slot_limits = {}
         requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
         history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
+        production = _production_capacity(message, history_ranges)
+        production_only = production and not _VISIT_MENTION.search(
+            message.replace(actual_funnel, " ") if actual_funnel else message
+        )
         for field in _FIELDS:
             candidates = getattr(self, field)
+            if field == "weekly_visits" and production_only and not candidates:
+                # No visit unit in the brief. Retain the owner's production
+                # ceiling separately instead of requesting unrelated trips.
+                missing.discard(field)
+                continue
             resolved = set()
             for candidate in candidates:
                 excerpts = list(_literal_matches(message, candidate.source))
@@ -201,6 +225,12 @@ class StrategyEvidence(_StrictContract):
                             if duration and (weeks := parse_resource_quantity("pilot_weeks", duration[1])) is not None:
                                 budget_periods.add(weeks)
                     continue
+                if field == "weekly_visits" and production:
+                    left, right = production.span("quantity")
+                    if all(left <= excerpt.start() + quantity.start()
+                           and excerpt.start() + quantity.end() <= right
+                           for quantity in current_quantities for excerpt in excerpts):
+                        continue
                 parsed = parse_resource_quantity(field, candidate.quantity)
                 if parsed is None:
                     missing.add(field)
@@ -258,7 +288,7 @@ class StrategyEvidence(_StrictContract):
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
                                         bool(self.fixed_allocations) or self.withhold_proposed_split
-                                        or "included_reserve" in values)
+                                        or "included_reserve" in values, production["quantity"] if production else None)
 
 
 def _literal_matches(text, excerpt):
@@ -273,6 +303,27 @@ def _grounded_quote(message, candidate):
     return (candidate.quantity == candidate.quantity.strip()
             and any(_literal_matches(message, candidate.source))
             and any(_literal_matches(candidate.source, candidate.quantity)))
+
+
+def _production_capacity(message, history_ranges):
+    # Only an explicit operating ceiling, never a target or a past observation.
+    matches = list(_PRODUCTION_LIMIT.finditer(message))
+    if len(matches) != 1:
+        return None
+    match, = matches
+    start, end = match.span("quantity")
+    if any(start < right and end > left for left, right in history_ranges):
+        return None
+    clause = re.split(r"[.!?;\n]", message[:start])[-1]
+    if message[match.start():].startswith(","):
+        # A comma may continue a literal list of operating resources, but
+        # must not turn examples or a third party's plan into the owner's cap.
+        if not re.match(r"\s*(?:бюджет|потолок бюджета|ресурсы|budget|resources)\b", clause, re.I):
+            return None
+    if re.search(r"\b(?:если|раньше|было|прошл\w*|предполож\w*|цель|гипотез\w*|конкурент\w*|например|партн[её]р\w*|допустим"
+                 r"|if|previous\w*|last|goal|assum\w*|competitor\w*)\b", clause, re.I):
+        return None
+    return match
 
 
 def _literal_booking_capacity(message, history_ranges):

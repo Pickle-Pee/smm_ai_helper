@@ -203,6 +203,8 @@ def test_interpreter_uses_one_call_and_preserves_legacy_persisted_contract():
     parsed = asyncio.run(MarketingIntentInterpreter(model_call).interpret_request(source))
     assert len(calls) == 1 and calls[0]["text"] == source
     assert "strategy" in calls[0]["response_schema"]["properties"]
+    assert "This does not establish existing_proof" in calls[0]["instruction"]
+    assert "service statement as product_truth" in calls[0]["instruction"]
     assert parsed.strategy.resolve(source, None).resources.budget == (Decimal("1200"), "EUR")
     legacy = InterpretedRequest.model_validate_json(json.dumps({"intent": intent.model_dump(mode="json"), "projection": {"facts": []}}))
     assert legacy.strategy is None
@@ -354,3 +356,56 @@ def test_unlabelled_or_ambiguous_zero_does_not_authorize_zero_budget(source):
 def test_cropped_zero_quote_cannot_hide_a_fractional_budget():
     result = StrategyEvidence(budget=quote("Бюджет 0", "0")).resolve("Бюджет 0,5.", None)
     assert result.missing == ("budget",)
+
+
+@pytest.mark.parametrize("quantity", ["5 заказов в неделю", "12 изделий за неделю", "9 units per week"])
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_order_capacity_is_not_a_visit_quota(quantity, ambiguous):
+    message = f"Лимит выпуска {quantity}."
+    evidence = StrategyEvidence(
+        ambiguities=("weekly_visits",) if ambiguous else (),
+        weekly_visits=() if ambiguous else quote(message, quantity),
+    )
+    result = evidence.resolve(message, None)
+    assert not result.questions
+    assert result.resources.weekly_visits is None
+    assert quantity in " ".join(result.report(None))
+    assert "выезд" not in " ".join(result.report(None))
+
+
+@pytest.mark.parametrize("message", [
+    "За прошлый месяц до 8 заказов в неделю.",
+    "Гипотеза — 8 заказов в неделю.",
+    "Цель — 8 заказов в неделю.",
+    "Лимит 8 заказов в неделю. С выездами пока не ясно.",
+    "Лимит от 4 до 8 заказов в неделю.",
+    "Например, лимит 8 заказов в неделю.",
+    "План партнёра, лимит 8 заказов в неделю.",
+    "Цель, лимит 8 заказов в неделю.",
+    "В прошлом месяце, лимит 8 заказов в неделю.",
+    "Лимит 8 заказов в неделю. Лимит 2 заказа в неделю.",
+])
+def test_production_phrase_cannot_clear_real_uncertainty(message):
+    result = StrategyEvidence(ambiguities=("weekly_visits",)).resolve(message, None)
+    assert result.missing == ("weekly_visits",)
+    if "выездами" in message:
+        assert result.production_limit == "8 заказов в неделю"
+    else:
+        assert not result.report(None)
+
+
+def test_separate_production_and_travel_limits_remain_unrelated():
+    limits = "Бюджет 0 ₽, мощности хватает не более чем на 11 единиц в неделю."
+    travel = "До 2 выездов в неделю."
+    evidence = StrategyEvidence(weekly_visits=quote(travel, "2 выездов в неделю"))
+    result = evidence.resolve(limits + " " + travel, None)
+    assert result.resources.weekly_visits == 2
+    assert result.production_limit == "11 единиц в неделю"
+    assert not result.questions
+    assert evidence.resolve(limits + " " + travel, limits).production_limit is None
+
+    mixed = StrategyEvidence(weekly_visits=(
+        *quote(limits, "11 единиц в неделю"), *quote(travel, "2 выездов в неделю"),
+    )).resolve(limits + " " + travel, None)
+    assert not mixed.missing and mixed.resources.weekly_visits == 2
+    assert mixed.production_limit == result.production_limit
