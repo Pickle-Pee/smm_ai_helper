@@ -409,3 +409,49 @@ def test_separate_production_and_travel_limits_remain_unrelated():
     )).resolve(limits + " " + travel, None)
     assert not mixed.missing and mixed.resources.weekly_visits == 2
     assert mixed.production_limit == result.production_limit
+
+
+@pytest.mark.parametrize("quantity", ["9 комплектов в неделю", "17 коробок в неделю", "0 деталей в неделю"])
+def test_weekly_work_and_output_are_both_preserved(quantity):
+    message = f"Ресурс 4 часа в неделю и не более {quantity}."
+    evidence = StrategyEvidence(weekly_hours=quote(message, "4 часа в неделю"))
+    resolved = evidence.resolve(message, None)
+    report = " ".join(resolved.report(None))
+    assert "4 ч в неделю" in report and f"не более {quantity}" in report
+    assert resolved.resources.weekly_visits is None
+
+
+@pytest.mark.parametrize("text", [
+    "Цель 4 часа в неделю и не более 5 деталей в неделю.",
+    "Если ресурс 4 часа в неделю и не более 5 деталей в неделю.",
+    "Ресурс 4 часа в неделю и не более 5 деталей в неделю при наличии сырья.",
+    "Ресурс 4 часа в неделю и не более 5 выездов в неделю.",
+    "Ресурс 4 часа в неделю и не более 2 часов в неделю.",
+    "Ресурс 4 часа в неделю и не более 500 рублей в неделю.",
+    "Ресурс 4 часа в неделю и не более 9 окон в неделю.",
+])
+def test_do_not_strip_qualified_or_unrelated_limits(text):
+    assert not StrategyEvidence().resolve(text, None).report(None)
+
+
+def test_all_resource_categories_fit_existing_graph_contract():
+    evidence = StrategyEvidence(
+        budget=quote("Бюджет 500 ₽.", "500 ₽"),
+        weekly_hours=quote("Могу 3 часа в неделю.", "3 часа в неделю"),
+        weekly_visits=quote("До 2 выездов в неделю.", "2 выездов в неделю"),
+        booking_capacity=quote("Доступно 12 окон.", "12 окон"),
+    )
+    text = "Бюджет 500 ₽. Могу 3 часа в неделю. До 2 выездов в неделю. Доступно 12 окон. Лимит 8 заказов в неделю."
+    lines = evidence.resolve(text, None).report(None)
+    assert len(lines) <= 4 and all(len(line) <= 800 for line in lines)
+    assert all(value in " ".join(lines) for value in ("500 ₽", "3 ч", "2 выездов", "12", "8 заказов"))
+
+def test_combined_ceiling_normalizes_spacing_and_does_not_override_conflicting_hours():
+    line = "Ресурс 4 часа в неделю и не более 10" + " " * 900 + "коробок в неделю."
+    resolved = StrategyEvidence().resolve(line, None)
+    assert resolved.resources.weekly_hours == 4
+    assert resolved.production_limit == "10 коробок в неделю"
+    assert not StrategyEvidence().resolve(line, line).report(line)
+    other = "Доступно 2 часа в неделю."
+    evidence = StrategyEvidence(weekly_hours=quote(other, "2 часа в неделю"))
+    assert evidence.resolve(line + " " + other, None).missing == ("weekly_hours",)
