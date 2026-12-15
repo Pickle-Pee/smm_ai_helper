@@ -107,8 +107,8 @@ enter this recovery path. Only an independently validated response is saved.
 The resolver covers explicitly recognizable metric and scope wording. It cannot
 infer arbitrary semantic equivalences, resolve unconstrained references, or
 certify free-form entailment. Complete reports over the 1,600-character limit and
-truncated feedback stay outside the catalog. Keep the rollout disabled pending
-live qualification of semantic usefulness and the full numeric control set.
+truncated feedback stay outside the catalog. Before production GO, qualify
+semantic usefulness and the full numeric control set on the release pair.
 
 ## Interrupted saves and rejected content (UAT-BUG-015)
 
