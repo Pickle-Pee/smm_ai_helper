@@ -20,7 +20,7 @@ python3 scripts/provider_dispatch_state.py prepare "${OPS:?set the operations di
 export BRENVIO_PROVIDER_STATE_DIRECTORY="$OPS/provider-state"
 ```
 
-Preparation creates missing state closed with a single LF. It explicitly assigns root and service group 10001, directory 0750 and file 0640, even on redeploy. An existing open or malformed state stops preparation. Investigate before continuing. Never widen access on the parent or pass root privileges to an application container.
+Preparation creates missing state closed with a single LF. It explicitly assigns root and service group 10001, directory 0750 and file 0640, even on redeploy. An existing open or malformed state stops preparation. Shared write permissions on the directory or file also stop preparation. Previously granted write handles may survive chmod. Keep admission fenced, investigate and restore to a fresh trusted directory before recreating all three services. Never widen access on the parent or pass root privileges to an application container.
 
 3. Append `-f docker-compose.provider-state.yaml` to the approved Compose file list for this deployment. Preserve the project name and all pinned image and security overlays. Use that same configuration for every command below. Compose binds the whole directory read-only to backend, worker and bot and refuses to create a missing source. Recreate all three if the source directory was replaced. Restarting alone cannot repair host permissions.
 4. After the services start, before resuming admission, verify each actual service as its ordinary user. These commands assume the full Compose file list is in `COMPOSE_FILE`. Supplying the script through stdin also supports a rollback image without the helper.

@@ -51,7 +51,7 @@ def test_repair_legacy_install_and_rollback(ops):
     prepare(ops)
     assert_closed(ops)
     directory.chmod(0o755)
-    state.chmod(0o666)
+    state.chmod(0o604)
     prepare(ops)
     assert_closed(ops)
 
@@ -104,3 +104,15 @@ def test_reject_writable_parent_and_unrelated_files(ops):
     with pytest.raises(ValueError):
         prepare(ops)
     assert not (directory / "state").exists()
+
+
+@pytest.mark.parametrize("target,mode", [("directory", 0o770), ("directory", 0o707),
+                                         ("file", 0o660), ("file", 0o606)])
+def test_reject_previously_shared_write_access(ops, target, mode):
+    prepare(ops)
+    directory = ops / "provider-state"
+    path = directory if target == "directory" else directory / "state"
+    path.chmod(mode)
+    with pytest.raises(ValueError):
+        prepare(ops)
+    assert stat.S_IMODE(path.stat().st_mode) == mode

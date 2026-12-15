@@ -33,7 +33,10 @@ def prepare(ops: Path):
         except FileExistsError:
             pass
         directory = open_fd("provider-state", flags, parent=parent)
-        require(os.fstat(directory).st_uid == 0, "unsafe switch directory owner")
+        info = os.fstat(directory)
+        # Shared writers could swap entries during validation, or retain an
+        # already-open writable file descriptor across a permission repair.
+        require(info.st_uid == 0 and not info.st_mode & 0o022, "unsafe switch directory")
         require(set(os.listdir(directory)) <= {"state"}, "unexpected switch directory contents")
         try:
             state = open_fd("state", os.O_RDONLY | os.O_NONBLOCK, parent=directory)
@@ -42,7 +45,8 @@ def prepare(ops: Path):
             require(os.write(state, b"closed\n") == 7, "short switch write")
             os.lseek(state, 0, os.SEEK_SET)
         info = os.fstat(state)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0,
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and info.st_uid == 0 and not info.st_mode & 0o022,
                 "unsafe switch file")
         require(os.read(state, 8) == b"closed\n", "expected a closed switch before deployment")
         # chmod after creation ignores even a restrictive operator umask.
