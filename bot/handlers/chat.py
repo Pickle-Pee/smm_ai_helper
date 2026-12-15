@@ -249,7 +249,7 @@ async def _send_images_from_response(message: types.Message, data: Dict[str, Any
         for img in images:
             try:
                 content = await fetch_image(client, img["url"], actor_id)
-                await message.answer_photo(types.BufferedInputFile(content, filename="image.png"))
+                await message.answer_document(types.BufferedInputFile(content, filename="image.png"))
             except (BackendError, httpx.HTTPError, TelegramAPIError):
                 await message.answer("Не удалось доставить изображение. Генерация не запускается повторно; проверьте сохранённый результат позже.")
 
@@ -258,7 +258,7 @@ async def _chat_action_indicator(message: types.Message, wants_image: bool) -> N
     """
     Периодически отправляем chat action, пока идёт запрос.
     """
-    action = ChatAction.UPLOAD_PHOTO if wants_image else ChatAction.TYPING
+    action = ChatAction.UPLOAD_DOCUMENT if wants_image else ChatAction.TYPING
     try:
         while True:
             await message.bot.send_chat_action(chat_id=message.chat.id, action=action)

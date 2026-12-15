@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import hashlib
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import SendPhoto
+from aiogram.methods import SendDocument
 from fastapi import FastAPI
 from PIL import Image
 from sqlalchemy import delete, event, func, select, update
@@ -116,12 +117,12 @@ def test_http_to_worker_three_steps_and_durable_telegram_delivery(setup_mvp):
                 assert (await client.get(path)).status_code == 401
             assert (await client.post(f"/workflows/{run_id}/continue", headers=actor_headers(actor + 1), json={"action": "mentor"})).status_code == 404
             bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=1001)),
-                                  send_photo=AsyncMock(return_value=SimpleNamespace(message_id=1002)))
+                                  send_document=AsyncMock(return_value=SimpleNamespace(message_id=1002)))
             for _ in range(30):
                 if not await deliver_once(bot, client): break
             delivered = await ctx.service.status(actor, run_id)
             assert all(d["status"] == "delivered" for d in delivered["delivery"])
-            assert bot.send_photo.call_count == 1
+            assert bot.send_document.call_count == 1
             assert all(call.args[0] == actor for call in bot.send_message.call_args_list)
             count = len(ctx.model.calls)
             await ctx.service.continue_run(actor, run_id, "mentor")
@@ -302,11 +303,17 @@ def test_standalone_image_request_and_telegram_redelivery_use_one_generation(set
             status = validate_workflow((await client.get(f"/workflows/{run_id}", headers=headers)).json())
             assert status["status"] == "completed" and len(status["delivery"]) == 1
             image = status["artifacts"]["image"]["images"][0]
-            assert (await client.get(image["url"], headers=headers)).content.startswith(b"\x89PNG")
+            stored = await client.get(image["url"], headers=headers)
+            assert stored.headers["content-type"] == "image/png"
+            assert stored.headers["cache-control"] == "private, no-store"
+            assert (await client.get(image["url"], headers=actor_headers(actor + 1))).status_code == 404
+            with Image.open(io.BytesIO(stored.content), formats=["PNG"]) as original:
+                original.verify()
+            digest = hashlib.sha256(stored.content).digest()
             assert (await client.get(f"/workflows/{run_id}", headers=actor_headers(actor + 1))).status_code == 404
 
-            failed = TelegramBadRequest(method=SendPhoto(chat_id=actor, photo="fixture"), message="synthetic delivery error")
-            bot = SimpleNamespace(send_photo=AsyncMock(side_effect=[failed, SimpleNamespace(message_id=7)]))
+            failed = TelegramBadRequest(method=SendDocument(chat_id=actor, document="fixture"), message="synthetic delivery error")
+            bot = SimpleNamespace(send_document=AsyncMock(side_effect=[failed, SimpleNamespace(message_id=7)]))
             assert await deliver_once(bot, client)
             saved = await ctx.service.status(actor, run_id)
             assert saved["delivery"][0]["status"] == "failed"
@@ -316,7 +323,13 @@ def test_standalone_image_request_and_telegram_redelivery_use_one_generation(set
             retry = await client.post(f"/workflows/{run_id}/delivery/retry", headers=headers)
             assert retry.status_code == 200 and retry.json()["artifacts"] == saved["artifacts"]
             assert await deliver_once(bot, client)
-            assert all(call.args[0] == actor for call in bot.send_photo.await_args_list)
+            assert bot.send_document.await_count == 2
+            for call in bot.send_document.await_args_list:
+                assert call.args[0] == actor
+                upload = call.args[1]
+                assert upload.filename.endswith(".png")
+                assert hashlib.sha256(upload.data).digest() == digest
+            assert hashlib.sha256((await client.get(image["url"], headers=headers)).content).digest() == digest
             again = (await client.post("/workflows/image", headers=headers, json=payload)).json()
             assert again["run_id"] == run_id and again["delivery"][0]["status"] == "delivered"
             assert not await ctx.worker.once(job_id)
