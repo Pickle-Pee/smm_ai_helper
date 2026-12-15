@@ -19,8 +19,8 @@ _WORD_COUNTS = {
     "двух": 2, "трех": 3, "трёх": 3, "четырех": 4, "четырёх": 4, "пяти": 5, "шести": 6,
     "семи": 7, "восьми": 8, "девяти": 9, "десяти": 10,
 }
-_WORD_COUNT = r"([1-9][0-9]{0,2}|" + "|".join(_WORD_COUNTS) + r")\s+(?:слов(?:а|о|ами)?|words?)\b"
-_WORDS = re.compile(r"\b(?:до|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+" + _WORD_COUNT)
+_WORD_COUNT = r"([1-9][0-9]{0,2}|" + "|".join(_WORD_COUNTS) + r")\s+(?:слов(?:а|о|ами|ах)?|words?)\b"
+_WORDS = re.compile(r"\b(?:до|максимум(?:\s+в)?|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+" + _WORD_COUNT)
 _EXACT_WORDS = re.compile(r"\b(?:ровно|exactly)\s+" + _WORD_COUNT)
 _ENGLISH = re.compile(r"\b(?:по[- ]английски|на английском(?: языке)?|in english)\b")
 _RUSSIAN = re.compile(r"\b(?:по[- ]русски|на русском(?: языке)?|in russian)\b")

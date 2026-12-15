@@ -290,9 +290,9 @@ validates each ad and folds it into the existing Post fields, using blank
 lines between ads. Quoted CTAs and supported price and length requirements
 are checked before the result is accepted. The format is excluded from
 commercial evidence. When the owner asks for ready copy only, the accepted
-receipt contains publishable text without explanatory notes. Reopening it
-uses the same presentation. Graph limitations and failure states remain
-visible. These changes do not migrate existing receipts.
+receipt omits the standard capability notice. Specific limitations and
+assumptions stay visible. Reopening uses the same presentation. Graph
+limitations and failure states remain visible. These changes do not migrate existing receipts.
 
 ## Saved images (UAT-BUG-005)
 

@@ -73,7 +73,10 @@ create one fully independent ad per supplied audience. Quote the exact audience
 name in audience. Give each a distinct headline and message, preserve the complete
 commercial terms and numeric facts in each and finish each with its own CTA.
 Write only public copy in headline/body/cta. Never discuss field names, schema
-or internal instructions in any output or limitation. The outputs contain requested creative
+or internal instructions in any output or limitation. Report material safety
+concerns, missing deliverables and unsupported requirements in limitations.
+Leave limitations and assumptions empty for complete, grounded copy without
+such concerns. Do not list features that were never requested. The outputs contain requested creative
 choices and short rationales, not factual evidence made from the ad itself.
 Classify each creative choice as an inference, hypothesis or recommendation.
 Complete each requested output key exactly once. Keep the ready text in post.
