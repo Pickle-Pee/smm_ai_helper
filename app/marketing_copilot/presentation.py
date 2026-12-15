@@ -1,4 +1,5 @@
 """Deterministic public projections of fully accepted results; no model calls."""
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
@@ -73,6 +74,11 @@ def sources(result):
     return unique[:64]
 
 
+_COPY_ONLY = re.compile(
+    r"\b(?:только (?:готов\w* )?(?:текст\w*|пост\w*|объявлени\w*)|без (?:пояснений|комментариев)"
+    r"|не добавляй(?:те)? (?:пояснения|комментарии)|(?:copy|text|posts?|ads?) only|no comment(?:s|ary))\b", re.I)
+
+
 def creator_brief_presentation(result):
     wire = CreatorOutput.model_validate(plain(result.payload))
     brief = next((row.text for row in wire.outputs if row.output_name == "visual_briefs"), None)
@@ -80,12 +86,14 @@ def creator_brief_presentation(result):
     return dto.Post(headline="Текстовый бриф", body=brief, cta="", limitations=limitations(result, wire))
 
 
-def module_presentation(result, *, calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
+def module_presentation(result, *, message="", calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
     schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
-        return dto.Post(**wire.post.model_dump(), limitations=limits)
+        # Only the standalone accepted post uses this projection. Persist its
+        # presentation once so reopening never adds explanations to ready copy.
+        return dto.Post(**wire.post.model_dump(), limitations=[] if _COPY_ONLY.search(message) else limits)
     if result.module_id is ModuleId.VIRTUAL_CMO:
         from app.marketing_tools.strategy_resources import named_spending_uses, proposed_allocations, proposed_weekly_time
 

@@ -53,7 +53,8 @@ class ChatResponseService:
                 self.logger.info("Assistant result did not match the requested reply format")
                 if workspace_dialogue:
                     return {"reply": "", "actions": [], "follow_up_question": None}
-                reply = "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз."
+                reply = ("Requested format unavailable." if reply_format.language == "English" else
+                         "Не удалось подготовить ответ в заданном формате. Попробуйте отправить запрос ещё раз.")
             elif workspace_dialogue and reply_format.table_only:
                 reply = reply_format.markdown_table(reply)
             return {"reply": reply, "actions": [], "follow_up_question": None}
