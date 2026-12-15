@@ -149,6 +149,27 @@ jobs:
       - name: Recover an active Copilot graph after real container SIGTERM and restart
         run: python scripts/check_copilot_release.py
 
+      - name: Verify provider switch provisioning, read-only mounts and service restart
+        run: |
+          set -euo pipefail
+          image=$(docker compose images -q backend)
+          docker run --rm --network none --user 0:0 -v "$PWD/tests:/app/tests:ro" "$image" \
+            python -m pytest -p no:cacheprovider -q tests/provider_dispatch_state_linux.py
+          docker run --rm --network none --user 0:0 -v "$RUNNER_TEMP/switch-ops:/ops" "$image" \
+            sh -ec 'umask 077; python scripts/provider_dispatch_state.py prepare /ops'
+          export BRENVIO_PROVIDER_STATE_DIRECTORY="$RUNNER_TEMP/switch-ops/provider-state"
+          source_id=$(stat -c '%d:%i' "$BRENVIO_PROVIDER_STATE_DIRECTORY")
+          stack=(docker compose -f docker-compose.yaml -f tests/compose.release.yaml -f docker-compose.provider-state.yaml)
+          "${stack[@]}" up --no-build --no-deps --wait --wait-timeout 90 -d backend worker bot
+          verify_switch() {
+            for service in backend worker bot; do
+              "${stack[@]}" exec -T "$service" python - verify closed "$source_id" < scripts/provider_dispatch_state.py
+            done
+          }
+          verify_switch
+          "${stack[@]}" restart backend worker bot
+          verify_switch
+
       - name: Service diagnostics
         if: failure()
         run: docker compose -f docker-compose.yaml -f tests/compose.release.yaml logs --no-color --tail=100 db redis migrate backend worker bot fake-provider
