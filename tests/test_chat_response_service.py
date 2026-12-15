@@ -398,6 +398,20 @@ def test_workspace_rewrites_the_selected_topic_as_one_question(monkeypatch, repl
     provider.assert_awaited_once()
 
 
+@pytest.mark.parametrize("message,maximum", [
+    ("Определи конверсию максимум в шести словах.", 6),
+    ("Назови метрику. Максимум семь слов.", 7),
+    ("Коротко ответь, максимум в 8 словах.", 8),
+])
+def test_maximum_in_words_accepts_prepositional_and_plain_counts(message, maximum):
+    from app.services.requested_reply_format import RequestedReplyFormat
+    shape = RequestedReplyFormat.from_text(message)
+    assert shape is not None
+    assert shape.response_properties()["words"]["maxItems"] == maximum
+    assert shape.accepts("Доля посетителей, совершивших целевое действие.")
+    assert not shape.accepts("Доля посетителей, совершивших целевое действие. Считают в процентах от общего числа.")
+
+
 @pytest.mark.parametrize("prompt,answer,minimum,maximum", [
     ("Ответь по-английски, ровно четыре слова. Зачем измерять конверсию?",
      "Identify missed sales opportunities.", 4, 4),

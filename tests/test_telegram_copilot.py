@@ -182,7 +182,6 @@ def test_ready_copy_is_one_publishable_message_without_repeated_cta(monkeypatch)
 
     def fill(result, data):
         result["post"] = {"headline": "Новый блокнот", "body": "Для ваших идей. Пишите нам!", "cta": "Пишите нам!"}
-        result["limitations"] = ["Ограничение post.body"]
 
     msg = message("Напиши готовый пост. Верни только текст поста.")
     result = dispatch(request(ModuleId.CREATOR), FakeModel(mutate=fill))
@@ -199,6 +198,25 @@ def test_ready_copy_is_one_publishable_message_without_repeated_cta(monkeypatch)
     asyncio.run(flow.saved_result(reopened, 123, "key"))
     assert text_sent(reopened) == "Новый блокнот\nДля ваших идей. Пишите нам!"
     api.execute.assert_awaited_once()
+
+
+def test_only_ready_copy_keeps_substantive_limitations_visible():
+    from app.marketing_copilot.presentation import module_presentation
+    from app.module_registry import ModuleId
+    from tests.test_module_executors import FakeModel, dispatch, request
+
+    warning = "Перед публикацией нужно получить согласие участников."
+
+    def partial(result, data):
+        result["assumptions"] = ["Срок публикации не согласован."]
+        result["limitations"] = [warning, "В post.body нет второго объявления."]
+
+    result = dispatch(request(ModuleId.CREATOR), FakeModel(mutate=partial))
+    copy = module_presentation(result, message="Верни только готовый текст.")
+    assert warning in copy.limitations
+    text = " ".join(render.module(dto.Post.model_validate(copy.model_dump())))
+    assert "нет второго объявления" in text and "не согласован" in text
+    assert "post.body" not in text
 
 
 def test_strategy_warnings_are_localized_without_technical_names():

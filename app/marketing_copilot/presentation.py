@@ -4,6 +4,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
 from app.module_execution.executors.common import plain
+from app.module_execution.executors.creator import CreatorExecutor
 from app.module_execution.executors.claim_support import strategy_claim
 from app.module_execution.executors.schemas import CompetitorOutput, PositioningOutput, CreatorOutput
 from app.module_execution.executors.intelligence_schemas import CalendarStrategyOutput, MarketOutput, StrategyOutput, ExperimentsOutput
@@ -91,9 +92,15 @@ def module_presentation(result, *, message="", calendar_weeks=None, funnel_repor
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
-        # Only the standalone accepted post uses this projection. Persist its
-        # presentation once so reopening never adds explanations to ready copy.
-        return dto.Post(**wire.post.model_dump(), limitations=[] if _COPY_ONLY.search(message) else limits)
+        # The service requires full gate acceptance before projecting standalone
+        # results. Every Creator result carries a generic capability notice.
+        # Only that notice may be omitted. Keep all task-specific caveats.
+        if _COPY_ONLY.search(message):
+            limits = [note for note in limits if note != CreatorExecutor.limitation]
+        labels = {"body": "текст публикации", "headline": "заголовок", "cta": "призыв к действию"}
+        limits = [re.sub(r"\bpost\.(body|headline|cta)\b", lambda m: labels[m[1].lower()], note, flags=re.I)
+                  for note in limits]
+        return dto.Post(**wire.post.model_dump(), limitations=limits)
     if result.module_id is ModuleId.VIRTUAL_CMO:
         from app.marketing_tools.strategy_resources import named_spending_uses, proposed_allocations, proposed_weekly_time
 
