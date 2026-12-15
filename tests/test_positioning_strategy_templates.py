@@ -426,7 +426,61 @@ def test_separate_terms_do_not_gain_numeric_exemption_on_replay():
     data = {"p": {"role": "product_identity", "text": "Очная консультация"},
             "t": {"role": "product_truth", "text": "Подбор 4 растений"},
             "a": {"role": "audience", "text": "Жители города"}}
-    for version in range(1, 8):
+    for version in range(1, 9):
         assert not bound_offer_choices(data, statement_version=version)
     choices = build_strategy_choices(data, prefer_specific=True, bound_offer=True)
     assert all("4" not in row["text"] for row in choices["positioning_statement"])
+
+
+@pytest.mark.parametrize("offer", [
+    "Настройка музыкальных инструментов по предварительной записи.",
+    "Портретная съёмка по записи.",
+    "Доступ в читальный зал по расписанию.",
+    "Equipment fitting by appointment only.",
+])
+def test_planning_value_binds_full_terms_and_avoids_repeating_the_audience_need(offer):
+    need = "которые совмещают работу и учёбу"
+    audience = f"Горожане 18–30 лет, {need}"
+    evidence = choice_evidence(truth=offer, product=offer, audience=audience)
+    evidence["evd_need"] = {"role": "customer_need", "text": need + "."}
+    fresh = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    durable = build_strategy_choices(evidence, bound_offer=True)
+    previous = bound_offer_choices(evidence, statement_version=7)
+    assert "что именно нужно сопоставить" in previous["value_proposition"]["text"]
+    assert previous["value_proposition"]["text"].count(need) == 2
+    for name in ("value_proposition", "positioning_statement"):
+        row, = fresh[name]
+        assert row["text"].count(need) == 1
+        assert f"«{audience}»" in row["text"] and f"«{offer}»" in row["text"]
+        assert row["required_source_ids"] == sorted(evidence)
+        assert previous[name] in durable[name] and previous[name] not in fresh[name]
+        assert row in durable[name]
+    value = fresh["value_proposition"][0]["text"]
+    assert "Гипотеза" in value and "выделить время" in value and "другими делами" in value
+    assert "сопоставить" not in value and "В сообщении" not in value
+    assert "без очереди" not in value and "удобное время" not in value
+
+
+@pytest.mark.parametrize("offer", [
+    "Набор для ремонта велосипеда с комплектом ключей.",
+    "Выдача пропусков без записи.",
+    "Обслуживание не по записи, а в порядке очереди.",
+    "Мастерская по записи звука.",
+])
+def test_distinct_need_is_preserved_and_schedule_value_is_not_inferred(offer):
+    evidence = choice_evidence(truth=offer, product=offer, audience="Участники клуба")
+    evidence["evd_need"] = {"role": "customer_need", "text": "Подготовиться к поездке"}
+    generation = build_strategy_choices(evidence, prefer_specific=True, bound_offer=True)
+    value, = generation["value_proposition"]
+    assert "«Подготовиться к поездке»" in value["text"] and f"«{offer}»" in value["text"]
+    assert "выделить время" not in value["text"] and "что именно нужно сопоставить" not in value["text"]
+    assert value["required_source_ids"] == sorted(evidence)
+
+
+def test_new_value_hypothesis_preserves_existing_choices_without_authorized_need():
+    offer = "Вечерние экскурсии по предварительной записи."
+    evidence = choice_evidence(truth=offer, product=offer, audience="Путешественники")
+    for need in (None, "Уточнить условия\nЦель недоступна"):
+        if need:
+            evidence["evd_need"] = {"role": "customer_need", "text": need}
+        assert bound_offer_choices(evidence, statement_version=8) == bound_offer_choices(evidence, statement_version=7)

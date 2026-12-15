@@ -122,3 +122,32 @@ def test_fallback_proposals_use_the_complete_offer_and_audience(offer, audience)
     _, captured = run_review([wrong_binding], evidence)
     view, = captured["data"]["outputs"].values()
     assert view["audit_scope"] == "free_prose"
+
+
+def test_new_and_durable_value_proposals_keep_exact_binding_and_independent_veto():
+    offer = "Ремонт аудиотехники по записи."
+    need = "которые заняты до 18 часов"
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", offer), fact("product_truth", offer),
+        fact("target_or_target_hypothesis", f"Сотрудники, {need}"), fact("customer_job_or_need", need),
+    ), outputs=("value_proposition",))
+    result = asyncio.run(PositioningExecutor(model_call=SelectionModel(), support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    row, = result.payload["outputs"]
+    evidence = verification_inputs(job)
+    assert row["text"].count(need) == 1
+    for version in (7, 8):
+        choice = bound_offer_choices(evidence, statement_version=version)["value_proposition"]
+        proposal = {**row, "text": choice["text"], "evidence_ids": choice["required_source_ids"]}
+        _, capture = run_review([proposal], evidence)
+        assert capture["data"]["outputs"]["value_proposition"]["audit_scope"] == "authorized_prospective_proposal"
+        unbound = {**proposal, "evidence_ids": [key for key in proposal["evidence_ids"]
+                                               if evidence[key]["role"] != "customer_need"]}
+        _, capture = run_review([unbound], evidence)
+        assert capture["data"]["outputs"]["value_proposition"]["audit_scope"] == "free_prose"
+
+        def reject_value(report, _data):
+            report["reviews"]["value_proposition"]["output_fulfilled"] = False
+
+        decision, _ = run_review([proposal], evidence, reject_value)
+        assert decision["status"] == "blocked"
