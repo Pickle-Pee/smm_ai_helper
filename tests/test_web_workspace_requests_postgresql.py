@@ -34,7 +34,10 @@ from tests.test_strategy_builder_postgresql import drain
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
-@pytest.mark.parametrize("kind", ["direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid", "live_graph"])
+@pytest.mark.parametrize("kind", [
+    "direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
+    "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
+])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -47,7 +50,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     monkeypatch.setitem(app.dependency_overrides, get_session, database)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
-    graph_case = kind in {"graph", "live_graph"}
+    revoke_after_call = kind in {"graph_revoke_after_answer", "graph_revoke_after_timeout"}
+    graph_case = kind in {"graph", "live_graph"} or revoke_after_call
     live = kind == "live_graph"
     if live:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
@@ -67,10 +71,11 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
     async def run():
         redis = RedisWakeups(Redis.from_url(url, decode_responses=True), key=GRAPH_WAKEUP_KEY)
-        intent = {"graph": IntentKind.MARKETING_STRATEGY, "live_graph": IntentKind.MARKETING_STRATEGY,
-                  "continuation": IntentKind.POST_GENERATION,
-                  "dialogue": IntentKind.CONVERSATION, "rejected": IntentKind.CONVERSATION,
-                  "provider_invalid": IntentKind.CONVERSATION}.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
+        intent = IntentKind.MARKETING_STRATEGY if graph_case else {
+            "continuation": IntentKind.POST_GENERATION,
+            "dialogue": IntentKind.CONVERSATION, "rejected": IntentKind.CONVERSATION,
+            "provider_invalid": IntentKind.CONVERSATION,
+        }.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         mentor_model = AsyncMock(return_value=json.dumps({
@@ -81,6 +86,50 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         def composition():
             return build_production_copilot_api(sessions=mvp_database, queue=redis, intent_model=interpreter,
                                                 module_model=modules, analyzer=analyzer(), mentor_model=mentor_model)
+
+        async def check_revoked_receipt(owner, second_device, uid, mentor, question):
+            questions = mentor + "/questions"
+            receipt_path = questions + "/" + question["request_key"]
+            uncertain = kind == "graph_revoke_after_timeout"
+            if uncertain:
+                mentor_model.side_effect = httpx.ReadTimeout("model outcome unknown")
+
+            async def set_revoked(value):
+                async with mvp_database.begin() as db:
+                    await db.execute(update(Membership).where(
+                        Membership.org_id == org, Membership.user_id == uid,
+                    ).values(revoked_at=func.now() if value else None))
+
+            # Change access after the actual durable write, before HTTP disclosure.
+            service = app.state.copilot_api.mentor
+            finish = service._finish_question
+
+            async def revoke_after_finish(*args, **kwargs):
+                await finish(*args, **kwargs)
+                await set_revoked(True)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(service, "_finish_question", revoke_after_finish)
+                response = await owner.post(questions, json=question)
+            assert response.status_code == (503 if uncertain else 404)
+            assert response.json()["code"] == ("temporarily_unavailable" if uncertain else "not_found")
+            assert "answer" not in response.json()
+            assert (await second_device.get(receipt_path)).status_code == 404
+
+            await set_revoked(False)
+            app.state.copilot_api = composition()
+            receipt = await second_device.get(receipt_path)
+            turns = (await second_device.get(questions)).json()["history"]["turns"]
+            if uncertain:
+                replay = await owner.post(questions, json=question)
+                for result in (receipt, replay):
+                    assert result.status_code == 503 and result.json()["code"] == "temporarily_unavailable"
+                assert not turns
+            else:
+                assert receipt.status_code == 200 and len(turns) == 1
+                assert receipt.json()["request_key"] == turns[0]["request_key"] == question["request_key"]
+                assert receipt.json()["answer"] == turns[0]["answer"]
+            mentor_model.assert_awaited_once()
 
         org, project = uuid4(), uuid4()
         try:
@@ -479,6 +528,9 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                                 source = await db.get(WorkspaceMessage, UUID(message_id))
                                 assert has_synthetic_record(source, mentor=True)
                                 assert not has_synthetic_record(source)
+                        if revoke_after_call:
+                            await check_revoked_receipt(owner, second_device, uid, mentor, question)
+                            return
                         answer = await owner.post(mentor + "/questions", json=question)
                         assert answer.status_code == 200, answer.text
                         assert (await owner.post(mentor + "/questions", json=question)).json() == answer.json()
