@@ -33,6 +33,15 @@ _TABLE_DIMENSIONS = re.compile(r"^\s*,?\s*(?:из|на|с|в|with|of)\s+([^.!?;\
 _TABLE_COLUMNS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:columns?|столб\w*)\b")
 _TABLE_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:rows?|строк\w*)\b")
 _TABLE_DATA_ROWS = re.compile(rf"\b({_TABLE_NUMBER})\s+(?:data\s+rows?|строк\w*\s+данных)\b")
+_DAILY_CALENDAR = re.compile(
+    rf"^\s*(?:пожалуйста,?\s+)?(?:составь|подготовь|сделай|дай)(?:те)?\s+"
+    rf"(?:календарь (?:публикаций|постов|контента)|контент[ -]?план)\b"
+    rf"[^.!?;\n]{{0,150}}?\bна\s+({_TABLE_NUMBER})\s+(?:день|дня|дней)\b"
+)
+_DATED_TABLE = re.compile(
+    rf"(?:^|[.!?;\n])\s*таблица из ({_TABLE_NUMBER}) строк\w*(?: данных)?\s*:\s*"
+    r"(дата(?:,\s*[\w-]+(?: +[\w-]+){0,3}){1,9})\s*(?:[.!?;\n]|$)"
+)
 _ONLY_LIST = re.compile(r"\b(?:только\s+(?:маркированн\w*\s+)?спис\w*|(?:a\s+)?list\s+only|only\s+(?:a\s+)?list)\b")
 _DIRECT = re.compile(r"\b(?:кратко|коротко|краткое\s+резюме|короткое\s+резюме|без\s+(?:пояснений|уточнений)|briefly|brief\s+summary|short\s+summary|no\s+(?:explanations|follow-ups))\b")
 _ONE_QUESTION = re.compile(
@@ -134,6 +143,15 @@ class RequestedReplyFormat:
         dimensions = _TABLE_DIMENSIONS.match(text[table.end():]) if table else None
         sizes = dimensions.group(1) if dimensions else ""
         data_rows = _quantity(_TABLE_DATA_ROWS, sizes, _TABLE_NUMBERS)
+        columns = _quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS)
+        # When a daily calendar names its columns and specifies one row
+        # per day, the header is additional. Preserve ordinary table counts.
+        if not table and (days := _quantity(_DAILY_CALENDAR, text, _TABLE_NUMBERS)):
+            dated = _DATED_TABLE.search(text)
+            if dated and _quantity(_TABLE_ROWS, dated[0], _TABLE_NUMBERS) == days:
+                table = dated
+                data_rows = days
+                columns = len(dated[2].split(","))
         exact = _quantity(_EXACT_WORDS, text, _WORD_COUNTS)
         english, russian = bool(_ENGLISH.search(text)), bool(_RUSSIAN.search(text))
         shape = cls(
@@ -143,7 +161,7 @@ class RequestedReplyFormat:
             one_action=bool(_ACTION.search(text)),
             table_only=bool(table), list_only=bool(_ONLY_LIST.search(text)),
             plain_prose=bool(_PLAIN_PROSE.search(text)),
-            table_columns=_quantity(_TABLE_COLUMNS, sizes, _TABLE_NUMBERS),
+            table_columns=columns,
             table_rows=data_rows + 1 if data_rows is not None else _quantity(_TABLE_ROWS, sizes, _TABLE_NUMBERS),
             name_only=bool(_NAME_ONLY.search(text)),
             one_question=bool(_ONE_QUESTION.search(text)),

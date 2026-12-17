@@ -471,3 +471,40 @@ def test_punctuation_at_exact_word_limit_does_not_hide_extra_words():
     assert not shape.render({"words": ["Цена ниже", "170 ₽", "сегодня."]})
     assert not shape.render({"words": ["—", "€", "₽"]})
     assert not shape.accepts("Цена — 170 ₽ только сегодня.")
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_calendar_data_rows_survive_product_clarification(monkeypatch, workspace):
+    message = ("Составь календарь публикаций на три дня. Таблица из трёх строк: дата, тема, CTA. "
+               "Без скидок.\n\nУточнение пользователя:\nПакет 2 л, цена 350 ₽, заказ в чате.")
+    rows = [["Дата", "Тема", "CTA"]] + [[str(day), "Пакет 2 л за 350 ₽", "Закажите в чате"]
+                                         for day in (18, 19, 20)]
+    table = "\n".join(" | ".join(row) for row in rows)
+    provider = AsyncMock(return_value=(json.dumps({"rows": rows} if workspace else {"reply": table}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    shorten = AsyncMock(side_effect=AssertionError("unexpected second call"))
+    monkeypatch.setattr(chat_response_module, "qc_shorten", shorten)
+    reply = asyncio.run(ChatResponseService().generate(message, "", {}, [], workspace_dialogue=workspace))
+    provider.assert_awaited_once()
+    shorten.assert_not_awaited()
+    assert reply["reply"].count("2 л за 350 ₽") == 3
+    if workspace:
+        schema = provider.await_args.kwargs["response_format"]["schema"]["properties"]["rows"]
+        assert schema["minItems"] == schema["maxItems"] == 4
+        assert schema["items"]["minItems"] == schema["items"]["maxItems"] == 3
+        assert reply["reply"].splitlines()[1] == "| --- | --- | --- |"
+    else:
+        assert reply["reply"] == table
+
+
+def test_calendar_table_rejects_prose_without_changing_other_table_requests():
+    from app.services.requested_reply_format import RequestedReplyFormat
+
+    directive = "Таблица из двух строк: дата, событие."
+    shape = RequestedReplyFormat.from_text("Подготовьте контент-план на два дня. " + directive)
+    assert shape is not None and not shape.accepts("В пятницу пост. В субботу опрос.")
+    assert not shape.accepts("Дата | Событие\nПятница | Пост")
+    assert shape.accepts("Дата | Событие\nПятница | Пост\nСуббота | Опрос")
+    assert RequestedReplyFormat.from_text("Проверь данные. " + directive) is None
+    assert RequestedReplyFormat.from_text("Составь стратегию и календарь публикаций. " + directive) is None
+    assert RequestedReplyFormat.from_text("Ответь только таблицей из двух строк.").table_rows == 2

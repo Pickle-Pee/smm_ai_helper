@@ -76,7 +76,7 @@ jobs:
             suite=source/tests
             cases=(tests/test_rollback_readers.py)
           elif [[ "$ROLE" == backend ]]; then
-            cases+=(tests/test_provider_spend_postgresql.py tests/test_telegram_navigation.py
+            cases+=(tests/test_chat_response_service.py tests/test_provider_spend_postgresql.py tests/test_telegram_navigation.py
               tests/test_telegram_hardening_flows.py tests/test_telegram_sync_recovery.py
               tests/test_copilot_composite_calendar.py tests/test_strategy_evidence.py
               tests/test_copilot_observed_metrics.py tests/test_copilot_bounded_tasks.py)
