@@ -663,15 +663,17 @@ def test_public_analyzer_fetches_only_exact_url_and_preserves_observable_evidenc
     assert result.normalized_result.evidence[-1].source_class is EvidenceSourceClass.EXTERNAL_PRIMARY
 
 
+@pytest.mark.parametrize("quoted_cta", ["«В чат!»", "„В чат!“", "“В чат!”", '"В чат!"'])
 @pytest.mark.parametrize("invalid", [None, "duplicate_audience", "omitted_price", "length", "changed_cta"])
-def test_separate_ads_have_individual_headlines_and_calls_to_action(invalid):
+def test_separate_ads_have_individual_headlines_and_calls_to_action(invalid, quoted_cta):
     from app.marketing_copilot.orchestrator_adapter import OrchestratorAdapter
     from app.marketing_copilot.execution_policy import ExecutionPolicy
     from app.marketing_copilot.contracts import IntentKind
     from app.marketing_orchestrator import PlanningContext
     from tests.test_marketing_copilot import intent
 
-    prompt = "Напиши два отдельных готовых объявления. Первое для студентов, второе для преподавателей. Цена 360 рублей. До 20 слов каждое. CTA «В чат!»"
+    prompt = ("Напиши два отдельных готовых объявления. Первое для студентов, второе для преподавателей. "
+              f"Цена 360 рублей. До 20 слов каждое. CTA {quoted_cta}. Не добавляй комментарии.")
     context = PlanningContext()
     _, adapted = OrchestratorAdapter().adapt(ExecutionPolicy().decide(
         intent(IntentKind.POST_GENERATION), context), context, message=prompt)
