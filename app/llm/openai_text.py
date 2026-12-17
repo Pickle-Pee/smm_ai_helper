@@ -232,7 +232,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     outcome = "transport_error"
     request_started = False
     usage_started = False
-    spend_reserved = False
+    finish_spend = None
     try:
         if hooks:
             # The durable reservation can outlive a Web brand grant.
@@ -251,8 +251,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             await record_staging_response(response, reservation)
         else:
             if monetary_guard.required():
-                await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
-                spend_reserved = True
+                finish_spend = await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
                 await check_provider_admission()
             request_started = True
             response = await client.post(url, headers=headers, json=payload)
@@ -354,8 +353,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         else:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
         sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-        if spend_reserved:
-            await monetary_guard.settle(fields["provider_call_id"], fields["http_status"], data, sent=sent)
+        if finish_spend is not None:
+            await finish_spend(fields["http_status"], data, sent=sent)
         if usage_started:
             uncertain = fields["outcome_unknown"] or (response is not None and response.status_code >= 500)
             await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,

@@ -1,0 +1,99 @@
+name: Qualify Brenvio 1.0.1
+on:
+  pull_request:
+    branches: [codex/brenvio-101-mentor-access-regression]
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: backend
+            revision: ${{ github.event.pull_request.head.sha }}
+          - role: reader
+            revision: 300fe0c74ed6d2169dc46434dc9908909aef89b1
+          - role: baseline344
+            revision: c10b1a2edd768f760ad49fe49b0dbad70984b098
+    env:
+      ROLE: ${{ matrix.role }}
+      REVISION: ${{ matrix.revision }}
+      CONTROL: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Build once and verify the exported archive
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL"
+          git merge-base --is-ancestor a34122484a3e8cdd7f286f89dcdbd6cb082e4232 HEAD
+          git diff --exit-code 300fe0c74ed6d2169dc46434dc9908909aef89b1 HEAD -- migrations
+          mkdir source qualified
+          git archive "$REVISION" | tar -x -C source
+          printf '\n' >> source/requirements.txt
+          cat .github/qualification/python.lock >> source/requirements.txt
+          docker buildx build --platform linux/amd64 --load --no-cache --provenance=false \
+            --build-arg SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$REVISION")" \
+            --label "org.opencontainers.image.revision=$REVISION" -t "brenvio:$REVISION" source
+          docker save -o qualified/backend.tar "brenvio:$REVISION"
+          python3 .github/qualification/archive.py qualified/backend.tar "$REVISION" | tee qualified/oci.json
+          docker run --rm --network none -v "$PWD/.github/qualification:/check:ro" \
+            "brenvio:$REVISION" python /check/inventory.py > qualified/runtime.lock
+          diff -u .github/qualification/runtime.lock qualified/runtime.lock
+          printf '%s\n' "$CONTROL" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" > qualified/ci.txt
+      - name: Scan exported bytes and record SBOM
+        run: |
+          set -euo pipefail
+          scanner=ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          docker run --rm -v "$RUNNER_TEMP/db:/cache" "$scanner" --cache-dir /cache image --download-db-only
+          cp "$RUNNER_TEMP/db/db/metadata.json" qualified/database.json
+          scan=(docker run --rm --network none -v "$RUNNER_TEMP/db:/cache" -v "$PWD/qualified/backend.tar:/image.tar:ro" "$scanner" --cache-dir /cache image --input /image.tar --skip-db-update --offline-scan)
+          "${scan[@]}" --format cyclonedx > qualified/sbom.json
+          "${scan[@]}" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json > qualified/scan.json
+          jq -e '(.Results | length) >= 2' qualified/scan.json
+      - name: Exercise the same image on disposable services
+        run: |
+          set -euo pipefail
+          docker network create --internal isolated
+          docker run -d --name pg --network isolated -e POSTGRES_USER=smm_user -e POSTGRES_PASSWORD=smm_pass \
+            -e POSTGRES_DB=smm_mvp_test_ci postgres:15@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
+          docker run -d --name redis --network isolated redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          for i in {1..30}; do docker exec pg pg_isready -h 127.0.0.1 -U smm_user && break; sleep 1; done
+          db=postgresql+asyncpg://smm_user:smm_pass@pg/smm_mvp_test_ci
+          suite=tests
+          cases=(tests/test_web_workspace_requests_postgresql.py tests/test_web_workspace_images_postgresql.py
+            tests/test_case_mentor_dialogue_postgresql.py tests/test_telegram_media_delivery_hardening.py
+            tests/test_telegram_project_context_postgresql.py tests/test_web_shared_history_postgresql.py)
+          if [[ "$ROLE" == reader ]]; then
+            suite=source/tests
+            cases=(tests/test_rollback_readers.py)
+          elif [[ "$ROLE" == backend ]]; then
+            cases+=(tests/test_module_executors.py::test_separate_ads_have_individual_headlines_and_calls_to_action)
+            cases+=(tests/test_chat_response_service.py tests/test_provider_spend_postgresql.py tests/test_telegram_navigation.py
+              tests/test_telegram_hardening_flows.py tests/test_telegram_sync_recovery.py
+              tests/test_copilot_composite_calendar.py tests/test_strategy_evidence.py
+              tests/test_copilot_observed_metrics.py tests/test_copilot_bounded_tasks.py)
+          fi
+          docker run --rm --network isolated -v "$PWD/$suite:/app/tests:ro" \
+            -e DATABASE_URL="$db" -e MVP_TEST_DATABASE_URL="$db" -e REDIS_TEST_URL=redis://redis:6379/15 \
+            -e TELEGRAM_BOT_TOKEN=123456:offline -e API_BASE_URL=http://localhost:8000 \
+            -e OPENAI_API_KEY=offline -e OPENAI_BASE_URL=http://127.0.0.1:9 "brenvio:$REVISION" \
+            python -m pytest -p no:cacheprovider -q --tb=short --disable-warnings "${cases[@]}" | tee qualified/tests.log
+          grep -Eq '[1-9][0-9]* passed' qualified/tests.log
+          if grep -Eq '[0-9]+ skipped' qualified/tests.log; then exit 1; fi
+          (cd qualified && sha256sum backend.tar *.json runtime.lock ci.txt tests.log > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualified-${{ matrix.role }}-${{ matrix.revision }}-${{ github.run_attempt }}
+          path: qualified/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

@@ -22,7 +22,7 @@ _ADS = re.compile(
     r"\b(два|две|три|two|three|[23])\s+(?:(?:отдельн\w*|разн\w*|готов\w*|separate|distinct|complete)\s+)*"
     r"(?:объявлени[яй]|рекламн\w* текст\w*|ads|advertisements)\b", re.I)
 _CTA = re.compile(r'\b(?:cta|призыв(?:ом)?(?: к действию)?|(?:точной )?фразой|end with)\s*[:—-]?\s*'
-                  r'[«“„"]([^»”"\n]{1,300})[»”"]', re.I)
+                  r'[«“„"]([^»”“"\n]{1,300})[»”“"]', re.I)
 _COPY_BOUND = re.compile(
     r"\b(?:до|не более(?: чем)?|at most|up to)\s+([1-9]\d{0,3})\s+(слов\w*|знак\w*|символ\w*|words?|characters?)\b", re.I)
 

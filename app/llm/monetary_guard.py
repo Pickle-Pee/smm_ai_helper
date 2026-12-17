@@ -67,6 +67,18 @@ async def reserve(call_id, kind, payload):
     except (TimeoutError, SQLAlchemyError):
         raise ProviderDispatchPaused("Provider budget is unavailable") from None
 
+    # Only the original transport can prove non-dispatch. Consume that
+    # authority before any await, including a failed or cancelled COMMIT.
+    first_observation = True
+
+    async def finish(status, data, *, sent):
+        nonlocal first_observation
+        unsent = first_observation and sent is False and status is None and data is None
+        first_observation = False
+        return await _settle(call_id, status, data, unsent=unsent)
+
+    return finish
+
 
 def _matches_image_snapshot(model, actual):
     if not isinstance(actual, str) or not actual.startswith(model + "-"):
@@ -112,6 +124,13 @@ def _observed_charge(row, status, data, sent):
 
 
 async def settle(call_id, status, data, *, sent):
+    """ID-only replay may supply a receipt, never authorization to release."""
+    if sent is not True:
+        status = data = None
+    return await _settle(call_id, status, data, unsent=False)
+
+
+async def _settle(call_id, status, data, *, unsent):
     # A connection loss during COMMIT may mean the first write succeeded.
     # Retry only the idempotent local transaction, never the network operation.
     for attempt in range(2):
@@ -124,7 +143,7 @@ async def settle(call_id, status, data, *, sent):
                     return "missing"
                 if row.charged_microusd is not None:
                     return "settled" if row.charged_microusd else "released"
-                charge = _observed_charge(row, status, data, sent)
+                charge = _observed_charge(row, status, data, sent=not unsent)
                 if charge is None:
                     log.warning("Provider spend held call_id=%s status=%s", call_id, status)
                     return "held"
