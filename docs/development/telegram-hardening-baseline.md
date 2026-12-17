@@ -30,7 +30,7 @@ wakeups and Telegram MemoryStorage do not replace it.
 | `task_repeat:` | `/agents/{type}/run` | deliberate new synchronous generation |
 | `/brand`, `/analyze`, `/context` | `/workflows/profile`, `/workflows`, context patch | fixed workflow persisted |
 | `/runs`, `/status`, `/result`, `/redeliver`, `mvp:` | `/workflows` | durable artifacts / continue / delivery retry |
-| delivery loop | internal delivery claim / ACK | PostgreSQL lease+claim token; recoverable at-least-once send |
+| delivery loop | internal delivery claim / dispatch / ACK | PostgreSQL lease and token, uncertain sends held for reconciliation |
 
 ## Existing protections retained
 
