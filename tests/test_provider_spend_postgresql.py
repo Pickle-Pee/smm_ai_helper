@@ -37,9 +37,9 @@ def test_production_budget_reserves_atomically_and_settles_once(mvp_database, mo
                                        text_payload if index % 2 else image_payload)
                 for index, call_id in enumerate(ids)
             ), return_exceptions=True)
-            winners = [call_id for call_id, result in zip(ids, admissions) if result is None]
+            winners = [call_id for call_id, result in zip(ids, admissions) if callable(result)]
             assert len(winners) == 1
-            assert all(result is None or isinstance(result, ProviderDispatchPaused) for result in admissions)
+            assert all(callable(result) or isinstance(result, ProviderDispatchPaused) for result in admissions)
             winner, = winners
             async with mvp_database() as db:
                 row = await db.get(ProviderSpendReservation, UUID(winner))
@@ -145,3 +145,35 @@ def test_unrelated_model_or_uncertain_server_result_never_clears_hold():
                          (200, {"model": "model-2026-02-31", "data": [{"b64_json": "YQ=="}]}),
                          (200, {"data": [{}]}), (200, {"data": []}), (200, {"data": [{}, {}]})]:
         assert monetary_guard._observed_charge(row, status, data, True) is None
+
+
+@pytest.mark.parametrize("kind", ["text", "image"])
+@pytest.mark.parametrize("status", [None, 400, 408, 429, 500, 200])
+def test_uncertain_reserve_cannot_be_released_by_replayed_unsent_flag(mvp_database, monkeypatch, kind, status):
+    monkeypatch.setattr(monetary_guard, "AsyncSessionLocal", mvp_database)
+    monkeypatch.setattr(settings, "PROVIDER_TEXT_RATES_MICROUSD_PER_MILLION", {"offline": (1_000_000, 1_000_000)})
+    monkeypatch.setattr(settings, "PROVIDER_IMAGE_MAX_POST_MICROUSD", {"offline": 3000})
+    payload = {"model": "offline", "max_output_tokens": 30}
+    call_id = uuid4().hex
+
+    async def run():
+        await set_envelope(mvp_database, 10000)
+        try:
+            finish = await monetary_guard.reserve(call_id, kind, payload)
+            assert await finish(status, {}, sent=True) == "held"
+            assert await finish(None, None, sent=False) == "held"
+            # A restarted consumer only knows the ID. A missing response cannot
+            # prove that the original transport never dispatched.
+            assert await monetary_guard.settle(call_id, None, None, sent=False) == "held"
+            with pytest.raises(ProviderDispatchPaused):
+                await monetary_guard.reserve(call_id, kind, payload)
+            async with mvp_database() as db:
+                row = await db.get(ProviderSpendReservation, UUID(call_id))
+                budget = await db.get(ProviderSpendBudget, 1)
+                assert row.charged_microusd is None
+                assert budget.held_microusd == row.max_microusd > 0
+                assert budget.charged_microusd == 0
+        finally:
+            await set_envelope(mvp_database, 0)
+
+    asyncio.run(run())

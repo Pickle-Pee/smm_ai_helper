@@ -60,13 +60,12 @@ async def _observed_image_post(model, send, *, spend_payload=None):
     observed = await usage_observer.started(call_id, "image", model, correlation_fields())
     response = None
     sent = False
-    spend_reserved = False
+    finish_spend = None
     try:
         if observed:
             await check_provider_admission()
         if spend_payload is not None and monetary_guard.required():
-            await monetary_guard.reserve(call_id, "image", spend_payload)
-            spend_reserved = True
+            finish_spend = await monetary_guard.reserve(call_id, "image", spend_payload)
             await check_provider_admission()
         sent = True
         response = await send()
@@ -75,7 +74,7 @@ async def _observed_image_post(model, send, *, spend_payload=None):
         sent = False
         raise
     finally:
-        if observed or spend_reserved:
+        if observed or finish_spend is not None:
             status = response.status_code if response is not None else None
             try:
                 data = response.json() if response is not None else None
@@ -85,8 +84,8 @@ async def _observed_image_post(model, send, *, spend_payload=None):
                 "success" if response.is_success else "http_error")
             if outcome == "success" and not monetary_guard.confirmed_image(model, data):
                 outcome = "unknown"
-            if spend_reserved:
-                settlement = await monetary_guard.settle(call_id, status, data, sent=sent)
+            if finish_spend is not None:
+                settlement = await finish_spend(status, data, sent=sent)
                 images = data.get("data") if isinstance(data, dict) else None
                 actual = data.get("model") if isinstance(data, dict) else None
                 usage = data.get("usage") if isinstance(data, dict) else None

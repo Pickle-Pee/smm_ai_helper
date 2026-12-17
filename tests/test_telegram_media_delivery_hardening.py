@@ -147,3 +147,50 @@ def test_result_download_after_telegram_failure_is_get_only(monkeypatch):
     run(saved_run(msg))
     assert calls == ["GET"] * 4
     assert [call.args[0].data for call in msg.answer_document.await_args_list] == [PNG, PNG]
+
+
+def test_interleaved_png_claims_keep_recipient_and_bytes_after_network_loss(monkeypatch):
+    import io
+    import json
+    from PIL import Image
+
+    monkeypatch.setattr(backend.settings, "API_BASE_URL", "http://test")
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buffer, "PNG")
+    images = {123: PNG, 456: buffer.getvalue()}
+    claims = iter([(123, "a"), (456, "b"), (123, "c")])
+    reads, acks = [], []
+
+    def respond(request):
+        path = request.url.path
+        if path == "/internal/delivery/claim":
+            owner, token = next(claims)
+            return httpx.Response(200, json={
+                "delivery_id": str(owner), "claim_token": token, "telegram_id": owner,
+                "payload": {"kind": "image", "image_id": f"asset{owner}"},
+            })
+        if path.endswith("/ack"):
+            acks.append((path, json.loads(request.content)))
+            return httpx.Response(200, json={})
+        owner = int(request.headers["X-Telegram-User-ID"])
+        reads.append((request.method, owner, path))
+        if len(reads) == 1:
+            raise httpx.ReadTimeout("interrupted PNG download")
+        return httpx.Response(200, content=images[owner], headers={"content-type": "image/png"})
+
+    async def check():
+        bot = SimpleNamespace(send_document=AsyncMock(side_effect=[
+            SimpleNamespace(message_id=7), SimpleNamespace(message_id=8)]))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for _ in range(3):
+                assert await delivery.deliver_once(bot, client)
+        assert reads == [("GET", uid, f"/images/asset{uid}.png") for uid in (123, 456, 123)]
+        assert [(c.args[0], c.args[1].data) for c in bot.send_document.await_args_list] == [
+            (456, images[456]), (123, images[123])]
+        assert acks == [
+            ("/internal/delivery/123/ack", {"claim_token": "a", "retryable": True}),
+            ("/internal/delivery/456/ack", {"claim_token": "b", "message_id": 7}),
+            ("/internal/delivery/123/ack", {"claim_token": "c", "message_id": 8}),
+        ]
+
+    run(check())

@@ -1,0 +1,119 @@
+python Mako==1.4.3
+python MarkupSafe==3.0.4
+python PyYAML==6.0.4
+python Pygments==2.21.0
+python SQLAlchemy==2.1.10
+python aiofiles==25.1.0
+python aiogram==3.34.0
+python aiohappyeyeballs==2.7.1
+python aiohttp==3.14.5
+python aiosignal==1.4.0
+python alembic==1.20.1
+python annotated-doc==0.0.7
+python annotated-types==0.8.0
+python anyio==4.16.0
+python argon2-cffi-bindings==26.2.0
+python argon2-cffi==25.1.0
+python asyncpg==0.32.0
+python attrs==26.1.0
+python beautifulsoup4==4.12.3
+python certifi==2026.11.20
+python cffi==2.1.1
+python charset-normalizer==3.5.3
+python click==8.5.1
+python cryptography==51.0.1
+python fastapi==0.166.0
+python frozenlist==1.8.0
+python greenlet==3.5.6
+python h11==0.16.0
+python httpcore==1.0.9
+python httptools==0.9.0
+python httpx==0.29.0
+python idna==3.21
+python iniconfig==2.3.1
+python jsonschema-specifications==2025.9.1
+python jsonschema==4.26.0
+python loguru==0.8.0
+python lxml==6.2.1
+python magic-filter==1.0.12
+python markdown-it-py==4.3.0
+python mdurl==0.1.2
+python multidict==7.2.1
+python opentelemetry-api==1.46.1
+python packaging==26.3
+python packaging==26.4
+python pillow==13.0.0
+python pluggy==1.7.0
+python propcache==0.5.4
+python psycopg-binary==3.3.10
+python psycopg2-binary==2.9.13
+python psycopg==3.3.10
+python pycparser==3.12
+python pydantic-settings==2.16.4
+python pydantic==2.14.4
+python pydantic_core==2.50.5
+python pytest==9.2.0
+python python-docx==1.2.0
+python python-dotenv==1.2.4
+python redis==6.4.0
+python referencing==0.37.0
+python reportlab==5.1.3
+python rpds-py==2026.9.1
+python selectolax==0.4.13
+python soupsieve==4.1.4
+python starlette==1.10.0
+python typing-inspection==0.4.5
+python typing_extensions==4.16.0
+python uvicorn==0.56.0
+python uvloop==0.24.0
+python watchfiles==1.3.0
+python websockets==17.4
+python wheel==0.46.3
+python yarl==1.25.1
+apk .python-rundeps=20261105.193215 Q1uXlUMQgVKJYcdTMrVK2ZDoQw4lo=
+apk alpine-baselayout-data=3.7.2-r1 Q1xvm97RfYRLbxsLtXZtLDXA1chQg=
+apk alpine-baselayout=3.7.2-r1 Q18Pz9wvTaBYr2RzvEXE6rYpFiJbI=
+apk alpine-keys=2.6-r0 Q12Na4DlPAWad+SRXaeLqWTz/+okA=
+apk alpine-release=3.24.4-r0 Q1h7+HsQcocLeEQ30mu7t6tN+FFZA=
+apk apk-tools=3.0.12-r0 Q1GUCfZwKCJOPwR8MgsRV2DyrZFv4=
+apk brotli-libs=1.2.1-r0 Q19ILQ4/bsNv1JEDWEcsa0i+Y4hYQ=
+apk busybox-binsh=1.37.0-r34 Q1q/fncDSbc/iDeseTbeORCpZyGBM=
+apk busybox=1.37.0-r34 Q1xB35yrLJgboi7DYDXQDrB911SUY=
+apk ca-certificates-bundle=20261020-r0 Q1fG5jX4aq+0bLOwFdhQWzpfYRVr0=
+apk ca-certificates=20261020-r0 Q1u5EAmbDnuKr2yRSXmG/co6uxPTU=
+apk encodings=1.1.0-r0 Q1dnp0cwnhYUc8Z++65c8UTOtMGGU=
+apk font-dejavu=2.37-r6 Q1eVXdqCY2KSDT3Jaj4+AQakSS8B8=
+apk fontconfig=2.17.1-r1 Q1KigEPCtTgE7pePNWEk/JYw0I71s=
+apk freetype=2.14.3-r0 Q1inTeCTllWaiIzsEB0gXPSI2KScY=
+apk gdbm=1.26-r0 Q1YZST2BJP5JqO4dj3oTcs9+OXczc=
+apk keyutils-libs=1.6.3-r4 Q1tzMclvB3/DUi7kNhpEHRCXIEzZA=
+apk krb5-conf=1.0-r2 Q1QKEeBpClnhEDZ7YqgGYQJOmUKi0=
+apk krb5-libs=1.22.4-r0 Q1fUHgvT89OFV6I067TN6pZxuWk3c=
+apk libapk=3.0.12-r0 Q1dfMClNZpLelH7K+Pkr6oQeKmlUY=
+apk libbz2=1.0.8-r6 Q1CFZrpcevl8JUdL6LJOi0jwEWtn0=
+apk libcom_err=1.47.4-r0 Q1S5+1iZ6gscDPuyosWVJwRDfU7O8=
+apk libcrypto3=3.5.10-r0 Q12DIotz1BRwXHvzuX/0smESEbadw=
+apk libexpat=2.11.0-r0 Q1SIkwd1A0L0JkLzL6ZhtEEzKhlGg=
+apk libffi=3.8.3-r0 Q1en2E3YbQOy0anKFVahzzSOP8dUg=
+apk libfontenc=1.1.10-r0 Q1uYSQJ2rh9bBvHVddvfsLVubXI98=
+apk libintl=1.0-r0 Q1KC1mQsyshyN+Q6hkFZ1zz1q+dVA=
+apk libncursesw=6.6_p20260516-r0 Q1nzGObjJNaCcnSCkZTPasavut7RI=
+apk libnsl=2.0.1-r2 Q1UZStvyZWC1K+MYSBp68pSrBf15U=
+apk libpanelw=6.6_p20260516-r0 Q1FJvcQ0Iy7RH8W7l1ulGaBxVKb1Y=
+apk libpng=1.6.59-r0 Q1qtsPrh9nP39XxYLvdXFAUOykO5I=
+apk libssl3=3.5.10-r0 Q1IFFMjb8Nw35w9C5uz7N2tpnl970=
+apk libtirpc-conf=1.3.5-r1 Q1DBfZmI3JhskOIveXeN8EfsqZc/8=
+apk libtirpc=1.3.5-r1 Q1wyhlvYaouIKdFSJ5yrvFrG1DDrI=
+apk libuuid=2.42.3-r1 Q1jwQe9jetdfOBzAwDTyr7uwMDJk4=
+apk libverto=0.3.2-r2 Q1cyMwWTOBQuSsbY+4uwB06T2nXcE=
+apk mkfontscale=1.2.4-r0 Q1IEr/eAn2vx3CUim23zL477B3xK0=
+apk musl-utils=1.2.6-r3 Q1UTctqvsjRkaWDspNehP3BjJPJNY=
+apk musl=1.2.6-r3 Q1dw6DBNlY3O2Y12mX356Podtcoy8=
+apk ncurses-terminfo-base=6.6_p20260516-r0 Q1nVUdgo6cjuUsWAHB1gRoKOvxV1I=
+apk readline=8.3.3-r1 Q1lFsW43i8AORNidTegSS7p2R/300=
+apk scanelf=1.3.9-r1 Q1AT+QPQuiGWc6673QT3S7XtgrAfA=
+apk sqlite-libs=3.54.1-r1 Q1NNJMVNKqqhzX/vZHE87Y0YoQgCo=
+apk ssl_client=1.37.0-r34 Q1HYH3EANQOfxPbBPOIZXx/8aIrJk=
+apk tzdata=2026f-r0 Q1CLOCf1X5zFaR4n9o0D10G/lCKgs=
+apk xz-libs=5.8.5-r0 Q1btLXdWB46JxnAGpZblb8wdCnwOg=
+apk zlib=1.4-r0 Q14j+c5OMsvdJ78cidhOg7phxCkLw=
