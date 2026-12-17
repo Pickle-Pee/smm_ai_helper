@@ -41,8 +41,7 @@ async def _run_messages(client, base, actor, payload):
     return run_messages(run, title=title if isinstance(title, str) else None)
 
 
-async def _send_run(bot, client, base, actor, payload, ack):
-    messages = await _run_messages(client, base, actor, payload)
+async def _send_run(bot, actor, messages, payload, ack):
     start = payload.get("sent_parts", 0)
     if type(start) is not int or not 0 <= start <= len(messages):
         start = 0
@@ -50,8 +49,7 @@ async def _send_run(bot, client, base, actor, payload, ack):
     sent = None
     for text, markup in messages[start:]:
         sent = await bot.send_message(actor, text, parse_mode=None, reply_markup=markup, request_timeout=30)
-        # Confirmed by Telegram; a retry resumes after this message. An ambiguous
-        # failure of the next send may still repeat that one message (at-least-once).
+        # Explicit rate limits resume after the last confirmed message.
         ack["sent_parts"] += 1
     return sent
 
@@ -70,20 +68,34 @@ async def deliver_once(bot, client):
         return False
     actor, payload = claim["telegram_id"], claim["payload"]
     ack = {"claim_token": claim["claim_token"]}
+    path = base + f"/internal/delivery/{claim['delivery_id']}"
+    dispatching = False
     try:
         async with asyncio.timeout(60):
-            if payload["kind"] == "image":
+            kind = payload["kind"]
+            if kind == "image":
                 image = await fetch_image(client, f"/images/{payload['image_id']}.png", actor)
+            elif kind == "copilot_run":
+                messages = await _run_messages(client, base, actor, payload)
+            else:
+                markup = payload.get("reply_markup")
+                markup = types.InlineKeyboardMarkup.model_validate(markup) if markup else None
+
+            # Commit the fence before Telegram can see any part of this batch.
+            dispatching = True
+            response = await client.post(path + "/dispatch", json=ack, headers=headers)
+            response.raise_for_status()
+            if response.json().get("accepted") is not True:
+                return False
+            if kind == "image":
                 sent = await send_image_document(bot, actor, image)
-            elif payload["kind"] == "copilot_run":
-                sent = await _send_run(bot, client, base, actor, payload, ack)
+            elif kind == "copilot_run":
+                sent = await _send_run(bot, actor, messages, payload, ack)
                 if sent is None:
                     raise _PermanentDeliveryError()
             else:
-                markup = payload.get("reply_markup")
                 sent = await bot.send_message(actor, payload["text"], parse_mode=None,
-                    reply_markup=types.InlineKeyboardMarkup.model_validate(markup) if markup else None,
-                    request_timeout=30)
+                                              reply_markup=markup, request_timeout=30)
             ack["message_id"] = sent.message_id
             ack.pop("sent_parts", None)
     except TelegramRetryAfter as exc:
@@ -94,11 +106,21 @@ async def deliver_once(bot, client):
         ack.update(retryable=True, retry_after=30)
     except Exception as exc:
         log.warning("Delivery failed delivery_id=%s error_type=%s", claim["delivery_id"], type(exc).__name__)
+        if dispatching:
+            # Unknown send outcome. Leave the durable fence for lease expiry.
+            return False
         ack["retryable"] = True
-    # A failed/ambiguous acknowledgement leaves a reclaimable lease. No generation.
-    result = await client.post(base + f"/internal/delivery/{claim['delivery_id']}/ack", json=ack, headers=headers)
-    result.raise_for_status()
-    return True
+    for attempt in range(2):
+        try:
+            result = await client.post(path + "/ack", json=ack, headers=headers)
+            result.raise_for_status()
+            if result.json().get("accepted") is True:
+                return True
+            log.warning("Delivery ACK not accepted delivery_id=%s", claim["delivery_id"])
+            return False
+        except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+            if attempt or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500):
+                raise
 
 
 async def delivery_loop(bot, stop: asyncio.Event):

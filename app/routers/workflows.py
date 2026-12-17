@@ -156,8 +156,11 @@ async def retry_delivery(run_id: OpaqueId, actor: int = Depends(require_actor)):
     return await call(workflow.retry_delivery(actor, run_id))
 
 
-class DeliveryAck(BaseModel):
+class DeliveryAttempt(BaseModel):
     claim_token: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class DeliveryAck(DeliveryAttempt):
     message_id: int | None = Field(default=None, ge=1, lt=2**63)
     retryable: bool = True
     retry_after: int = Field(default=0, ge=0, le=3600)
@@ -167,6 +170,11 @@ class DeliveryAck(BaseModel):
 @delivery_router.post("/claim")
 async def claim_delivery():
     return await delivery.claim()
+
+
+@delivery_router.post("/{delivery_id}/dispatch")
+async def begin_delivery(delivery_id: OpaqueId, payload: DeliveryAttempt):
+    return {"accepted": await delivery.begin_send(delivery_id, payload.claim_token)}
 
 
 @delivery_router.post("/{delivery_id}/ack")

@@ -77,6 +77,10 @@ def _composite_calendar(intent, message):
 
 
 def _bounded_task(kind, message):
+    if kind is IntentKind.POST_GENERATION:
+        shape = RequestedReplyFormat.from_text(message)
+        if shape and shape.headline_words:
+            return True
     if kind is IntentKind.TEXT_EDITING:
         return bool(_EDIT_SOURCE.search(message))
     if kind is IntentKind.LEAD_FUNNEL_CALCULATION:

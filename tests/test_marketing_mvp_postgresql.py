@@ -717,3 +717,32 @@ asyncio.run(main())
         assert (await ctx.service.status(actor, saved["run_id"]))["status"] == "awaiting_mentor"
         assert ctx.model.calls == []  # Both steps actually executed outside the test process.
     asyncio.run(run())
+
+
+def test_uncertain_telegram_send_is_not_replayed_after_restart(setup_mvp):
+    ctx = setup_mvp
+
+    async def run():
+        actor = actor_id()
+        saved = await ctx.service.start(actor, request())
+        item = await ctx.service.claim(saved["jobs"][0]["job_id"])
+        artifact = await ctx.executors.execute(item)
+        await ctx.service.finish(item, artifact, [{"kind": "text", "text": "only once"}])
+        claim = await ctx.delivery.claim()
+        key, token = claim["delivery_id"], claim["claim_token"]
+        assert await ctx.delivery.begin_send(key, token)
+        assert not await ctx.delivery.begin_send(key, token)
+        async with ctx.sessions() as session, session.begin():
+            await session.execute(update(WorkflowDelivery).where(WorkflowDelivery.delivery_id == key)
+                                  .values(lease_until=utcnow() - timedelta(seconds=1)))
+        restarted = DeliveryService(ctx.sessions)
+        assert await restarted.claim() is None
+        assert not await restarted.acknowledge(key, token, message_id=42)
+        await ctx.service.retry_delivery(actor, saved["run_id"])
+        assert await restarted.claim() is None
+        assert len(ctx.model.calls) == 1
+        async with ctx.sessions() as session:
+            row = await session.get(WorkflowDelivery, key)
+            assert row.status == "failed" and row.telegram_message_id is None
+
+    asyncio.run(run())

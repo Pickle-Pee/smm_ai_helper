@@ -13,3 +13,16 @@ The recipe appends the reviewed wheel versions to the source requirements and co
 PostgreSQL owns each call ID. The original transport consumes its one chance to report proven non-dispatch before the first settlement await. A restarted caller with just the ID cannot release an unresolved hold. Positive validated usage can settle once under the budget lock. A lost commit retries only the local transaction. No schema change or automatic settlement of historical holds. Application rejection and provider billing are independent.
 
 Keep writes, dispatch and delivery closed during recovery. Drain both lanes and in-flight work, retain the database, image volume, keys, receipts and queues. Prefer restoring the identical qualified API and Web archives. Verify head 20261210_0041, saved reads and isolation, unchanged counters and zero outbound traffic. A verified #337 reader can serve an allowlist of compatible reads only behind an enforced read-only boundary, with workers and bot stopped. It lacks keyed Mentor GET. Never substitute POST. The #344 baseline lacks the new release guard. Neither older artifact is a full rollback. Reopening requires a separate decision.
+
+## Wave 5 defect verification
+
+The follow-up PR targets the unchanged Wave 4 branch. Historical #344 uses
+the original Wave 4 tests for its bot protocol. The new archive additionally
+runs graph notifications and fixed workflows with the dispatch fence.
+No migration is required. Follow the [rollout constraints](telegram-production-runbook.md).
+
+RT-TG-30 requests a list of short headlines. The full Creator post contract
+requires a body and a call to action. A bounded headline request now goes to
+the existing dialogue path with distinct items and a separate word limit per
+headline. Explicit complete post requests retain the Creator contract.
+Stored posts are immutable. Reopening historical material does not reformat it.

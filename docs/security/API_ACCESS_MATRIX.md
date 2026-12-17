@@ -115,6 +115,7 @@ The public staging edge projects backend `/v2/…` as `/api/v2/…`. [The checke
 | GET | `/workflows/{run_id}/jobs/{job_id}` | [workflows](../../app/routers/workflows.py) | Bot bearer + actor; actor scope for referenced resources |
 | POST | `/workflows/{run_id}/delivery/retry` | [workflows](../../app/routers/workflows.py) | Bot bearer + actor; actor scope for referenced resources |
 | POST | `/internal/delivery/claim` | [workflows](../../app/routers/workflows.py) | Bot bearer; durable delivery lease or receipt |
+| POST | `/internal/delivery/{delivery_id}/dispatch` | [workflows](../../app/routers/workflows.py) | Bot bearer; durable delivery lease or receipt |
 | POST | `/internal/delivery/{delivery_id}/ack` | [workflows](../../app/routers/workflows.py) | Bot bearer; durable delivery lease or receipt |
 | POST | `/copilot/execute` | [copilot](../../app/routers/copilot.py) | Bot bearer + actor; actor scope for referenced resources |
 | GET | `/copilot/executions/{request_key}` | [copilot](../../app/routers/copilot.py) | Bot bearer + actor; actor scope for referenced resources |

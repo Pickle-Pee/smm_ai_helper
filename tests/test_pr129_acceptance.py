@@ -101,41 +101,71 @@ def test_independent_mentor_command_route_does_not_call_question(monkeypatch):
     asyncio.run(check())
 
 
-def test_independent_lost_ack_after_send_real_delivery_lease_recovery(setup_mvp,monkeypatch):
+@pytest.mark.parametrize("loss", ["once", "before_commit", "after_commit"])
+def test_independent_lost_ack_after_send_real_delivery_lease_recovery(setup_mvp, monkeypatch, loss):
     from datetime import timedelta
-    from sqlalchemy import update
     from app.models import WorkflowDelivery
+    from app.routers import workflows
+    from app.workflows.delivery import DeliveryService
     from app.workflows.service import utcnow
     from bot.delivery import deliver_once
-    ctx=setup_mvp
+
+    ctx = setup_mvp
+
     async def check():
-        actor=actor_id()
-        saved=await ctx.service.start(actor,fixed_request())
-        item=await ctx.service.claim(saved['jobs'][0]['job_id'])
-        artifact=await ctx.executors.execute(item)
-        assert await ctx.service.finish(item,artifact,[{'kind':'text','text':'AUDIT_SAVED_RESULT'}])
-        bot=SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=100)))
-        inner=httpx.ASGITransport(app=ctx.app)
+        actor = actor_id()
+        saved = await ctx.service.start(actor, fixed_request())
+        item = await ctx.service.claim(saved["jobs"][0]["job_id"])
+        artifact = await ctx.executors.execute(item)
+        assert await ctx.service.finish(item, artifact, [{"kind": "text", "text": "AUDIT_SAVED_RESULT"}])
+        bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=100)))
+        inner = httpx.ASGITransport(app=ctx.app)
+        receipts = []
+
         class LostAck(httpx.AsyncBaseTransport):
-            async def handle_async_request(self,request):
-                if request.url.path.endswith('/ack'):
-                    raise httpx.ReadTimeout('ACK lost before durable save')
+            async def handle_async_request(self, request):
+                if request.url.path.endswith("/ack"):
+                    receipts.append(request.content)
+                    if loss == "before_commit" or (loss == "once" and len(receipts) == 1):
+                        raise httpx.ReadTimeout("ACK lost before durable save")
+                    if loss == "after_commit" and len(receipts) == 1:
+                        response = await inner.handle_async_request(request)
+                        assert response.status_code == 200
+                        raise httpx.ReadTimeout("ACK response lost after commit")
                 return await inner.handle_async_request(request)
-        async with httpx.AsyncClient(transport=LostAck(),base_url='http://test') as client:
-            with pytest.raises(httpx.ReadTimeout): await deliver_once(bot,client)
-        assert bot.send_message.await_count==1
-        async with ctx.sessions() as session,session.begin():
-            rows=(await session.scalars(select(WorkflowDelivery).where(WorkflowDelivery.job_id==item.job_id))).all()
-            assert len(rows)==1 and rows[0].status=='sending'
-            await session.execute(update(WorkflowDelivery).where(WorkflowDelivery.job_id==item.job_id).values(lease_until=utcnow()-timedelta(seconds=1)))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ctx.app),base_url='http://test') as client:
-            assert await deliver_once(bot,client)
-        assert bot.send_message.await_count==2
-        assert bot.send_message.call_args_list[0].args==bot.send_message.call_args_list[1].args
-        assert len(ctx.model.calls)==1
+
+        async with httpx.AsyncClient(transport=LostAck(), base_url="http://test") as client:
+            if loss == "before_commit":
+                with pytest.raises(httpx.ReadTimeout):
+                    await deliver_once(bot, client)
+            else:
+                assert await deliver_once(bot, client) is (loss == "once")
+        assert len(receipts) == 2 and receipts[0] == receipts[1]
+        assert bot.send_message.await_count == 1
+        assert bot.send_message.await_args.args == (actor, "AUDIT_SAVED_RESULT")
+        query = select(WorkflowDelivery).where(WorkflowDelivery.job_id == item.job_id)
+        async with ctx.sessions() as session, session.begin():
+            row = (await session.scalars(query)).one()
+            if loss == "before_commit":
+                assert row.status == "sending" and row.payload_json["dispatch_started"]
+                row.lease_until = utcnow() - timedelta(seconds=1)
+            else:
+                assert row.status == "delivered" and row.telegram_message_id == 100
+        monkeypatch.setattr(workflows, "delivery", DeliveryService(ctx.sessions))
+        async with httpx.AsyncClient(transport=inner, base_url="http://test") as client:
+            assert not await deliver_once(bot, client)
+            current = await ctx.service.retry_delivery(actor, saved["run_id"])
+            assert current["artifacts"]
+            assert not await deliver_once(bot, client)
+        assert bot.send_message.await_count == len(ctx.model.calls) == 1
         async with ctx.sessions() as session:
-            row=await session.scalar(select(WorkflowDelivery).where(WorkflowDelivery.job_id==item.job_id))
-            assert row.status=='delivered' and row.attempts==2
+            row = (await session.scalars(query)).one()
+            assert row.attempts == 1 and row.claim_token is None
+            if loss == "before_commit":
+                assert row.status == "failed" and row.telegram_message_id is None
+            else:
+                assert row.status == "delivered" and row.telegram_message_id == 100
+
     asyncio.run(check())
 
 

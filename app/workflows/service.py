@@ -315,6 +315,8 @@ class MarketingWorkflowService:
                 Job.marketing_run_id == run_id, WorkflowDelivery.status == "failed",
             ).with_for_update(of=WorkflowDelivery))).all()
             for row in rows:
+                if row.payload_json.get("dispatch_started"):
+                    continue
                 row.status, row.attempts, row.error = "pending", 0, None
                 row.available_at = self.clock()
         return await self.status(actor, run_id)

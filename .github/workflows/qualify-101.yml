@@ -1,7 +1,7 @@
 name: Qualify Brenvio 1.0.1
 on:
   pull_request:
-    branches: [codex/brenvio-101-mentor-access-regression]
+    branches: [codex/brenvio-101-mentor-access-regression, codex/brenvio-101-wave4]
 permissions:
   contents: read
 
@@ -75,7 +75,14 @@ jobs:
           if [[ "$ROLE" == reader ]]; then
             suite=source/tests
             cases=(tests/test_rollback_readers.py)
+          elif [[ "$ROLE" == baseline344 ]]; then
+            # Keep the pre-dispatch protocol tests for the historical bot.
+            mkdir previous
+            git archive ec5fe63e741663685b168a8a247dfa8c1ab00e9c tests | tar -x -C previous
+            suite=previous/tests
           elif [[ "$ROLE" == backend ]]; then
+            cases+=(tests/test_pr129_acceptance.py::test_independent_lost_ack_after_send_real_delivery_lease_recovery)
+            cases+=(tests/test_copilot_graph_auto_delivery.py tests/test_marketing_mvp_postgresql.py)
             cases+=(tests/test_module_executors.py::test_separate_ads_have_individual_headlines_and_calls_to_action)
             cases+=(tests/test_chat_response_service.py tests/test_provider_spend_postgresql.py tests/test_telegram_navigation.py
               tests/test_telegram_hardening_flows.py tests/test_telegram_sync_recovery.py
