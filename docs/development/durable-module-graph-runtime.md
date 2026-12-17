@@ -154,8 +154,11 @@ bot delivery poller claims it (90 s lease, at most 8 attempts, exponential
 back-off), reads the persisted result through the owner-scoped read-only
 `GET /copilot/runs/{id}` and sends the same messages as the status button. The
 ack may carry `sent_parts`, stored forward-only in the payload, so a retry
-resumes after the messages Telegram confirmed; a send whose outcome is unknown
-may repeat that one message (at-least-once, not exactly-once). Delivery never
+resumes after the messages Telegram confirmed on an explicit rate limit.
+The bot commits a single dispatch marker through the scoped internal delivery API
+before sending the batch. Unknown outcomes are held for reconciliation.
+See the [Telegram runbook](../operations/telegram-production-runbook.md).
+Delivery never
 executes a node, wakes Redis or calls a provider. Runs that became terminal
 before this change have no notice and are not backfilled.
 

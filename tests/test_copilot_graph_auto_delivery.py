@@ -86,6 +86,8 @@ class Backend:
             assert request.method == "GET"
             assert request.headers["x-telegram-user-id"] == "777"
             return httpx.Response(self.run_status, json=self.run if self.run_status == 200 else {"code": "not_found"})
+        if request.url.path.endswith("/dispatch"):
+            return httpx.Response(200, json={"accepted": True})
         if request.url.path.endswith("/ack"):
             self.acks.append(json.loads(request.content))
             return httpx.Response(200, json={"accepted": True})
@@ -122,8 +124,8 @@ def test_completed_run_is_sent_without_button_and_without_generation(configured)
     # The last message carries the explanation button, as with the status button.
     assert bot.sent[-1][2].inline_keyboard[0][0].callback_data.startswith("cm:")
     assert backend.acks == [{"claim_token": "b" * 32, "message_id": 1000 + len(bot.sent)}]
-    # Only claim, one read-only GET and ack: no execute/mentor/provider path.
-    assert [m for m, _ in backend.paths] == ["POST", "GET", "POST"]
+    # Only claim, one read-only GET, dispatch fence and ack: no execute/mentor/provider path.
+    assert [m for m, _ in backend.paths] == ["POST", "GET", "POST", "POST"]
     assert backend.paths[1][1] == f"/copilot/runs/{RID}"
 
 
@@ -387,3 +389,32 @@ def test_web_only_owner_gets_no_telegram_notice(mvp_database):
         finally:
             await cleanup(mvp_database, rid, owner)
     asyncio.run(exercise())
+
+
+def test_lost_ack_retries_only_the_receipt(configured):
+    backend = Backend([claim({"kind": "text", "text": "hello"})])
+    bot = FakeBot()
+
+    def lost(request):
+        result = backend(request)
+        if request.url.path.endswith("/ack") and len(backend.acks) == 1:
+            raise httpx.ReadTimeout("lost ACK")
+        return result
+
+    assert asyncio.run(poll(bot, lost))
+    assert len(bot.sent) == 1
+    assert len(backend.acks) == 2 and backend.acks[0] == backend.acks[1]
+
+
+@pytest.mark.parametrize("refusal", ["dispatch", "ack"])
+def test_stale_delivery_token_never_resends(configured, refusal):
+    backend = Backend([claim({"kind": "text", "text": "hello"})])
+    bot = FakeBot()
+
+    def reject(request):
+        if request.url.path.endswith("/" + refusal):
+            return httpx.Response(200, json={"accepted": False})
+        return backend(request)
+
+    assert not asyncio.run(poll(bot, reject))
+    assert len(bot.sent) == (0 if refusal == "dispatch" else 1)

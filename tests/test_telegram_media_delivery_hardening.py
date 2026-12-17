@@ -76,11 +76,13 @@ def test_delivery_acks_current_claim_without_regeneration(monkeypatch, outcome):
         calls.append(request.url.path)
         if request.url.path.endswith("/claim"):
             return httpx.Response(200, json={"delivery_id": "d1", "claim_token": "fenced-token", "telegram_id": 123, "payload": {"kind": "text", "text": "saved"}})
+        if request.url.path.endswith("/dispatch"):
+            return httpx.Response(200, json={"accepted": True})
         import json
         acks.append(json.loads(request.content))
         if outcome == "lost_ack":
             raise httpx.ReadTimeout("ack unknown")
-        return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, json={"accepted": True})
     error = {"retry_after": TelegramRetryAfter(method=SendMessage(chat_id=123, text="saved"), message="wait", retry_after=45), "send_failure": RuntimeError("offline"), "cancel": asyncio.CancelledError()}.get(outcome)
     bot = SimpleNamespace(send_message=AsyncMock(side_effect=error, return_value=SimpleNamespace(message_id=9)))
     async def check():
@@ -88,16 +90,19 @@ def test_delivery_acks_current_claim_without_regeneration(monkeypatch, outcome):
             if outcome in {"lost_ack", "cancel"}:
                 with pytest.raises(httpx.ReadTimeout if outcome == "lost_ack" else asyncio.CancelledError):
                     await delivery.deliver_once(bot, client)
+            elif outcome == "send_failure":
+                assert not await delivery.deliver_once(bot, client)
             else:
                 assert await delivery.deliver_once(bot, client)
-        if outcome == "cancel":
+        assert bot.send_message.await_count == 1
+        if outcome in {"cancel", "send_failure"}:
             assert not acks
         else:
             assert acks[0]["claim_token"] == "fenced-token"
             if outcome == "retry_after":
                 assert acks[0]["retry_after"] == 45 and acks[0]["retryable"]
-            elif outcome == "send_failure":
-                assert acks[0]["retryable"] and "message_id" not in acks[0]
+            elif outcome == "lost_ack":
+                assert len(acks) == 2 and acks[0] == acks[1] and acks[0]["message_id"] == 9
             else:
                 assert acks[0]["message_id"] == 9
         assert all("delivery" in path for path in calls)
@@ -169,9 +174,11 @@ def test_interleaved_png_claims_keep_recipient_and_bytes_after_network_loss(monk
                 "delivery_id": str(owner), "claim_token": token, "telegram_id": owner,
                 "payload": {"kind": "image", "image_id": f"asset{owner}"},
             })
+        if path.endswith("/dispatch"):
+            return httpx.Response(200, json={"accepted": True})
         if path.endswith("/ack"):
             acks.append((path, json.loads(request.content)))
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json={"accepted": True})
         owner = int(request.headers["X-Telegram-User-ID"])
         reads.append((request.method, owner, path))
         if len(reads) == 1:

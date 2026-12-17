@@ -1,5 +1,7 @@
 """Independent deliverables must not enter the strategy or competitor graph."""
+import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -104,3 +106,37 @@ def test_owner_only_market_example_preserves_owner_totals():
     assert len(owner) == 1 and owner[0]["source_class"] == "FIRST_PARTY"
     assert owner[0]["value"] == "Только данные владельца за ноябрь — 25 заявок, 5 заказов"
     assert run(service(IntentKind.CONVERSATION), message).kind is ResultKind.CONVERSATION
+
+
+HEADLINES = ("Дай два варианта заголовка о лампе „Лён 315“ для читателей. "
+             "Пиши по-русски списком, каждый до пяти слов. Не упоминай цену, это правило на весь диалог.")
+
+
+def test_headline_list_is_not_a_complete_post():
+    result = run(service(IntentKind.POST_GENERATION), HEADLINES)
+    assert result.kind is ResultKind.CONVERSATION and result.conversation_delegate
+
+
+def test_headline_limits_apply_to_each_item():
+    from app.services.requested_reply_format import RequestedReplyFormat
+
+    shape = RequestedReplyFormat.from_text(HEADLINES)
+    good = "• Лампа «Лён 315»\n• Знакомьтесь: «Лён 315»"
+    assert shape.accepts(good)
+    assert shape.accepts("1. Лампа «Лён 315» для дома\n2. Знакомьтесь: «Лён 315»")
+    for bad in (good + "\nЗаголовки для выбора.\nПрименить выбранный заголовок.",
+                good + "\n• Купите сегодня", "- Лампа\n- ЛАМПА!", "- Свет\n- Лампа для дома и для дачи",
+                "- Лампа\n- New lamp", "- Лампа за 500 ₽\n- Свет", "- Лампа\n- Цена лампы"):
+        assert not shape.accepts(bad)
+
+
+def test_headline_list_workspace_accepts_only_the_requested_copy(monkeypatch):
+    from app.services.chat_response_service import ChatResponseService
+
+    good = "- Лампа «Лён 315»\n- Знакомьтесь: «Лён 315»"
+    for text, expected in [(good, good), (good + "\nЗаголовки для выбора.", "")]:
+        model = AsyncMock(return_value=(json.dumps({"reply": text}), {}))
+        monkeypatch.setattr("app.services.assistant_core.openai_chat", model)
+        result = asyncio.run(ChatResponseService().generate(HEADLINES, "", {}, [], workspace_dialogue=True))
+        assert result == {"reply": expected, "actions": [], "follow_up_question": None}
+        model.assert_awaited_once()

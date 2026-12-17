@@ -21,6 +21,12 @@ _WORD_COUNTS = {
 }
 _WORD_COUNT = r"([1-9][0-9]{0,2}|" + "|".join(_WORD_COUNTS) + r")\s+(?:слов(?:а|о|ами|ах)?|words?)\b"
 _WORDS = re.compile(r"\b(?:до|максимум(?:\s+в)?|не более(?: чем)?|не длиннее|up to|at most|no more than|under)\s+" + _WORD_COUNT)
+_HEADLINES = re.compile(
+    rf"^\s*(?:пожалуйста,?\s+)?(?:дай|предложи|напиши|придумай|составь)(?:те)?\s+"
+    rf"({_NUMBER})\s+(?:вариант(?:а|ов)?\s+)?заголов(?:ок|ка|ков)\b"
+)
+_EACH_LIMIT = re.compile(r"\bкажд(?:ый|ого)\s+(?:заголовок\s+)?(?:до|не более|не длиннее)\s+" + _WORD_COUNT)
+_PRICE = re.compile(r"[₽€$£]|\b(?:цен(?:а|ы|у|е|ой)?|стоимост\w*|руб(?:л[ьяейю]\w*)?|скидк\w*)\b|\d\s*р\b", re.I)
 _EXACT_WORDS = re.compile(r"\b(?:ровно|exactly)\s+" + _WORD_COUNT)
 _ENGLISH = re.compile(r"\b(?:по[- ]английски|на английском(?: языке)?|in english)\b")
 _RUSSIAN = re.compile(r"\b(?:по[- ]русски|на русском(?: языке)?|in russian)\b")
@@ -84,7 +90,7 @@ _CHOOSE_PRIOR_OPTION = re.compile(
 )
 _WORD_TOKEN = re.compile(r"\b\w+(?:[-–]\w+)*\b")
 _PLAIN_PROSE = re.compile(r"\b(?:без\s+таблиц\w*,\s*списк\w*|without\s+tables?\s+(?:or|and)\s+lists?)\b")
-_LIST_ITEM = re.compile(r"^(?:[-•*]|\d{1,2}[.)])\s+\S")
+_LIST_ITEM = re.compile(r"^(?:[-•*]|\d{1,2}[.)])\s+(?=\S)")
 _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)")
 _TABLE_RULE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*)?$")
 
@@ -135,6 +141,8 @@ class RequestedReplyFormat:
     one_question: bool = False
     exact_words: bool = False
     language: str | None = None
+    headline_words: int | None = None
+    exclude_price: bool = False
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
@@ -154,6 +162,14 @@ class RequestedReplyFormat:
                 columns = len(dated[2].split(","))
         exact = _quantity(_EXACT_WORDS, text, _WORD_COUNTS)
         english, russian = bool(_ENGLISH.search(text)), bool(_RUSSIAN.search(text))
+        # A headline-only list has a per-item limit, not a budget for a full post.
+        headlines = _quantity(_HEADLINES, text)
+        per_item = _quantity(_EACH_LIMIT, text, _WORD_COUNTS)
+        if (headlines and per_item and re.search(r"\bсписком\b", text)
+                and not re.search(r"\b(?:пост|объявлени|текст|описани|призыв|стратеги|cta\b)\w*", text)):
+            return cls(items=headlines, list_only=True, headline_words=per_item,
+                       language=None if english == russian else "English" if english else "Russian",
+                       exclude_price=bool(re.search(r"\b(?:не упоминай(?:те)? цену|без цены)\b", text)))
         shape = cls(
             sentences=_quantity(_SENTENCES, text), items=_item_count(text),
             max_words=exact or _quantity(_WORDS, text, _WORD_COUNTS), exact_words=exact is not None,
@@ -286,6 +302,11 @@ class RequestedReplyFormat:
                 parts.append(f"Use exactly {self.items} list points with a dash at the beginning of each line.")
                 if self.separates_action_and_points:
                     parts.append("Write the action in one line before the list, with no other prose.")
+        if self.headline_words:
+            parts.append(f"Write distinct headlines only, at most {self.headline_words} words each. "
+                         "No introduction, commentary, body text or CTA.")
+            if self.exclude_price:
+                parts.append("Do not mention prices.")
         if self.max_words is not None:
             quantifier = "exactly" if self.exact_words else "at most"
             parts.append(f"Use {quantifier} {self.max_words} words in total.")
@@ -352,6 +373,14 @@ class RequestedReplyFormat:
                     and (self.table_rows is None or len(rows) == self.table_rows)
                     and all(len(row) == width for row in rows))
         if self.items is not None or self.list_only:
+            if self.headline_words:
+                titles = [_LIST_ITEM.sub("", line) for line in lines]
+                words = [tuple(_WORD_TOKEN.findall(title.casefold())) for title in titles]
+                if (len(set(words)) != len(lines)
+                        or any(not 1 <= len(tokens) <= self.headline_words for tokens in words)
+                        or (self.exclude_price and _PRICE.search(reply))
+                        or (self.language == "Russian" and any(not re.search(r"[а-яё]", t, re.I) for t in titles))):
+                    return False
             bullets = [bool(_LIST_ITEM.match(line)) for line in lines]
             count = sum(bullets)
             lead = self.one_action and not self.list_only

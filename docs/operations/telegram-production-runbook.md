@@ -69,9 +69,25 @@ OpenAI lists the retirement dates and supported replacement models in its
 | mentor unavailable | source must have accepted VIRTUAL_CMO; check backend/DB and provider. Opening a saved explanation/history needs no provider. A new question may have unknown outcome; never clear its claim to force regeneration |
 | malformed result | safe user error, run ID/status and deployment SHA for investigation; do not fabricate successful output |
 
-Telegram may accept a message before the database ACK is lost. Lease recovery may
-show a duplicate message; at-least-once delivery is not exactly-once visible delivery.
-The accepted result remains in history. Never repair this by rerunning generation.
+Before sending a queued notice, the matching bot commits a single
+`POST /internal/delivery/{delivery_id}/dispatch` with its active claim token.
+Only an accepted response permits sending. The marker lives in the existing
+PostgreSQL JSON payload. Pre-dispatch lease expiry remains recoverable.
+An explicit Telegram rate limit can resume at the confirmed prefix.
+Transport errors and 5xx at ACK permit one retry of the same receipt.
+A lost response after commit can give a stale-token refusal. Check the stored
+message ID and delivery status before drawing conclusions.
+
+If dispatch may have begun, expiry records failed with the marker intact.
+Automatic claim and /redeliver both exclude that item. Later parts stay blocked.
+Even a crash just before a send can now leave an undelivered notice. Inspect
+the stored result and reconcile with the recipient. Do not clear the marker,
+requeue the job or regenerate. This fence covers queued delivery only.
+Opening /result is a separate user action and may itself send a document.
+
+Drain the old poller and settle all old sending claims before upgrading API
+and bot together. Never run old writers or pollers against marked rows.
+A reader downgrade requires a write barrier, with worker and bot stopped.
 
 The Telegram image wizard submits `POST /workflows/image` with a stable update
 key. After its HTTP 202, the accepted image job is visible in `/runs` and `/status ID`.

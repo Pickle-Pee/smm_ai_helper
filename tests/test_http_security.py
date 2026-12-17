@@ -124,6 +124,7 @@ def test_internal_routers_accept_only_their_own_bot_credential(secured_app, monk
         ("GET", "/workflows/onboarding/config", actor, 200),
         ("POST", "/internal/identity/web-login-link", identity, 403),
         ("POST", "/internal/delivery/claim", delivery, 200),
+        ("POST", "/internal/delivery/" + "a" * 32 + "/dispatch", delivery, 422),
     ):
         for headers in (actor, identity, delivery):
             assert request(app, method, path, headers=headers).status_code == (status if headers == accepted else 401)
