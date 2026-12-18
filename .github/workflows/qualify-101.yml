@@ -97,7 +97,7 @@ jobs:
           (cd qualified && sha256sum backend.tar *.json runtime.lock ci.txt tests.log > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qualified-${{ matrix.role }}-${{ matrix.revision }}-${{ github.run_attempt }}
+          name: qualified-${{ matrix.role }}-${{ env.REVISION }}-${{ github.run_attempt }}
           path: qualified/
           if-no-files-found: error
           retention-days: 30
