@@ -2,6 +2,7 @@
 
 import hmac
 import os
+import re
 
 from starlette._utils import get_route_path
 from starlette.datastructures import Headers
@@ -12,6 +13,15 @@ from app.web_security import error
 
 
 BARRIER_HEADER = "X-Release-Barrier-Token"
+
+
+# Only reads served from persisted Workspace data. A barrier token cannot
+# opt a request into this mode or override the method/path restriction.
+RECOVERY_GET = re.compile(
+    r"/v2/(?:me|auth/csrf|orgs(?:/[^/]+/projects)?|projects/[^/]+(?:/brand|/threads)?"
+    r"|threads/[^/]+(?:/messages|/requests/[^/]+)?"
+    r"|messages/[^/]+(?:/result|/artifacts/[^/]+|/mentor(?:/questions(?:/[^/]+)?)?)?)"
+)
 
 
 class ReleaseBarrier:
@@ -32,7 +42,8 @@ class ReleaseBarrier:
 
         try:
             with open(file, "rb") as state:
-                mode = {b"open\n": "open", b"bot-only\n": "bot-only"}.get(state.read(16), "closed")
+                mode = {b"open\n": "open", b"bot-only\n": "bot-only",
+                        b"recovery\n": "recovery"}.get(state.read(16), "closed")
         except OSError:
             mode = "closed"
 
@@ -51,6 +62,12 @@ class ReleaseBarrier:
                 response = JSONResponse({"detail": "Not Found"}, status_code=404)
             await response(scope, receive, send)
             return
+
+        if mode == "recovery":
+            if scope["method"] == "GET" and RECOVERY_GET.fullmatch(path):
+                scope.setdefault("state", {})["recovery_read"] = True
+            else:
+                mode = "closed"
 
         if mode == "closed" or (mode == "bot-only" and not authorized):
             if path == "/v2" or path.startswith("/v2/"):

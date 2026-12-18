@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette._utils import get_route_path
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -120,6 +121,12 @@ class WebPrincipal:
 
 
 async def optional_principal(request: Request, db: AsyncSession = Depends(get_session)) -> WebPrincipal | None:
+    if getattr(request.state, "recovery_read", False):
+        # Recovery is for a drained database with a SELECT-only login. Fail
+        # closed if a writable transaction was supplied by mistake.
+        if await db.scalar(text("SHOW transaction_read_only")) != "on":
+            raise WebFailure(503, "temporarily_unavailable")
+        db.info["recovery_read"] = True
     cookie = request.cookies.get(SESSION)
     row = await web_auth.authenticate(db, cookie) if cookie else None
     if row is None:

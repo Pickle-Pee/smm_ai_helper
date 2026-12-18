@@ -1,7 +1,7 @@
 name: Qualify Brenvio 1.0.1
 on:
   pull_request:
-    branches: [codex/brenvio-101-mentor-access-regression, codex/brenvio-101-wave4]
+    branches: [codex/brenvio-101-mentor-access-regression, codex/brenvio-101-wave4, codex/brenvio-101-wave5]
 permissions:
   contents: read
 
@@ -12,16 +12,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - role: backend
-            revision: ${{ github.event.pull_request.head.sha }}
-          - role: reader
-            revision: 300fe0c74ed6d2169dc46434dc9908909aef89b1
-          - role: baseline344
-            revision: c10b1a2edd768f760ad49fe49b0dbad70984b098
+        # Wave 6 reuses the already archived historical comparisons.
+        role: ${{ fromJSON(github.base_ref == 'codex/brenvio-101-wave5' && '["backend"]' || '["backend","reader","baseline344"]') }}
+
     env:
       ROLE: ${{ matrix.role }}
-      REVISION: ${{ matrix.revision }}
+      REVISION: ${{ matrix.role == 'reader' && '300fe0c74ed6d2169dc46434dc9908909aef89b1' || matrix.role == 'baseline344' && 'c10b1a2edd768f760ad49fe49b0dbad70984b098' || github.event.pull_request.head.sha }}
       CONTROL: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -81,6 +77,8 @@ jobs:
             git archive ec5fe63e741663685b168a8a247dfa8c1ab00e9c tests | tar -x -C previous
             suite=previous/tests
           elif [[ "$ROLE" == backend ]]; then
+            cases+=(tests/test_recovery_read_postgresql.py tests/test_release_barrier.py tests/test_web_session_http_postgresql.py)
+            cases+=(tests/test_release_telegram.py tests/test_telegram_request_identity_postgresql.py tests/test_http_security.py)
             cases+=(tests/test_pr129_acceptance.py::test_independent_lost_ack_after_send_real_delivery_lease_recovery)
             cases+=(tests/test_copilot_graph_auto_delivery.py tests/test_marketing_mvp_postgresql.py)
             cases+=(tests/test_module_executors.py::test_separate_ads_have_individual_headlines_and_calls_to_action)

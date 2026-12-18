@@ -65,7 +65,9 @@ async def store_snapshot(db, message, state, kind, payload, source, *, graph):
 
 
 async def inspect(db, message, viewer, reader=None, *, project=False):
-    """Inspect persisted state. With project=True, the caller holds the thread lock."""
+    """Materialization requires a locked thread. Recovery only reads existing snapshots."""
+    if db.info.get("recovery_read"):
+        project = False
     saved = await snapshot_for(db, message)
     if saved is not None:
         return Outcome(saved.state, snapshot=saved)

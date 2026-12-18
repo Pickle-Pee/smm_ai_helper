@@ -25,7 +25,7 @@ async def mentor_source(db, uid, message_id):
     except WebFailure:
         raise WebFailure(503, "temporarily_unavailable") from None
     scope = parse_scope(message.generation_context["scope"])
-    can_ask = access.role in {"owner", "editor"}
+    can_ask = not db.info.get("recovery_read") and access.role in {"owner", "editor"}
     if can_ask:
         try:
             await require_scope(db, uid, scope, lock=False)

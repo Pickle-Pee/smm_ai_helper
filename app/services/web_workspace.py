@@ -96,7 +96,7 @@ def decode_cursor(cursor):
 
 
 async def list_threads(db, uid, project_id, limit, cursor):
-    scope = await project_access(db, uid, project_id, "viewer", lock=True)
+    scope = await project_access(db, uid, project_id, "viewer", lock=not db.info.get("recovery_read"))
     query = summary_query().where(WorkspaceThread.project_id == project_id, WorkspaceThread.org_id == scope.org_id)
     if cursor:
         stamp, thread_id = decode_cursor(cursor)

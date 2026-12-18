@@ -131,13 +131,17 @@ async def rotate_session(db, user_id, previous_cookie, proof_method, *, expires_
 
 
 async def authenticate(db: AsyncSession, cookie: str) -> WebSession | None:
-    row = await db.scalar(select(WebSession).where(WebSession.token_hash == _hash(cookie))
-                          .with_for_update().execution_options(populate_existing=True))
+    recovery = db.info.get("recovery_read") is True
+    query = select(WebSession).where(WebSession.token_hash == _hash(cookie))
+    if not recovery:
+        query = query.with_for_update()
+    row = await db.scalar(query.execution_options(populate_existing=True))
     now = await _now(db)
     if not await _active_session(db, row, now):
         return None
-    row.idle_expires_at = min(now + IDLE_TTL, row.absolute_expires_at)
-    await db.flush()
+    if not recovery:
+        row.idle_expires_at = min(now + IDLE_TTL, row.absolute_expires_at)
+        await db.flush()
     return row
 
 

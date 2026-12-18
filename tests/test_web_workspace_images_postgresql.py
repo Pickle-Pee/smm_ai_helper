@@ -25,6 +25,7 @@ from app.workflows.queue import RedisWakeups
 from app.workflows.service import MarketingWorkflowService, utcnow
 from app.workflows.workspace_image import WORKSPACE_IMAGE
 from tests.postgresql_support import mvp_database
+from tests.test_recovery_read_postgresql import recovery_mode
 from tests.test_web_session_http import ORIGIN, client, configured
 
 
@@ -140,6 +141,9 @@ def test_workspace_image_worker_and_private_delivery(mvp_database, configured, m
                     png_response = await owner.get(asset)
                     assert png_response.status_code == 200 and png_response.content.startswith(b"\x89PNG")
                     assert png_response.headers["cache-control"] == "private, no-store"
+                    with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                        assert (await owner.get(asset)).content == png_response.content
+                        assert (await stranger.get(asset)).status_code == 404
                     assert (await stranger.get(asset)).status_code == 404
                     assert (await owner.get(message + "/artifacts/" + "a" * 32)).status_code == 404
                     assert executor.images.resolve_image_path(artifact_id, user_id=str(uid)) is None

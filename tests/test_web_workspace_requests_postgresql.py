@@ -26,6 +26,7 @@ from app.services.workspace_dialogue import MAX_CONTEXT_BYTES, synthetic_dialogu
 from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
+from tests.test_recovery_read_postgresql import recovery_mode
 from tests.test_copilot_api_postgresql import CONTEXT
 from tests.test_copilot_application import intent_model
 from tests.test_module_executors import FakeModel, analyzer
@@ -38,7 +39,7 @@ from tests.test_web_session_http import ORIGIN, client, configured
     "direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
     "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
 ])
-def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind):
+def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path):
     url = os.getenv("REDIS_TEST_URL")
     if not url:
         pytest.skip("REDIS_TEST_URL is required for the Redis/worker test")
@@ -470,6 +471,10 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             MarketingRun.workflow_type != WORKSPACE_RECEIPT))
                     await drain(restarted.copilot.graph_service, mvp_database, run_id)
                     assert modules.calls
+                    if not live:
+                        with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                            missing = await owner.get(result_path)
+                            assert missing.status_code == 409 and missing.json()["code"] == "result_not_ready"
 
                 recovered = await owner.get(key_path)
                 assert recovered.status_code == 200, recovered.text
@@ -573,6 +578,25 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert (await owner.get(questions)).json() == history.json()
                         assert mentor_model.await_count == 3
                         if not live:
+                            with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                                for endpoint in ("/v2/me", f"/v2/orgs/{org}/projects", f"/v2/projects/{project}",
+                                            f"/v2/projects/{project}/threads", f"/v2/threads/{thread}"):
+                                    assert (await owner.get(endpoint)).status_code == 200, endpoint
+                                assert (await owner.get(result_path)).json() == snap
+                                assert (await owner.get(key_path)).json() == recovered.json()
+                                assert (await owner.get(path)).json()["items"][1]["result"] == snap
+                                assert (await owner.get(mentor)).json() == {**explanation.json(), "can_ask": False}
+                                assert (await owner.get(questions)).json() == {**history.json(), "can_ask": False}
+                                assert (await owner.get(accepted_path)).json() == answer.json()
+                                for endpoint, status, code in ((terminal_path, 500, "mentor_answer_rejected"),
+                                                          (unknown_path, 503, "temporarily_unavailable")):
+                                    result = await owner.get(endpoint)
+                                    assert result.status_code == status and result.json()["code"] == code
+                                for endpoint in (result_path, accepted_path, terminal_path, unknown_path):
+                                    assert (await stranger.get(endpoint)).status_code == 404
+                                assert (await viewer.get(accepted_path)).status_code == 403
+                                assert (await owner.post(questions, json=question)).status_code == 503
+                                assert mentor_model.await_count == 3
                             # Simulate a lost commit acknowledgement, then a loss before commit.
                             # Only the first outcome can be proven by a subsequent receipt read.
                             service = app.state.copilot_api.mentor
