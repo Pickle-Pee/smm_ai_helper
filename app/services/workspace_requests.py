@@ -28,6 +28,9 @@ from app.workflows.schemas import StartImageRequest
 
 async def lock_thread(db, uid, thread_id, minimum="viewer", *, include_removed=False):
     row = await threads.thread_row(db, uid, thread_id, include_removed=include_removed)
+    if db.info.get("recovery_read"):
+        access = await threads.project_access(db, uid, row[0].project_id, minimum)
+        return row[0], row[1], access
     access = await threads.project_access(db, uid, row[0].project_id, minimum, lock=True)
     thread = await db.scalar(select(WorkspaceThread).where(WorkspaceThread.id == thread_id)
                              .with_for_update().execution_options(populate_existing=True))
@@ -257,7 +260,7 @@ async def execution_result(db, uid, message_id, reader, *, result_only=False):
             raise WebFailure(410, "result_gone")
         raise WebFailure(409, "result_not_ready")
     user = await user_message(db, uid, message, outcome)
-    action = author_action(outcome, user.author.is_self, user.is_latest_revision)
+    action = "none" if db.info.get("recovery_read") else author_action(outcome, user.author.is_self, user.is_latest_revision)
     timeout = settings.WORKFLOW_TIMEOUT_SECONDS if message.input_json.get("image") is not None else settings.GRAPH_TIMEOUT_SECONDS
     return dto.MessageResult(thread_id=thread.id, project_id=thread.project_id, state=outcome.state,
         next_action=action, poll_after_ms=2000 if action == "poll" else None,
@@ -279,9 +282,10 @@ async def thread_view(db, uid, thread, author, access, reader=None, *, materiali
     base = threads.summary(row, uid)
     if await db.scalar(select(WorkspaceTelegramOrigin.id).where(WorkspaceTelegramOrigin.thread_id == thread.id)):
         base.origin_channel = "telegram"
-    manage = can_manage_thread(uid, thread, access)
+    recovery = db.info.get("recovery_read")
+    manage = not recovery and can_manage_thread(uid, thread, access)
     permissions = dto.ThreadPermissions(
-        can_submit=pointer is None and access.role in {"owner", "editor"} and access.status != "archived",
+        can_submit=not recovery and pointer is None and access.role in {"owner", "editor"} and access.status != "archived",
         can_rename=manage and access.status != "archived",
         can_remove=manage,
     )

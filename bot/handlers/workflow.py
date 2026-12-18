@@ -37,10 +37,13 @@ async def display_status(message, data):
     else:
         labels = {"queued": "Принято в работу", "running": "Выполняется", "awaiting_creative": "Анализ готов",
                   "awaiting_mentor": "Креативный пакет готов", "completed": "Все шаги завершены", "failed": "Шаг завершился с ошибкой"}
-        await message.answer(f"{labels.get(data['status'], data['status'])}. Результаты сохраняются и доставляются сюда.\n"
+        await message.answer(f"{labels.get(data['status'], data['status'])}. Сохранённые результаты доступны по команде /result.\n"
                              f"/status {run_id}\n/result {run_id}" + (f"\n{data['error']}" if data.get("error") else ""))
-        if any(d["status"] == "failed" for d in data.get("delivery", [])):
-            await message.answer(f"Доставку можно повторить без генерации: /redeliver {run_id}")
+        if any(d.get("outcome_unknown") for d in data["delivery"]):
+            await message.answer("Telegram не подтвердил доставку. Возможно, пришла только часть результата. "
+                                 f"Автоматического повтора не будет. Откройте сохранённый результат без новой генерации\n/result {run_id}")
+        elif any(d["status"] == "failed" for d in data["delivery"]):
+            await message.answer(f"Сообщение не доставлено. Повторить доставку без новой генерации\n/redeliver {run_id}")
 
 
 @router.message(Command("analyze"))

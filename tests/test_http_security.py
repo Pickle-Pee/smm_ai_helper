@@ -123,7 +123,7 @@ def test_internal_routers_accept_only_their_own_bot_credential(secured_app, monk
     for method, path, accepted, status in (
         ("GET", "/workflows/onboarding/config", actor, 200),
         ("POST", "/internal/identity/web-login-link", identity, 403),
-        ("POST", "/internal/delivery/claim", delivery, 200),
+        ("POST", "/internal/delivery/v2/claim", delivery, 200),
         ("POST", "/internal/delivery/" + "a" * 32 + "/dispatch", delivery, 422),
     ):
         for headers in (actor, identity, delivery):
@@ -132,7 +132,7 @@ def test_internal_routers_accept_only_their_own_bot_credential(secured_app, monk
     duplicate_actor = list(identity.items()) + [("x-telegram-user-id", "100")]
     assert request(app, "POST", "/internal/identity/web-login-link", headers=duplicate_actor).status_code == 401
     duplicate_credentials = list(delivery.items()) + [("authorization", delivery["Authorization"])]
-    assert request(app, "POST", "/internal/delivery/claim", headers=duplicate_credentials).status_code == 401
+    assert request(app, "POST", "/internal/delivery/v2/claim", headers=duplicate_credentials).status_code == 401
 
 
 def test_image_owner_is_checked_after_restart(secured_app, monkeypatch, tmp_path):

@@ -80,7 +80,7 @@ class Backend:
 
     def __call__(self, request):
         self.paths.append((request.method, request.url.path))
-        if request.url.path == "/internal/delivery/claim":
+        if request.url.path == "/internal/delivery/v2/claim":
             return httpx.Response(200, json=self.claims.pop(0) if self.claims else None)
         if request.url.path.startswith("/copilot/runs/"):
             assert request.method == "GET"
@@ -135,6 +135,15 @@ def test_terminal_failure_is_notified_automatically(configured):
     text = "\n".join(t for _, t, _ in bot.sent)
     assert "Не удалось завершить запрос" in text and RID in text
     assert "message_id" in backend.acks[0]
+
+
+def test_unknown_second_part_preserves_fence_without_retry_ack(configured):
+    bot = FakeBot({2: httpx.ReadTimeout("unknown second send")})
+    backend = Backend([claim(notice())], run_body())
+    assert not asyncio.run(poll(bot, backend))
+    assert len(bot.sent) == 1 and bot.calls == 2
+    assert backend.paths[-1][1].endswith("/dispatch")
+    assert not backend.acks
 
 
 def test_partial_send_resumes_after_confirmed_messages(configured):

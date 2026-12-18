@@ -168,7 +168,7 @@ def test_interleaved_png_claims_keep_recipient_and_bytes_after_network_loss(monk
 
     def respond(request):
         path = request.url.path
-        if path == "/internal/delivery/claim":
+        if path == "/internal/delivery/v2/claim":
             owner, token = next(claims)
             return httpx.Response(200, json={
                 "delivery_id": str(owner), "claim_token": token, "telegram_id": owner,

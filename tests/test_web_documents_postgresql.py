@@ -14,6 +14,7 @@ from app.main import app
 from app.models import WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import web_auth, workspace_results
 from tests.postgresql_support import mvp_database
+from tests.test_recovery_read_postgresql import recovery_mode
 from tests.test_web_auth_postgresql import actors, call
 from tests.test_web_session_http import ORIGIN, client, configured
 
@@ -45,7 +46,7 @@ async def seed_result(factory, project, org, uid):
     return str(result_id), workspace_results.canonical_hash(payload)
 
 
-def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, configured, monkeypatch):
+def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, configured, monkeypatch, tmp_path):
     async def database():
         async with mvp_database() as db:
             yield db
@@ -79,6 +80,12 @@ def test_documents_versioned_lifecycle_and_boundaries(mvp_database, actors, conf
             assert original == replies[1].json()
             assert original["version"] == 1
             url = "/v2/documents/" + original["id"]
+            with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                assert (await owner.get(listing)).json()["items"][0]["can_edit"] is False
+                assert (await owner.get(url)).json() == {**original, "can_edit": False}
+                assert (await owner.get(url + "/versions/1")).json()["markdown"] == body["markdown"]
+                assert (await stranger.get(url)).status_code == 404
+                assert (await owner.delete(url, params={"expected_version": 1})).status_code == 503
             assert (await stranger.get(listing)).status_code == 404
             assert (await stranger.get(url)).status_code == 404
             assert (await stranger.get(url + "/versions/1")).status_code == 404

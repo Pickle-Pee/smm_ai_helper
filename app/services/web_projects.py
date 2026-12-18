@@ -53,9 +53,9 @@ async def brand_view(db, uid, brand):
 
 
 async def view(db, uid, org, project, brand):
-    edit = org.role in ("owner", "editor")
+    edit = not db.info.get("recovery_read") and org.role in ("owner", "editor")
     permissions = dto.Permissions(can_edit=edit, can_submit=edit,
-                                  can_import_telegram_brand=org.kind == "personal" and org.role == "owner"
+                                  can_import_telegram_brand=edit and org.kind == "personal" and org.role == "owner"
                                   and brand.imported_at is None)
     return dto.Project(id=project.id, org_id=org.id, name=project.name, status=project.status, color=project.color,
                        version=project.version, role=org.role, permissions=permissions,

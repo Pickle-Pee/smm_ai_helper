@@ -87,6 +87,13 @@ Opening /result is a separate user action and may itself send a document.
 
 Drain the old poller and settle all old sending claims before upgrading API
 and bot together. Never run old writers or pollers against marked rows.
+Wave 6 issues leases only via POST /internal/delivery/v2/claim. The removed
+claim route returns 404 even with valid credentials. This cannot recall a
+payload already held in memory. Confirm process exit, disable old restart
+policies and fence old network access before starting one compatible poller.
+A failed attempt with outcome_unknown retains its marker. Use /result to
+read saved work. A lost ACK can leave a partial or missing notification.
+Telegram delivery has no exactly-once guarantee.
 A reader downgrade requires a write barrier, with worker and bot stopped.
 
 The Telegram image wizard submits `POST /workflows/image` with a stable update

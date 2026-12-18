@@ -61,7 +61,7 @@ async def send_image_document(bot, actor, image):
 async def deliver_once(bot, client):
     base = settings.API_BASE_URL.rstrip("/")
     headers = service_headers("delivery")
-    response = await client.post(base + "/internal/delivery/claim", headers=headers)
+    response = await client.post(base + "/internal/delivery/v2/claim", headers=headers)
     response.raise_for_status()
     claim = response.json()
     if claim is None:

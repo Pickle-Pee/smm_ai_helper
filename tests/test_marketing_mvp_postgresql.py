@@ -673,9 +673,9 @@ def test_wrapped_provider_outage_is_retried_and_db_transactions_are_closed(setup
 def test_internal_delivery_api_fails_closed(setup_mvp):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_mvp.app), base_url="http://test") as client:
-            assert (await client.post("/internal/delivery/claim")).status_code == 401
-            assert (await client.post("/internal/delivery/claim", headers={"X-Telegram-User-ID": "123"})).status_code == 401
-            assert (await client.post("/internal/delivery/claim", headers={"Authorization": "Bearer test-mvp-secret"})).json() is None
+            assert (await client.post("/internal/delivery/v2/claim")).status_code == 401
+            assert (await client.post("/internal/delivery/v2/claim", headers={"X-Telegram-User-ID": "123"})).status_code == 401
+            assert (await client.post("/internal/delivery/v2/claim", headers={"Authorization": "Bearer test-mvp-secret"})).json() is None
     asyncio.run(run())
 
 
@@ -728,6 +728,9 @@ def test_uncertain_telegram_send_is_not_replayed_after_restart(setup_mvp):
         item = await ctx.service.claim(saved["jobs"][0]["job_id"])
         artifact = await ctx.executors.execute(item)
         await ctx.service.finish(item, artifact, [{"kind": "text", "text": "only once"}])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ctx.app), base_url="http://test") as client:
+            legacy = await client.post("/internal/delivery/claim", headers={"Authorization": "Bearer test-mvp-secret"})
+            assert legacy.status_code == 404
         claim = await ctx.delivery.claim()
         key, token = claim["delivery_id"], claim["claim_token"]
         assert await ctx.delivery.begin_send(key, token)
@@ -738,7 +741,13 @@ def test_uncertain_telegram_send_is_not_replayed_after_restart(setup_mvp):
         restarted = DeliveryService(ctx.sessions)
         assert await restarted.claim() is None
         assert not await restarted.acknowledge(key, token, message_id=42)
-        await ctx.service.retry_delivery(actor, saved["run_id"])
+        current = await ctx.service.retry_delivery(actor, saved["run_id"])
+        assert current["artifacts"] and current["delivery"][0]["outcome_unknown"]
+        from bot.handlers.workflow import display_status
+        message = SimpleNamespace(answer=AsyncMock())
+        await display_status(message, current)
+        notice = message.answer.await_args.args[0]
+        assert "не подтвердил" in notice and "/result " + saved["run_id"] in notice and "/redeliver" not in notice
         assert await restarted.claim() is None
         assert len(ctx.model.calls) == 1
         async with ctx.sessions() as session:

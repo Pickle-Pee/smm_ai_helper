@@ -52,6 +52,7 @@ class ImageArtifact(WireModel):
 
 
 class Delivery(WireModel):
+    outcome_unknown: bool = False
     id: str
     status: Literal["pending", "sending", "delivered", "failed"]
     part: Annotated[int, Field(ge=0)]

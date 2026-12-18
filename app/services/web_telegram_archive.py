@@ -81,7 +81,7 @@ async def authorized_conversation(db, actor, public_id, *, allow_legacy=True):
         kind, _ = parse_public_id(public_id)
         if kind != "conversation" and not (kind == "legacy" and allow_legacy):
             raise WebFailure(404, "not_found")
-        _, source = await history.authorize(db, actor, public_id, lock=True)
+        _, source = await history.authorize(db, actor, public_id, lock=not db.info.get("recovery_read"))
     except CopilotAPIError as exc:
         raise WebFailure(exc.status, exc.code) from None
     return source
@@ -176,7 +176,7 @@ async def _visible_result_source(db, principal, public_id):
     actor = await linked_actor(db, principal)
     history = ProjectHistoryService(None)
     try:
-        kind, source = await history.authorize(db, actor, public_id, lock=True)
+        kind, source = await history.authorize(db, actor, public_id, lock=not db.info.get("recovery_read"))
         await _authorize_source_brand(db, principal, actor, kind, source)
         view = history.projection(actor)
         if not await db.scalar(select(view.c.public_id).where(view.c.public_id == public_id)):
@@ -255,7 +255,7 @@ def mentor_turn(value, source_run_id):
 async def discussion(db, principal, public_id, *, limit, offset):
     actor = await linked_actor(db, principal)
     try:
-        kind, source = await ProjectHistoryService(None).authorize(db, actor, public_id, lock=True)
+        kind, source = await ProjectHistoryService(None).authorize(db, actor, public_id, lock=not db.info.get("recovery_read"))
         await _authorize_source_brand(db, principal, actor, kind, source)
     except CopilotAPIError as exc:
         raise WebFailure(exc.status, exc.code) from None

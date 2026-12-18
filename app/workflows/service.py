@@ -298,7 +298,9 @@ class MarketingWorkflowService:
                 "missing_fields": self.missing(run.input_json) if run.status == "needs_input" else [],
                 "artifacts": {a.artifact_key: a.payload_json for a in artifacts},
                 "jobs": [{"job_id": j.job_id, "step": j.workflow_step, "status": j.status.value, "error": j.error} for j in jobs],
-                "delivery": [{"id": d.delivery_id, "status": d.status, "part": d.part} for d in delivery],
+                "delivery": [{"id": d.delivery_id, "status": d.status, "part": d.part,
+                              "outcome_unknown": d.status == "failed" and bool(d.payload_json.get("dispatch_started"))}
+                             for d in delivery],
             }
 
     async def recent(self, actor):

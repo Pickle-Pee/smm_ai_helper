@@ -10,8 +10,10 @@ from app.services import organizations
 
 async def authorized_org(db: AsyncSession, user_id: int, org_id: uuid.UUID, minimum: str):
     # Serialize provisioning and membership changes through commit.
-    row = (await db.execute(organizations.active_query(user_id).where(
-        Organization.id == org_id).with_for_update())).one_or_none()
+    query = organizations.active_query(user_id).where(Organization.id == org_id)
+    if not db.info.get("recovery_read"):
+        query = query.with_for_update()
+    row = (await db.execute(query)).one_or_none()
     if row is None:
         raise organizations.TenantNotFound()
     if organizations.ROLE_LEVEL[row.role] < organizations.ROLE_LEVEL[minimum]:

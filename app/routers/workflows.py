@@ -167,7 +167,8 @@ class DeliveryAck(DeliveryAttempt):
     sent_parts: int | None = Field(default=None, ge=0, le=256)
 
 
-@delivery_router.post("/claim")
+# Pre-dispatch pollers must never receive a new lease.
+@delivery_router.post("/v2/claim")
 async def claim_delivery():
     return await delivery.claim()
 

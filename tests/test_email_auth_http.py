@@ -32,6 +32,7 @@ from app.services.task_finalization_service import TaskFinalizationService
 from app.services.task_pipeline import TaskPipelineService
 from app.web_security import SESSION
 from tests.postgresql_support import mvp_database
+from tests.test_recovery_read_postgresql import recovery_mode
 from tests.test_copilot_api_postgresql import configured
 from tests.test_module_executors import FakeModel
 
@@ -237,7 +238,7 @@ def test_email_proof_binding_and_parallel_use_through_api_prefix(email_api):
     asyncio.run(run())
 
 
-def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, mvp_database, monkeypatch):
+def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, mvp_database, monkeypatch, tmp_path):
     email, sent = email_api
     actor = uuid.uuid4().int >> 80
     secret = "offline account link fixture"
@@ -460,6 +461,12 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
                 "l:chat", f"t:{task_id}", f"g:{graph_id}", f"w:{workflow_id}", f"g:{selected_graph_id}",
                 f"r:{ExecutionStore.identity(owner_id, post_key)}",
             }
+            with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                assert browser.get(archive).json() == listing.json()
+                assert browser.get(f"{archive}/t:{task_id}").json()["sections"][0]["text"] == "Saved result"
+                assert browser.get(f"{archive}/t:{foreign_task_id}").status_code == 404
+                assert browser.get(f"{archive}/g:{graph_id}/discussion").status_code == 200
+                assert browser.get(f"{archive}/l:chat/conversation").status_code == 200
             assert "source_id" not in listing.text and "capabilities" not in listing.text
             assert browser.get(f"{archive}?source_type=conversation").json()["items"] == []
             assert browser.get(f"{archive}?limit=51").status_code == 422
@@ -642,6 +649,12 @@ def test_telegram_archive_png_requires_link_owner_and_accepted_workflow(
             browser.cookies.set(SESSION, owner_cookie)
             detail = browser.get(source_path)
             assert detail.status_code == 200 and detail.json()["image_ids"] == [image_id]
+            with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                assert browser.get(source_path).json() == detail.json()
+                assert browser.get(image_path).content == png
+                browser.cookies.set(SESSION, foreign_cookie)
+                assert browser.get(image_path).status_code == 404
+                browser.cookies.set(SESSION, owner_cookie)
             assert "discard.test" not in detail.text
             for _ in range(2):
                 downloaded = browser.get(image_path)
@@ -654,6 +667,8 @@ def test_telegram_archive_png_requires_link_owner_and_accepted_workflow(
             assert browser.get(source_path).json()["image_ids"] == [image_id]
             path.write_bytes(png)
             asyncio.run(revoke())
+            with recovery_mode(monkeypatch, tmp_path, mvp_database):
+                assert browser.get(image_path).json()["code"] == "telegram_identity_required"
             assert browser.get(image_path).status_code == 409
             assert browser.get(image_path).json()["code"] == "telegram_identity_required"
     finally:

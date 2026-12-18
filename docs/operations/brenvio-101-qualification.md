@@ -12,7 +12,7 @@ The recipe appends the reviewed wheel versions to the source requirements and co
 
 PostgreSQL owns each call ID. The original transport consumes its one chance to report proven non-dispatch before the first settlement await. A restarted caller with just the ID cannot release an unresolved hold. Positive validated usage can settle once under the budget lock. A lost commit retries only the local transaction. No schema change or automatic settlement of historical holds. Application rejection and provider billing are independent.
 
-Keep writes, dispatch and delivery closed during recovery. Drain both lanes and in-flight work, retain the database, image volume, keys, receipts and queues. Prefer restoring the identical qualified API and Web archives. Verify head 20261210_0041, saved reads and isolation, unchanged counters and zero outbound traffic. A verified #337 reader can serve an allowlist of compatible reads only behind an enforced read-only boundary, with workers and bot stopped. It lacks keyed Mentor GET. Never substitute POST. The #344 baseline lacks the new release guard. Neither older artifact is a full rollback. Reopening requires a separate decision.
+Keep writes, dispatch and delivery closed during recovery. Drain both lanes and in-flight work, retain the database, image volume, keys, receipts and queues. Prefer restoring the identical qualified API and Web archives. Verify head 20261210_0041, saved reads and isolation, unchanged counters and zero outbound traffic. #337 fails authenticated reads under strict PostgreSQL read-only conditions and lacks keyed Mentor GET. Exclude it from recovery. Never substitute POST. The #344 baseline lacks the new release guard. Neither older artifact is a full rollback. Reopening requires a separate decision.
 
 ## Wave 5 defect verification
 
@@ -26,3 +26,36 @@ requires a body and a call to action. A bounded headline request now goes to
 the existing dialogue path with distinct items and a separate word limit per
 headline. Explicit complete post requests retain the Creator contract.
 Stored posts are immutable. Reopening historical material does not reformat it.
+
+## Wave 6 recovery procedure
+
+1. Close ingress and admission, stop intake and drain every API process, worker lane,
+   poller and delivery path. Verify zero in-flight requests, leases and active provider
+   attempts. Deny external egress, close paid dispatch, keep consumers stopped.
+   Preserve both sides of any uncertain send. Never reset a marker or replay a POST.
+2. Keep the current authoritative database and volumes. Take consistent offline
+   PostgreSQL, Redis and file backups. Verify a separate restore against table hashes,
+   keys, queue order, receipts, budgets, usage and PNG hashes. Pin **the same** saved
+   and verified Wave 6 API and Web OCI archives, edge and configuration. No downgrade,
+   migrations or replacement of newer records with the backup.
+3. For an intact, quiescent authority only, mount a separate barrier directory read-only.
+   Start the API alone behind closed ingress with RELEASE_BARRIER_STATE_FILE pointing
+   to a file containing exactly `recovery\n` (LF), a distinct RELEASE_BARRIER_TOKEN,
+   a non-owner SELECT-only login with default_transaction_read_only on, read-only media
+   and no external network. Verify mode, readiness and actual transaction settings.
+   A writable session fails closed. Keep all other writers fenced throughout.
+4. Only allowlisted Workspace, saved document/version and linked Telegram history
+   GETs pass, plus health and authenticated barrier status. Document export,
+   brand import, account changes and all writes stay closed. Link, source,
+   attachment, author and project checks still apply to every protected read.
+   Existing cookies still require both expiries, revocation and Telegram grant checks.
+   No idle renewal, row locks, snapshot creation or missing-answer generation.
+   Check owner and stranger, saved history, PNG and Mentor by key (completed 200,
+   rejected 500 mentor_answer_rejected, ambiguous 503 temporarily_unavailable).
+   Check hashes and zero deltas. A missing snapshot stays unavailable. Expired
+   sessions cannot log in here. Close ingress immediately if revocation is needed.
+5. A backup can predate revocation or erasure. Never expose restored cookies.
+   Keep the copy offline, reconcile post-backup changes and apply the existing
+   auth_restore_fence procedure before any return to service. Fresh authentication
+   requires separate authorization. A divergent or unverified copy stays offline.
+   Reopening writes, workers, delivery or paid dispatch requires a separate decision.
