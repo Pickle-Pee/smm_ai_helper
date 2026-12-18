@@ -15,10 +15,12 @@ from app.web_security import error
 BARRIER_HEADER = "X-Release-Barrier-Token"
 
 
-# Only reads served from persisted Workspace data. A barrier token cannot
+# Only reads served from persisted data. A barrier token cannot
 # opt a request into this mode or override the method/path restriction.
 RECOVERY_GET = re.compile(
     r"/v2/(?:me|auth/csrf|orgs(?:/[^/]+/projects)?|projects/[^/]+(?:/brand|/threads)?"
+    r"|projects/[^/]+/documents|documents/[^/]+(?:/versions(?:/[0-9]+)?)?"
+    r"|me/telegram-history(?:/[^/]+(?:/conversation|/discussion|/images/[^/]+)?)?"
     r"|threads/[^/]+(?:/messages|/requests/[^/]+)?"
     r"|messages/[^/]+(?:/result|/artifacts/[^/]+|/mentor(?:/questions(?:/[^/]+)?)?)?)"
 )

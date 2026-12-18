@@ -14,7 +14,8 @@ from app.web_security import WebFailure
 
 
 async def scope(db, uid, project_id, *, write=False):
-    access = await web_workspace.project_access(db, uid, project_id, "editor" if write else "viewer", lock=True)
+    access = await web_workspace.project_access(db, uid, project_id, "editor" if write else "viewer",
+                                                lock=write or not db.info.get("recovery_read"))
     if write and access.status == "archived":
         raise WebFailure(403, "forbidden")
     return access
@@ -24,10 +25,10 @@ def can_edit(access):
     return access.status != "archived" and access.role in {"owner", "editor"}
 
 
-def summary(row, access):
+def summary(row, access, *, recovery=False):
     return dto.DocumentSummary(id=row.id, org_id=row.org_id, project_id=row.project_id, title=row.title,
                                version=row.version, created_by=row.created_by, created_at=row.created_at,
-                               updated_at=row.updated_at, can_edit=can_edit(access), source_result_id=row.source_result_id,
+                               updated_at=row.updated_at, can_edit=not recovery and can_edit(access), source_result_id=row.source_result_id,
                                source_payload_sha256=row.source_payload_sha256)
 
 
@@ -56,7 +57,8 @@ async def get_revision(db, row, version):
 
 async def detail(db, row, access):
     revision = await get_revision(db, row, row.version)
-    return dto.Document(**summary(row, access).model_dump(), markdown=revision.markdown)
+    return dto.Document(**summary(row, access, recovery=db.info.get("recovery_read")).model_dump(),
+                        markdown=revision.markdown)
 
 
 def revision_view(revision, *, content=False):
@@ -90,7 +92,8 @@ async def list_documents(db, uid, project_id, limit, cursor, title):
     if len(rows) > limit:
         last = rows[limit - 1]
         following = base64.urlsafe_b64encode(f"{last.updated_at.isoformat()}|{last.id}".encode()).decode().rstrip("=")
-    return dto.DocumentList(items=[summary(row, access) for row in rows[:limit]], next_cursor=following)
+    return dto.DocumentList(items=[summary(row, access, recovery=db.info.get("recovery_read"))
+                                   for row in rows[:limit]], next_cursor=following)
 
 
 async def source_hash(db, project_id, org_id, result_id):

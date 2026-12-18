@@ -17,7 +17,7 @@ def enabled():
 
 async def record(db, user_id, *, lock=None):
     query = select(FirstTelegramAttachment).where(FirstTelegramAttachment.user_id == user_id)
-    if lock is not None:
+    if lock is not None and not (lock == "share" and db.info.get("recovery_read")):
         query = query.with_for_update(read=lock == "share")
     return await db.scalar(query.execution_options(populate_existing=True))
 

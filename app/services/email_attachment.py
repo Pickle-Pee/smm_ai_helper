@@ -24,7 +24,7 @@ async def attached_email(db, user_id, *, lock=False):
         EmailCredential, (EmailCredential.identity_provider == ExternalIdentity.provider)
         & (EmailCredential.email == ExternalIdentity.subject),
     ).where(ExternalIdentity.user_id == user_id, EmailCredential.telegram_attachment.is_(True))
-    if lock:
+    if lock and not db.info.get("recovery_read"):
         query = query.with_for_update(read=True, of=ExternalIdentity)
     return await db.scalar(query)
 

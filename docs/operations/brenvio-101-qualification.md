@@ -44,7 +44,10 @@ Stored posts are immutable. Reopening historical material does not reformat it.
    a non-owner SELECT-only login with default_transaction_read_only on, read-only media
    and no external network. Verify mode, readiness and actual transaction settings.
    A writable session fails closed. Keep all other writers fenced throughout.
-4. Only allowlisted Workspace GETs pass, plus health and authenticated barrier status.
+4. Only allowlisted Workspace, saved document/version and linked Telegram history
+   GETs pass, plus health and authenticated barrier status. Document export,
+   brand import, account changes and all writes stay closed. Link, source,
+   attachment, author and project checks still apply to every protected read.
    Existing cookies still require both expiries, revocation and Telegram grant checks.
    No idle renewal, row locks, snapshot creation or missing-answer generation.
    Check owner and stranger, saved history, PNG and Mentor by key (completed 200,

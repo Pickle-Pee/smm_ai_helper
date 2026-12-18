@@ -241,9 +241,12 @@ async def _active_link(db, user_id, *, read):
     membership = await db.get(ActiveAccountLink, user_id, populate_existing=True)
     if membership is None:
         return None
-    link = await db.scalar(select(AccountLink).where(
+    query = select(AccountLink).where(
         AccountLink.id == membership.link_id, AccountLink.revoked_at.is_(None),
-    ).with_for_update(read=read).execution_options(populate_existing=True))
+    )
+    if not read or not db.info.get("recovery_read"):
+        query = query.with_for_update(read=read)
+    link = await db.scalar(query.execution_options(populate_existing=True))
     if link is None or user_id not in (link.email_user_id, link.telegram_user_id):
         return None
     return link
