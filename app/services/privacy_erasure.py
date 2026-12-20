@@ -171,6 +171,11 @@ async def _purge_personal_account(db, user):
     await db.execute(delete(EmailAuthProof).where(EmailAuthProof.email.in_(email)))
     for model in (Task, BrandProfile, MarketingRun):
         await db.execute(delete(model).where(model.user_id == uid))
+    # After pg_restore the immediate (org_id, default_for_user) check can
+    # run before the organization's ON DELETE CASCADE reaches this project.
+    await db.execute(delete(Project).where(
+        Project.org_id.in_(own_org), Project.default_for_user == uid, Project.created_by == uid,
+    ))
     await db.execute(delete(User).where(User.id == uid))
     await db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
     return media_dirs
