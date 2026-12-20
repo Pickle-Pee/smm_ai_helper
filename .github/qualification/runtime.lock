@@ -88,7 +88,7 @@ apk freetype=2.14.3-r0 Q1inTeCTllWaiIzsEB0gXPSI2KScY=
 apk gdbm=1.26-r0 Q1YZST2BJP5JqO4dj3oTcs9+OXczc=
 apk keyutils-libs=1.6.3-r4 Q1tzMclvB3/DUi7kNhpEHRCXIEzZA=
 apk krb5-conf=1.0-r2 Q1QKEeBpClnhEDZ7YqgGYQJOmUKi0=
-apk krb5-libs=1.22.4-r0 Q1fUHgvT89OFV6I067TN6pZxuWk3c=
+apk krb5-libs=1.22.5-r0 Q1zLa4FA6Wt4ROBbU+2Wz1b8Uhv2o=
 apk libapk=3.0.13-r0 Q1f9Belv7lYpXP+HSxCyfLCSKbZlE=
 apk libbz2=1.0.8-r6 Q1CFZrpcevl8JUdL6LJOi0jwEWtn0=
 apk libcom_err=1.47.4-r0 Q1S5+1iZ6gscDPuyosWVJwRDfU7O8=
