@@ -52,3 +52,20 @@ public DTO values, original executor/Quality Gates acceptance of those supplied
 constraints, neutral Mentor labels/fallback and unmodified accepted artifacts.
 Adjacent Telegram and Mentor suites cover splitting, markup and saved-case flows.
 Offline tests do not establish provider quality or production acceptance.
+
+## Campaign timing in Creator copy
+
+QA-BIZ-04 combined a weekday afternoon sales goal, morning commuters and an
+optional morning preorder service. Both generated posts advertised the morning
+service. Each draft and its call to action should support the campaign window,
+respect the actual hours of any advertised service and keep internal targets
+out of public copy. A conflict with the available offer belongs in limitations.
+
+Live retest reproduced the mismatch. The rationale used the correct hours,
+but two distinct morning posts still passed the variant checks. For multi-variant
+strategy copy with a visit or purchase goal containing one explicit HH:MM range,
+Creator now sends that range separately and checks it in each variant before
+formatting. The check covers the listed Russian and English goal terms. It
+does not infer hours from audience habits or choose between several windows.
+The interval alone cannot prove semantic fit. Review the offer and CTA as well.
+Stored posts, schemas and delivery remain unchanged.

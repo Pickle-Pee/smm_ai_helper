@@ -341,6 +341,71 @@ def test_creator_provider_contract_rejects_observation_as_a_creative_choice():
         dispatch(invocation, ModelReturningAnObservation())
 
 
+@pytest.mark.parametrize("bad_index", [0, 1, None])
+def test_creator_checks_visitor_window_in_each_variant(bad_index):
+    from app.marketing_orchestrator.strategy import POST_VARIANT_COUNT
+
+    facts = (
+        fact("business_goal", "Увеличить среднее число чеков по будням с 15:00 до 17:00 до 20 на протяжении 4 недель."),
+        fact("product", "Кофе и выпечка навынос. Предзаказ можно забрать утром."),
+        fact("message", "Кофе с собой"), fact("target_or_target_hypothesis", "Сотрудники офисов по пути на работу"),
+        fact("asset_format", "text_post"), fact(POST_VARIANT_COUNT, 2),
+    )
+
+    def copy(result, data):
+        variants = ["Загляните за кофе по будням с 15:00 до 17:00.", "Перерыв на выпечку в будни, 15:00–17:00."]
+        if bad_index is not None:
+            variants[bad_index] = "Кофе по пути на работу? Предзаказ можно забрать утром."
+        result["post"] = {"headline": "Кофе и выпечка", "body": variants, "cta": "Загляните к нам."}
+
+    model = FakeModel(mutate=copy)
+    req = request(ModuleId.CREATOR, facts=facts)
+    if bad_index is None:
+        dispatch(req, model)
+    else:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+    assert json.loads(model.calls[0]["text"])["visit_window"] == ["15:00", "17:00"]
+
+
+@pytest.mark.parametrize("goal", [
+    "Увеличить число чеков утром и вечером, с 08:00 до 10:00 и с 18:00 до 20:00.",
+    "Подготовить отчёт с 15:00 до 17:00.",
+    "Increase purchases next month.",
+])
+def test_creator_avoids_guessing_visit_window(goal):
+    from app.marketing_orchestrator.strategy import POST_VARIANT_COUNT
+
+    facts = (*facts_for_module(ModuleId.CREATOR), fact("business_goal", goal), fact(POST_VARIANT_COUNT, 2))
+
+    def copy(result, data):
+        result["post"]["body"] = ["Coffee to go", "Take a coffee break"]
+
+    model = FakeModel(mutate=copy)
+    dispatch(request(ModuleId.CREATOR, facts=facts), model)
+    assert "visit_window" not in json.loads(model.calls[0]["text"])
+
+
+def test_creator_distinguishes_campaign_window_from_offer_availability():
+    goal = "Increase weekday visits between 15:00 and 17:00"
+    offer = "Coffee to go. Preorder pickup is only available in the morning."
+    facts = (
+        fact("business_goal", goal), fact("product", offer), fact("message", "Coffee to go"),
+        fact("target_or_target_hypothesis", "Office workers on their morning commute"),
+        fact("asset_format", "text_post"),
+    )
+    model = FakeModel()
+    dispatch(request(ModuleId.CREATOR, facts=facts), model)
+    call, = model.calls
+    context = json.loads(call["text"])["context"]["known_facts"]
+    values = {row["label"]: row["value"] for row in context}
+    assert (values["business_goal"], values["product"]) == (goal, offer)
+    instruction = " ".join(call["instruction"].split())
+    assert "each variant and CTA" in instruction
+    assert "campaign time window" in instruction
+    assert "offer availability" in instruction
+
+
 def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     positioning = dispatch(request(ModuleId.POSITIONING))
     upstream = (UpstreamExecutionResult(producer_node_id="positioning", result=positioning),)

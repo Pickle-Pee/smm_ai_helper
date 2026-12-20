@@ -15,6 +15,26 @@ from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
 
 
+_CLOCK = r"(?<![\d:])(?:[01]\d|2[0-3]):[0-5]\d(?![\d:])"
+_WINDOW = re.compile(rf"({_CLOCK})\s*(?:до|по|to|[-–—])\s*({_CLOCK})", re.I)
+
+
+def _visit_window(request):
+    """Only public visit goals with one explicit interval on strategy variants."""
+    if requested_post_variant_count(request.context_packet) is None:
+        return None
+    goals = facts_for(scoped_facts(request), "business_goal")
+    if len(goals) != 1 or not isinstance(goals[0].value, str):
+        return None
+    goal = goals[0].value
+    if not re.search(r"\b(?:чеков|визитов|посещений|покупок|visits|purchases)\b", goal, re.I):
+        return None
+    windows = _WINDOW.findall(goal)
+    if len(windows) == 1 and len(re.findall(_CLOCK, goal)) == 2:
+        return windows[0]
+    return None
+
+
 def _copy_format(request):
     entries = facts_for(scoped_facts(request), "creator_copy_format")
     return entries[0].value if entries else {}
@@ -67,7 +87,12 @@ class CreatorExecutor(BaseExecutor):
     schema_version = "creator.payload.v1"
     output_type = CreatorOutput
     instruction = """Create a ready-to-use text marketing post in post.headline/body/cta from the
-supplied product, audience and message. Keep the CTA in cta only. Do not repeat
+supplied product, audience and message. When a business_goal is supplied, align
+each variant and CTA with the requested action and campaign time window. Treat
+audience habits as background. Preserve offer availability exactly. Omit an
+incompatible offer from the pitch instead of extending its hours. If no supported
+offer fits, explain the conflict in limitations. Keep internal targets private.
+Keep the CTA in cta only. Do not repeat
 it in body. Include headline and CTA in any length limit. When post is an array,
 create one fully independent ad per supplied audience. Quote the exact audience
 name in audience. Give each a distinct headline and message, preserve the complete
@@ -83,7 +108,11 @@ Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
 When post.body is an array of strings, write the requested number of distinct,
 complete publishable variants. Give each variant a clear angle and preserve the
-same authorized audience and full commercial limitations. Write the copy itself;
+same authorized audience and all conditions of any offer you choose to mention.
+When visit_window is present, explicitly invite a visit during that exact HH:MM
+range in EACH body string. It is the invitation time, not store hours. Do not
+pitch a service available only outside that range in the body, headline or CTA.
+A schedule in the rationale does not count as public copy. Write the copy itself;
 the server adds variant headings. Treat audience targeting areas and travel times
 relative to the business as context for choosing the audience. Never turn those
 details into a storefront location or a travel-time claim in published copy.
@@ -99,6 +128,10 @@ prepare a brief later is not a deliverable. Use the specified aspect ratio numer
 a text concept, not produced media. No new discounts, scarcity, testimonials, awards, numbers, social proof or
 guarantees. Do not promise platform-specific current compliance without evidence."""
     limitation = "Text post and creative hypotheses only; no image/video generation, platform-current compliance or performance validation."
+
+    def model_input_for(self, request, data, evidence, parents):
+        window = _visit_window(request)
+        return {**data, "visit_window": window} if window else data
 
     def wire_schema_for(self, request, validation_schema, evidence):
         wire = deepcopy(validation_schema)
@@ -169,6 +202,9 @@ guarantees. Do not promise platform-specific current compliance without evidence
                 raise ValueError("Textual brief must preserve the requested aspect ratio")
         if requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
+            window = _visit_window(request)
+            if window and any(window not in _WINDOW.findall(item) for item in variants):
+                raise ValueError("Each post variant must include the campaign visit window")
             normalized = {re.sub(r"\s+", " ", item.casefold()) for item in variants}
             if "" in normalized or len(normalized) != len(variants):
                 raise ValueError("Post variants must be distinct and non-empty")

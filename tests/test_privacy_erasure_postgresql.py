@@ -3,14 +3,14 @@ import hashlib
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from app.auth_restore_fence import fence_restored_auth
 from app.config import settings
 from app.db import get_session
 from app.main import app
 from app.models import ExternalIdentity, Organization, Project, ProviderSpendBudget, User
-from app.services import web_auth
+from app.services import privacy_erasure, web_auth
 from app.web_security import SESSION
 from app.services.image_storage import opaque_owner_directory
 from app.workflows.workspace_image import storage_scope
@@ -119,5 +119,40 @@ def test_erasure_removes_owned_account_and_reconciles_old_snapshot(
             budget.blocked = originally_blocked
             await db.execute(delete(User).where(User.id == other_id))
         assert not media.exists()
+
+    asyncio.run(run())
+
+
+def test_restored_default_project_is_erased_before_its_organization(mvp_database, monkeypatch, tmp_path):
+    journal = tmp_path / "journal"
+    journal.touch(mode=0o600)
+    monkeypatch.setattr(settings, "WEB_PRIVACY_ERASURE_JOURNAL", str(journal))
+    monkeypatch.setattr(settings, "WEB_PRIVACY_ERASURE_JOURNAL_KEY", SecretStr("local-restore-test-" * 2))
+    monkeypatch.setattr(settings, "WEB_PRIVACY_ERASURE_MIRROR_SOCKET", "")
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_PATH", str(tmp_path / "images"))
+
+    async def run():
+        # pg_restore can install the composite NO ACTION check before the
+        # ordinary cascade. Reproduce that order, rolling back all DDL and data.
+        async with mvp_database() as db:
+            await db.execute(text("ALTER TABLE projects DROP CONSTRAINT projects_org_id_fkey"))
+            await db.execute(text("ALTER TABLE projects ADD CONSTRAINT projects_org_id_fkey "
+                                  "FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE"))
+            owners = [User(first_name=name) for name in ("Restored", "Unrelated")]
+            db.add_all(owners)
+            await db.flush()
+            orgs, projects = [uuid4(), uuid4()], [uuid4(), uuid4()]
+            for user, org_id, project_id in zip(owners, orgs, projects, strict=True):
+                db.add(Organization(id=org_id, name="Personal", kind="personal", personal_user_id=user.id))
+                await db.flush()
+                db.add(Project(id=project_id, org_id=org_id, name="Default", created_by=user.id,
+                               default_for_user=user.id))
+            await db.flush()
+            privacy_erasure._journal((owners[0].id, owners[0].created_at))
+            assert await privacy_erasure.reconcile_restored_accounts(db) == 1
+            assert await privacy_erasure.reconcile_restored_accounts(db) == 0
+            for model, ids in ((User, [user.id for user in owners]), (Organization, orgs), (Project, projects)):
+                assert await db.get(model, ids[0]) is None
+                assert await db.get(model, ids[1]) is not None
 
     asyncio.run(run())
