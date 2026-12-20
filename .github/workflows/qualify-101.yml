@@ -1,7 +1,7 @@
 name: Qualify Brenvio 1.0.1
 on:
   pull_request:
-    branches: [codex/brenvio-101-mentor-access-regression, codex/brenvio-101-wave4, codex/brenvio-101-wave5]
+    branches: [codex/brenvio-101-mentor-access-regression, codex/brenvio-101-wave4, codex/brenvio-101-wave5, codex/brenvio-101-wave6]
 permissions:
   contents: read
 
@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Wave 6 reuses the already archived historical comparisons.
-        role: ${{ fromJSON(github.base_ref == 'codex/brenvio-101-wave5' && '["backend"]' || '["backend","reader","baseline344"]') }}
+        # Waves 6 and 10 reuse the already archived historical comparisons.
+        role: ${{ fromJSON((github.base_ref == 'codex/brenvio-101-wave5' || github.base_ref == 'codex/brenvio-101-wave6') && '["backend"]' || '["backend","reader","baseline344"]') }}
 
     env:
       ROLE: ${{ matrix.role }}
@@ -84,7 +84,7 @@ jobs:
               tests/test_email_auth_http.py::test_telegram_link_http_preserves_boundaries_and_revokes_session)
             cases+=(tests/test_pr129_acceptance.py::test_independent_lost_ack_after_send_real_delivery_lease_recovery)
             cases+=(tests/test_copilot_graph_auto_delivery.py tests/test_marketing_mvp_postgresql.py)
-            cases+=(tests/test_module_executors.py::test_separate_ads_have_individual_headlines_and_calls_to_action)
+            cases+=(tests/test_module_executors.py)
             cases+=(tests/test_chat_response_service.py tests/test_provider_spend_postgresql.py tests/test_telegram_navigation.py
               tests/test_telegram_hardening_flows.py tests/test_telegram_sync_recovery.py
               tests/test_copilot_composite_calendar.py tests/test_strategy_evidence.py

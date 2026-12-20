@@ -67,7 +67,12 @@ class CreatorExecutor(BaseExecutor):
     schema_version = "creator.payload.v1"
     output_type = CreatorOutput
     instruction = """Create a ready-to-use text marketing post in post.headline/body/cta from the
-supplied product, audience and message. Keep the CTA in cta only. Do not repeat
+supplied product, audience and message. When a business_goal is supplied, align
+each variant and CTA with the requested action and campaign time window. Treat
+audience habits as background. Preserve offer availability exactly. Omit an
+incompatible offer from the pitch instead of extending its hours. If no supported
+offer fits, explain the conflict in limitations. Keep internal targets private.
+Keep the CTA in cta only. Do not repeat
 it in body. Include headline and CTA in any length limit. When post is an array,
 create one fully independent ad per supplied audience. Quote the exact audience
 name in audience. Give each a distinct headline and message, preserve the complete

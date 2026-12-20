@@ -341,6 +341,26 @@ def test_creator_provider_contract_rejects_observation_as_a_creative_choice():
         dispatch(invocation, ModelReturningAnObservation())
 
 
+def test_creator_distinguishes_campaign_window_from_offer_availability():
+    goal = "Increase weekday visits between 15:00 and 17:00"
+    offer = "Coffee to go. Preorder pickup is only available in the morning."
+    facts = (
+        fact("business_goal", goal), fact("product", offer), fact("message", "Coffee to go"),
+        fact("target_or_target_hypothesis", "Office workers on their morning commute"),
+        fact("asset_format", "text_post"),
+    )
+    model = FakeModel()
+    dispatch(request(ModuleId.CREATOR, facts=facts), model)
+    call, = model.calls
+    context = json.loads(call["text"])["context"]["known_facts"]
+    values = {row["label"]: row["value"] for row in context}
+    assert (values["business_goal"], values["product"]) == (goal, offer)
+    instruction = " ".join(call["instruction"].split())
+    assert "each variant and CTA" in instruction
+    assert "campaign time window" in instruction
+    assert "offer availability" in instruction
+
+
 def test_creator_ready_post_and_positioning_only_audience_message_inputs():
     positioning = dispatch(request(ModuleId.POSITIONING))
     upstream = (UpstreamExecutionResult(producer_node_id="positioning", result=positioning),)

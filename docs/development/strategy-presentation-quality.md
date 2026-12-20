@@ -52,3 +52,16 @@ public DTO values, original executor/Quality Gates acceptance of those supplied
 constraints, neutral Mentor labels/fallback and unmodified accepted artifacts.
 Adjacent Telegram and Mentor suites cover splitting, markup and saved-case flows.
 Offline tests do not establish provider quality or production acceptance.
+
+## Campaign timing in Creator copy
+
+QA-BIZ-04 combined a weekday afternoon sales goal, morning commuters and an
+optional morning preorder service. Both generated posts advertised the morning
+service. Each draft and its call to action should support the campaign window,
+respect the actual hours of any advertised service and keep internal targets
+out of public copy. A conflict with the available offer belongs in limitations.
+
+The Creator instruction applies at generation time. Stored posts, schemas,
+delivery, evidence validation and Quality Gates stay unchanged. The executor
+regression checks the instruction and both source facts at the provider boundary.
+Live review must still check the copy against the original goal and offer.
