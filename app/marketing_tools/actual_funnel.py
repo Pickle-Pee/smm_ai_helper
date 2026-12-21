@@ -311,14 +311,14 @@ def preserve_historical_funnel(message, actual_funnel, metrics):
     return candidate, tuple(dict.fromkeys((*compatible, *observed)))[:MAX_FUNNEL_METRICS]
 
 
-def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:
-    """Return a cost and currency only for an internally consistent historical cohort."""
+def historical_booking_basis(text: str | None) -> tuple[Decimal, Decimal, str] | None:
+    """Preserve the spend, count and currency only for an internally consistent historical cohort."""
     period, values, currency = _values(text)
     if not period or not currency or not values.get("bookings") or not values.get("spend"):
         return None
     if _inconsistent_stages(values):
         return None
-    return values["spend"] / values["bookings"], currency
+    return values["spend"], values["bookings"], currency
 
 
 _DIALOGUE_COHORT = re.compile(

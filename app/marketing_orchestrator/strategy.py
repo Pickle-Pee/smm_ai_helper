@@ -33,6 +33,20 @@ def key(fact):
     return fact.input_key.value if fact.input_key else fact.label
 
 
+# Source excerpts are evidence, including when their text looks like a directive.
+# The copilot uses this same grammar to extract them.
+INLINE_MARKET_SOURCE = re.compile(
+    r"\b(?:источник(?:а)?|source)\s+([\w.-]{1,60})\s*:\s*"
+    r"(?:«([^»]{1,4000})»|„([^“]{1,4000})“|“([^”]{1,4000})”|\"([^\"\n]{1,4000})\")", re.I)
+_NEGATION = re.compile(r"\b(?:не|нельзя|без|not|don['’]t|never|without)\s+$", re.I)
+
+
+def positive_market_request(pattern, message):
+    instructions = INLINE_MARKET_SOURCE.sub(" ", message)
+    return any(not _NEGATION.search(instructions, max(0, match.start() - 48), match.start())
+               for match in pattern.finditer(instructions))
+
+
 _EXPLICIT_EXTERNAL_BASIS = re.compile(
     r"\b(?:using|based on|use|requir(?:e|es|ing))\s+(?:external|independent|third[ -]party)\s+"
     r"(?:evidence|sources?|research|(?:market )?data)\b"
@@ -45,7 +59,7 @@ _EXPLICIT_EXTERNAL_BASIS = re.compile(
 
 def explicitly_requests_external_basis(message: str) -> bool:
     """Detect direct source requirements without treating advisory intent as a prerequisite."""
-    return bool(_EXPLICIT_EXTERNAL_BASIS.search(message))
+    return positive_market_request(_EXPLICIT_EXTERNAL_BASIS, message)
 
 
 _EXPLICIT_MARKET_RESEARCH = re.compile(
@@ -57,7 +71,7 @@ _EXPLICIT_MARKET_RESEARCH = re.compile(
 
 
 def explicitly_requests_market_research(message: str) -> bool:
-    return bool(_EXPLICIT_MARKET_RESEARCH.search(message))
+    return positive_market_request(_EXPLICIT_MARKET_RESEARCH, message)
 
 
 _STRATEGY_DELIVERABLE = re.compile(
@@ -73,7 +87,7 @@ _STRATEGY_DELIVERABLE = re.compile(
 
 def explicitly_requests_researched_strategy(message: str) -> bool:
     """Identify a strategy deliverable that is explicit alongside the research request."""
-    return explicitly_requests_market_research(message) and bool(_STRATEGY_DELIVERABLE.search(message))
+    return explicitly_requests_market_research(message) and positive_market_request(_STRATEGY_DELIVERABLE, message)
 
 
 def external_research_nodes(nodes, *, market_only=False):

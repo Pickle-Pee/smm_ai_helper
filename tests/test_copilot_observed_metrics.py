@@ -35,6 +35,9 @@ def calculate(message):
     ("Посчитай стоимость записи: 3600 рублей, 20 лидов, 12 записей.", "300 ₽"),
     ("CPL: 10 лидов и 5 записей, расходы 900 ₽.", "90 ₽"),
     ("CPL: 30 лидов, расходы 72,9 EUR.", "2,43 EUR"),
+    ("Получено 12 лидов. Расход 1 800 USD. Посчитай CPL.", "150 USD"),
+    ("Conversion: 3 purchases out of 12 leads.", "25%"),
+    ("Конверсия в покупку: 12 заявок, 3 покупки.", "25%"),
 ])
 def test_observed_results_survive_transport(message, expected):
     assert expected in calculate(message)
@@ -75,6 +78,9 @@ def test_conversion_chain_has_adjacent_steps_and_overall():
     "Стоимость записи: 900 рублей, 10 визитов.",
     "CPL: 100 EUR, 10 лидов в день, расходы за неделю.",
     "CPL: 500 ₽, 4 лида. Август: 600 USD, число лидов неизвестно.",
+    "Конверсия в процентных пунктах: 3 продажи из 12 лидов.",
+    "CPL: 12 leads in March, spend 1800 EUR in May.",
+    "Конверсия: 10 лидов, продажи: 3 USD.",
 ])
 def test_no_cross_cohort_or_undefined_value(message):
     result = run(service(IntentKind.LEAD_FUNNEL_CALCULATION), message)

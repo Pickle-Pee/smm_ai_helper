@@ -139,8 +139,9 @@ def _resolve(question, catalog, shape, *, quantity_check):
                 )))
     # A formula question asks for the method. Looking up an observed rate
     # instead can return a misleading missing-evidence notice without advice.
-    if re.match(r"^(?:как[ао]\w*|покажи\w*|укажи\w*)\s+формул[ауы]\s+(?:расч[её]та\s+)?конверси\w*\b"
-                r"|^what (?:is )?(?:the )?conversion (?:rate )?formula\b", body, re.I):
+    if re.match(r"^(?:как[ао]\w*|покажи\w*|укажи\w*)\s+формул[ауы]\s+(?:для\s+)?(?:расч[её]та\s+)?конверси\w*\b"
+                r"|^what (?:is )?(?:the )?(?:conversion (?:rate )?formula|formula for (?:the )?conversion)\b",
+                body, re.I):
         return None
     if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body):
         return None

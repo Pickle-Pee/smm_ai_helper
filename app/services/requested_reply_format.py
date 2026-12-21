@@ -15,7 +15,19 @@ _SENTENCE_LANGUAGE = re.compile(
     r"(?:(?:answer|reply|respond|explain|summarize)\s+in|in|write|give|use)"
     rf"\s+({_NUMBER})\s+(?:short\s+)?(english|russian)\s+(sentences?)\b"
 )
-_SENTENCES = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|коротк\w*)\s+)?(?:sentences?|предложени\w*)\b")
+_SENTENCE_NUMBERS = {
+    **_NUMBERS, "одном": 1, "двух": 2, "трех": 3, "трёх": 3, "четырех": 4, "четырёх": 4, "пяти": 5,
+}
+_SENTENCES = re.compile(
+    rf"\b([1-9][0-9]?|{'|'.join(_SENTENCE_NUMBERS)})\s+(?:(?:short|коротк\w*)\s+)?"
+    r"(?:sentences?|предложени\w*)\b")
+_QUOTED_COPY = re.compile(r'«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|"[^"\n]*"')
+_SENTENCE_INSTRUCTION = re.compile(
+    r"(?:^|[.!?;:,\n]|\b(?:(?:ответь|отвечай|дай|напиши|объясни)(?:те)?|ответ|теперь|коротко|кратко|now|briefly|"
+    r"answer|reply|respond|write|give|use|explain|describe|summarize|tell)\b(?:[^.!?;\n]*\b(?:в|in|with))?)\s*"
+    r"(?:(?:в|in|with|ровно|только|only|exactly|just)\s+)*$")
+_PAST_ANSWER = re.compile(r"\b(?:раньше|прежде|отвечал\w*|ответ\s+был|(?:answer|reply)\s+(?:was|contained))\b")
+_NEGATED_ANSWER = re.compile(r"\b(?:не|not|don['’]t|never)\s*$")
 _ITEMS = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|bullet|коротк\w*|кратк\w*)\s+)?(?:points?|bullets?|items?|пункт\w*)\b")
 _WORD_COUNTS = {
     **_NUMBERS, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
@@ -107,6 +119,23 @@ _LIST_INSTRUCTION = re.compile(
 _SYMBOL = r"(?:[—–-]|[₽€$£%][.,!?]?)"
 
 
+def _sentence_count(text: str) -> int | None:
+    # A description of earlier copy or a count of commercial offers is not
+    # a request for a bounded answer. Instrumental forms can follow a topic.
+    for match in _SENTENCES.finditer(text):
+        prefix = text[max(0, match.start() - 150):match.start()]
+        clause = re.split(r"[.!?;,\n]", prefix)[-1]
+        instruction = _SENTENCE_INSTRUCTION.search(prefix)
+        if instruction:
+            if _NEGATED_ANSWER.search(prefix[:instruction.start()]) or _PAST_ANSWER.search(instruction[0]):
+                continue
+        elif not match[0].endswith(("предложением", "предложениями")) or _PAST_ANSWER.search(clause):
+            continue
+        if not _NEGATED_ANSWER.search(prefix):
+            return _quantity(_SENTENCES, match[0], _SENTENCE_NUMBERS)
+    return None
+
+
 def _item_count(text: str) -> int | None:
     for match in _ITEMS.finditer(text):
         # Bare inventory counts are not a request for a list.
@@ -151,7 +180,7 @@ class RequestedReplyFormat:
 
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
-        text = text.casefold()
+        text = _QUOTED_COPY.sub(" ", text.casefold())
         # Canonicalize explicit output instructions before counting sentences.
         text = _SENTENCE_LANGUAGE.sub(r"in \1 \3 in \2", text)
         table = _ONLY_TABLE.search(text)
@@ -178,7 +207,7 @@ class RequestedReplyFormat:
                        language=None if english == russian else "English" if english else "Russian",
                        exclude_price=bool(re.search(r"\b(?:не упоминай(?:те)? цену|без цены)\b", text)))
         shape = cls(
-            sentences=_quantity(_SENTENCES, text), items=_item_count(text),
+            sentences=_sentence_count(text), items=_item_count(text),
             max_words=exact or _quantity(_WORDS, text, _WORD_COUNTS), exact_words=exact is not None,
             language=None if english == russian else "English" if english else "Russian",
             one_action=bool(_ACTION.search(text)),
