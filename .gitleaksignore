@@ -15,3 +15,5 @@ faa1efca357e5a479eeec00749200bb66b041a1a:tests/test_web_workspace_requests_postg
 fb41ca55c6fa8d43b9cec8f7065a6a200fe97516:tests/test_web_shared_history_postgresql.py:generic-api-key:118
 # Wave 11.1 disposable workspace recovery request UUID.
 bd1419e26cf8ce0ca4c4df57aa79c1d7e9968c61:tests/test_w111_workspace_recovery.py:generic-api-key:34
+# Wave 11.2 synthetic request UUID in the isolated erasure test.
+aae7e32efa29676c3553dadccd721fa587f32eea:tests/test_w112_recovery.py:generic-api-key:84

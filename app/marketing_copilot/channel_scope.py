@@ -59,6 +59,10 @@ _NEW_ARM = re.compile(
     rf"(?:[;:]|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
     rf"(?:(?:\w+\s+){{0,4}}(?:[—–-]\s*)?{_LOCATION}\s+)?$)", re.I,
 )
+_TOPIC_PAIR = re.compile(
+    rf"и\s+\w+(?:ах|ях|ении|ании)\s+{_LOCATION}\s+$", re.I,
+)
+_FOLLOWING_LOCATION = re.compile(rf"^\s+{_LOCATION}\s+(?={_NAME.pattern})", re.I)
 _ATTRIBUTION = re.compile(
     r"\b(?:раньше|ранее|прежде|previously|earlier)\s+(?:\w+\s+){0,2}"
     r"(?:советовали|рекомендовали|писали|suggested|recommended)\s*:?\s*$", re.I,
@@ -116,7 +120,13 @@ def _destinations(fragment, *, fronted=False, has_destination=False):
             # "post about X on VK" alone is ambiguous. Only a separate,
             # explicit destination licenses an embedded topic location.
             topic = _TOPIC.search(gap)
-            embedded = has_destination and topic and not _NEW_ARM.search(gap[topic.end():])
+            embedded = False
+            if topic and (has_destination or _FOLLOWING_LOCATION.match(after)):
+                content = gap[topic.end():]
+                arm = _NEW_ARM.search(content)
+                # A coordinated topic in the Russian prepositional case
+                # ("о рекламе и продажах") is still part of the title.
+                embedded = not arm or _TOPIC_PAIR.fullmatch(arm[0])
             mentioned = _ROLE.search(before) or embedded or (has_destination and _HISTORY.search(before))
             if fronted and not re.search(rf"\b{_LOCATION}\s+$", before, re.I):
                 mentioned = True
@@ -133,8 +143,8 @@ def _fronted_argument(prefix):
     parts = prefix.split(",")
     for i in range(len(parts) - 2, -1, -1):
         names = list(_NAME.finditer(parts[i]))
-        if names and re.search(
-            r"\b(?:был[аио]?|раньше|прежде|was|were|previously)\b", parts[i], re.I,
+        if names and parts[i][names[-1].end():].strip() and re.search(
+            r"\b(?:у конкурента|был[аио]?|раньше|прежде|was|were|previously)\b", parts[i], re.I,
         ):
             return ",".join(parts[i + 1:])
     return prefix
@@ -151,11 +161,14 @@ def _publications(clause):
                 r"\s*(?:(?:a|the|your|this)\s+)?", _NAME.sub("", between), re.I,
             ):
                 continue
-        if actions and candidate[0].lower().endswith("ть") and re.search(
-            r"\b(?:о том|про то),?\s+как\s+$", clause[actions[-1].end():candidate.start()], re.I,
-        ):
-            # Infinitive in a how-to title belongs to the outer topic.
-            continue
+        if actions:
+            between = clause[actions[-1].end():candidate.start()]
+            # Infinitives in how-to titles belong to the outer topic.
+            if re.search(r"\babout how to\s+$", between, re.I) or (
+                candidate[0].lower().endswith("ть")
+                and re.search(r"\b(?:о том|про то),?\s+как\s+$", between, re.I)
+            ):
+                continue
         actions.append(candidate)
     for index, action in enumerate(actions):
         left = actions[index - 1].end() if index else 0
