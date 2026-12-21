@@ -40,6 +40,20 @@ def _copy_format(request):
     return entries[0].value if entries else {}
 
 
+def _audience_choices(request, count):
+    """Constrain explicit parallel labels before generation, preserving their case endings."""
+    targets = facts_for(scoped_facts(request), "target_or_target_hypothesis")
+    if len(targets) != 1 or not isinstance(targets[0].value, str):
+        return ()
+    text = targets[0].value.strip().rstrip(".")
+    parts = re.split(r"(?:\s+(?:и|and)|[,;])\s+(?:отдельно\s+для|separately\s+for)\s+", text, flags=re.I)
+    parts[0] = re.sub(r"^(?:для|for)\s+", "", parts[0], flags=re.I)
+    if (len(parts) == count == len({p.casefold() for p in parts})
+            and all(re.fullmatch(r"[\w-]+(?: [\w-]+)*", p) and len(p) <= 180 for p in parts)):
+        return parts
+    return ()
+
+
 def _bounded_copy(post, requirements):
     # Provider may include the closing phrase both in body and in its dedicated field.
     ending = post.cta.rstrip(" .!?…")
@@ -107,7 +121,8 @@ Classify each creative choice as an inference, hypothesis or recommendation.
 Complete each requested output key exactly once. Keep the ready text in post.
 Use POSITIONING predecessor claims when supplied and cite material lineage.
 When post.body is an array of strings, write the requested number of distinct,
-complete publishable variants. Give each variant a clear angle and preserve the
+complete publishable variants. Address readers naturally. Do not prefix public copy
+with the internal targeting label, even in quotation marks. Give each variant a clear angle and preserve the
 same authorized audience and all conditions of any offer you choose to mention.
 When visit_window is present, explicitly invite a visit during that exact HH:MM
 range in EACH body string. It is the invitation time, not store hours. Do not
@@ -151,6 +166,8 @@ guarantees. Do not promise platform-specific current compliance without evidence
             post["properties"]["cta"] = {"type": "string", "enum": [requirements["cta"]]}
         if count := requirements.get("ad_count"):
             post["properties"]["audience"] = {"type": "string", "minLength": 1, "maxLength": 180}
+            if requirements.get("distinct_audiences") and (choices := _audience_choices(request, count)):
+                post["properties"]["audience"]["enum"] = choices
             post["required"].append("audience")
             # Two internal headlines and CTAs must still fit the 4000-character persisted body.
             post["properties"]["body"]["maxLength"] = 990
@@ -202,6 +219,11 @@ guarantees. Do not promise platform-specific current compliance without evidence
                 raise ValueError("Textual brief must preserve the requested aspect ratio")
         if requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
+            sources = self._audience_sources(scoped_facts(request))
+            for variant in variants:
+                prefix = re.match(r'^[«„“"]([^»”"\n]+)[»”"]\s*[—–:-]', variant)
+                if prefix and prefix[1].strip().casefold() in sources:
+                    raise ValueError("Internal audience label in public copy")
             window = _visit_window(request)
             if window and any(window not in _WINDOW.findall(item) for item in variants):
                 raise ValueError("Each post variant must include the campaign visit window")

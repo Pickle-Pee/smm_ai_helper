@@ -129,12 +129,12 @@ def qualitative_recovery_packet(packet, *, quantity_check):
             return {key: omit_values(item) for key, item in value.items()}
         return value if isinstance(value, bool) or value is None else "[скрыто]"
 
-    fields = ("accepted_case", "reported_inputs", "feedback", "dialogue")
+    fields = ("accepted_case", "reported_inputs", "feedback", "dialogue", "channel_scope", "operating_limits")
     return {
         "current_question": packet["current_question"],
         "trust": packet["trust"],
         "qualitative_recovery": True,
-        **{key: omit_values(packet[key]) for key in fields},
+        **{key: omit_values(packet[key]) for key in fields if key in packet},
     }
 
 

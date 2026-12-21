@@ -790,3 +790,53 @@ def test_bounded_post_counts_cta_once_and_preserves_exact_phrase(long):
     created = dispatch(req, model)
     assert created.payload["post"]["body"] == "Для рисунков."
     assert created.payload["post"]["cta"] == "Уточните цену"
+
+
+@pytest.mark.parametrize("target,names", [
+    ("Для студентов и отдельно для преподавателей", ["студентов", "преподавателей"]),
+    ("для начинающих фотографов и отдельно для дизайнеров", ["начинающих фотографов", "дизайнеров"]),
+    ("для читателей, отдельно для писателей", ["читателей", "писателей"]),
+    ("For analysts and separately for managers", ["analysts", "managers"]),
+])
+def test_distinct_ads_bind_exact_audience_choices_before_generation(target, names):
+    from app.marketing_copilot.orchestrator_adapter import _copy_requirements
+
+    requirements, = _copy_requirements(f"Нужны два отдельных готовых объявления. {target}. До 25 слов каждое.")
+    facts = tuple(f if f.label != "target_or_target_hypothesis" else replace(f, value=target)
+                  for f in facts_for_module(ModuleId.CREATOR)) + (requirements,)
+    req = request(ModuleId.CREATOR, facts=facts)
+    ads = [{"audience": name, "headline": f"Для {name}", "body": f"Предложение для {name}.", "cta": "В чат!"}
+           for name in names]
+    model = FakeModel(mutate=lambda payload, data: payload.update(post=ads))
+    dispatch(req, model)
+    assert requirements.value["distinct_audiences"]
+    schema = model.calls[0]["response_schema"]["$defs"]["TextPost"]
+    assert schema["properties"]["audience"]["enum"] == names
+    for bad in (names[0], "туристов", "отдельно", "Для " + names[0]):
+        ads[1]["audience"] = bad
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+
+
+@pytest.mark.parametrize("leak", [False, True])
+def test_creator_keeps_quoted_targeting_label_out_of_public_variants(leak):
+    from app.marketing_orchestrator.strategy import POST_VARIANT_COUNT
+
+    audience = "Жители района рядом с мастерской, которым удобно приезжать вечером"
+    facts = (fact("business_goal", "Запись"), fact("product", "Ремонт обуви"),
+             fact("target_or_target_hypothesis", audience), fact("message", "Запишитесь"),
+             fact("asset_format", "text_post"), fact(POST_VARIANT_COUNT, 2))
+
+    def copy(result, data):
+        lead = f"«{audience}» — " if leak else ""
+        result["post"] = {"headline": "Ремонт обуви", "cta": "Напишите нам.",
+                          "body": ["Живёте рядом? Уточните время ремонта.", lead + "Удобно вечером? Давайте обсудим."]}
+
+    model = FakeModel(mutate=copy)
+    req = request(ModuleId.CREATOR, facts=facts)
+    if leak:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+    else:
+        dispatch(req, model)
+    assert "targeting label" in model.calls[0]["instruction"]

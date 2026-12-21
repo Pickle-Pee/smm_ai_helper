@@ -29,6 +29,9 @@ class StrategyResources:
     included_reserve: Decimal | None = None
     weekly_slots: int | None = None
     monthly_slots: int | None = None
+    seats: int | None = None
+    weekly_seats: int | None = None
+    monthly_seats: int | None = None
 
 
 @dataclass(frozen=True)
@@ -151,8 +154,16 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
     slots = [f"{value}{suffix}" for value, suffix in (
         (windows, ""), (resources.weekly_slots, " в неделю"), (resources.monthly_slots, " в месяц")
     ) if value is not None]
+    seats = [f"{value}{suffix}" for value, suffix in (
+        (resources.seats, ""), (resources.weekly_seats, " в неделю"), (resources.monthly_seats, " в месяц")
+    ) if value is not None]
+    capacity = []
     if slots:
-        report.append(f"Свободные окна — {', '.join(slots)}. Остановить набор, когда все свободные окна заняты.")
+        capacity.append(f"Свободные окна — {', '.join(slots)}. Остановить набор, когда все свободные окна заняты.")
+    if seats:
+        capacity.append(f"Места — {', '.join(seats)}. Остановить набор при заполнении мест.")
+    if capacity:
+        report.append(" ".join(capacity))
     if resources.weekly_hours is not None:
         hours = resources.weekly_hours
         horizon = resources.calendar_weeks or resources.pilot_weeks

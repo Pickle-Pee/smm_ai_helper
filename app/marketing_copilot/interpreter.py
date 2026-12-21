@@ -156,8 +156,9 @@ brand profile or earlier conversation is supplied to this extraction call.
 
 _STRATEGY_EVIDENCE_INSTRUCTION = """
 For a marketing strategy, also return strategy. For non-strategy work return null.
-Only use weekly_visits for actual travel to customers. Preserve output, order
-and manufacturing limits as constraints, never as trips or ambiguous visits.
+Only use weekly_visits for actual travel to customers. In booking_capacity quote
+seats and appointment slots separately, retaining the unit and period. Preserve staff,
+order and output limits as constraints, never as appointments, trips or ambiguities.
 Extract current operating limits for this requested plan in any order or phrasing:
 total available spending with currency (budget), available hours per week (weekly_hours),
 free appointment capacity (booking_capacity), maximum on-site trips per week (weekly_visits),

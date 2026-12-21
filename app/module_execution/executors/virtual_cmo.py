@@ -222,6 +222,12 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             specific_deliverables.append(
                 "Specify a quality signal, source of measurement and action separately from the acquisition signal."
             )
+        if any(f.label == "geography" for f in request.context_packet.relevant_project_context):
+            specific_deliverables.append(
+                "Apply the supplied geography and service radius to channel targeting and eligibility. "
+                "Tie stop decisions to actual availability or stock. A sales or enrollment goal is not proof "
+                "of capacity. Keep quantitative claims grounded."
+            )
         if specific_deliverables:
             data["required_strategic_deliverables"] = specific_deliverables
         if historical_funnel := strategy_funnel_report(request.context_packet):

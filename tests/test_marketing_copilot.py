@@ -668,6 +668,28 @@ def test_qualification_baseline_reaches_strategy_plan_when_provider_omits_it():
     model.assert_awaited_once()
 
 
+@pytest.mark.parametrize("history,expected", [
+    ("За прошлые 4 недели: 12 первичных диалогов, 4 оплаченные консультации из этих диалогов.",
+     "4/12 × 100 = 33,33%"),
+    ("Прошлый месяц: 10 диалогов, из них 3 оплаты.", "3/10 × 100 = 30%"),
+    ("Прошлый месяц: 0 диалогов, из них 3 оплаты.", None),
+    ("Прошлый месяц: 4 диалога, из них 5 оплат.", None),
+    ("Прошлый месяц: 12 диалогов, 4 оплаченные консультации из другого канала.", None),
+    ("Цель на следующий месяц: 12 диалогов, из них 4 оплаты.", None),
+    ("Прошлый месяц: 12 диалогов, цель 4 оплаты.", None),
+])
+def test_observed_consultations_keep_the_dialogue_denominator(history, expected):
+    message = f"Составь стратегию. Доступно 6 мест.\nИсходные метрики: {history}"
+    context = ContextResolver().resolve()
+    decision = ExecutionPolicy().decide(intent(IntentKind.MARKETING_STRATEGY), context)
+    adapted, _ = OrchestratorAdapter().adapt(decision, context, message=message)
+    if expected:
+        line, = adapted.funnel_report
+        assert expected in line and "не прогноз" in line
+    else:
+        assert not adapted.funnel_report
+
+
 def test_production_strategy_wire_contract_cannot_repeat_semantic_keys(monkeypatch):
     from app.marketing_copilot import provider_adapters as adapters
     from app.marketing_copilot.http_context import entry as http_entry

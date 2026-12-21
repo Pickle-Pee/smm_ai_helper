@@ -22,6 +22,11 @@ from .support_schema import check_schema_bounds
 
 
 _TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
+_SOURCE_LABEL = re.compile(
+    r"\b(?:источник(?:а|у|е|ом)?|source)\s+([A-Za-zА-Яа-яЁё]{1,16}[0-9]{1,6})\b"
+    r"(?!\s*(?:[%‰₽$€£₸¥]|(?:руб\w*|процент\w*|доллар\w*|евро|percent\w*|RUB|USD|EUR|GBP|KZT)\b))",
+    re.I,
+)
 _MARKET_KINDS = ("OBSERVATION", "HYPOTHESIS", "RECOMMENDATION")
 _EXTERNAL_SOURCES = {EvidenceSourceClass.EXTERNAL_PRIMARY, EvidenceSourceClass.EXTERNAL_SECONDARY}
 _MAX_OBSERVATION_QUOTES = 64
@@ -37,8 +42,15 @@ def market_observation_sources(normalized_result):
             and any(e in external for e in claim.evidence_ids)}
 
 
-def has_market_quantity(text: str) -> bool:
-    return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", text))
+def has_market_quantity(text: str, cited_labels=()) -> bool:
+    # A label is metadata only in an explicit reference to a cited source.
+    # Never remove a schema quote ID or mask a number in the surrounding claim.
+    def reference(match):
+        label = match[1]
+        if label in cited_labels and not re.fullmatch(r"Q\d+", label, re.I):
+            return "source"
+        return match[0]
+    return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", _SOURCE_LABEL.sub(reference, text)))
 
 
 def _observation_candidates(request, evidence):
@@ -110,7 +122,9 @@ supported statements, never invented TAM/SAM/SOM, growth, share or customer stat
 For a statement with a quantity, its entire text must be an exact contiguous quote
 from the cited local evidence value or parent assertion. Preserve the wording,
 punctuation, units and sample limits. Put attribution in the support fields and
-interpretation in separate qualitative statements. Do not copy a source label,
+interpretation in separate qualitative statements. Keep source labels in citations.
+The server calculates applicable sample shares separately. Never include calculated
+percentages in the market findings. Do not
 combine excerpts, convert counts into percentages or restate a quantity in words.
 When no suitable quote fits the output, provide a qualitative hypothesis and state
 the evidence gap without a quantity.
@@ -258,7 +272,12 @@ strongest or use a different key only when the excerpt supports it. No hidden re
         return await self.generate(request, tuple(evidence))
 
     def validate_statement(self, statement, local, parents):
-        super().validate_statement(statement, local, parents, quantity_check=has_market_quantity)
+        prefix = "Supplied source excerpt: "
+        labels = {item.record.provenance[len(prefix):] for eid in statement.evidence_ids
+                  if (item := local[eid]).record.source_class in _EXTERNAL_SOURCES
+                  and item.record.provenance.startswith(prefix)}
+        super().validate_statement(statement, local, parents,
+                                   quantity_check=lambda text: has_market_quantity(text, labels))
         if statement.kind == "OBSERVATION":
             for eid in statement.evidence_ids:
                 item = local[eid]

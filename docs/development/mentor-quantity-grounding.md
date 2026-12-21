@@ -124,3 +124,26 @@ after a missed discussion write. The source, owner, active binding, version,
 request key and exact question must match. Recovery reads only the stored
 answer and does not issue a generation claim. Older processes already refuse
 to retry any execution state other than executing. No schema migration.
+
+## Channel and resource limits in strategy follow-ups
+
+A complete, explicit closed list of recognized promotion channels is an optional
+request fact on the existing CMO and Creator nodes. The structured Mentor reads
+that fact and the bounded CMO resource report from the saved plan. Neither grants
+authority for free-form numerical claims. Recovery keeps the channel list and
+redacts resource quantities. Existing plans without the fact remain readable.
+No new model call, plan schema version or database migration is needed for this
+check.
+
+A later explicit list from the user in the current dialogue window replaces the
+original list. A question about a different channel or an assistant suggestion
+does not expand it. Direct positive actions on an excluded named channel are
+rejected before publishing. The finite Russian-language grammar covers common
+imperatives and aliases. Implicit recommendations, unsupported aliases, and
+partial changes still require semantic evaluation. Conflicting or unrecognized
+lists do not create an inferred closed set.
+
+A request for the formula for conversion goes to the explanatory path. The
+instructions ask for the numerator and denominator from a common cohort and
+period, the share as a percentage and the undefined rate for an empty cohort.
+A lookup of a reported conversion continues to use complete source evidence.

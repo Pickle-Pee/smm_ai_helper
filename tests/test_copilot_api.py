@@ -540,3 +540,92 @@ def test_workspace_chat_excludes_implicit_brand_but_keeps_explicit_request_conte
         user_message=message, summary="", facts_json={"target_or_target_hypothesis": "Взрослые"},
         last_messages=[], workspace_dialogue=True,
     )
+
+
+@pytest.mark.parametrize("correction", [
+    "Мука для хлеба в пачках 2 кг. Цена 170 рублей. Заказ через сайт.",
+    "Уточняю: мука фасуется по 1 кг, стоимость 85 ₽.",
+])
+def test_factual_update_reuses_only_the_matching_private_brief(monkeypatch, correction):
+    from app.marketing_copilot.contracts import IntentKind
+    from tests.test_copilot_application import intent_model
+
+    monkeypatch.setattr(api_service, "workspace_dialogue_enabled", lambda: True)
+    monkeypatch.setattr(api_service, "check_provider_admission", AsyncMock())
+    ingress = intent_model(IntentKind.CONVERSATION, ambiguous=True)
+    api = build_production_copilot_api(intent_model=ingress, sessions=None, queue=queue(), analyzer=analyzer())
+    api.interpretations = FakeInterpretationStore()
+    rows = [["Дата", "Тема"], ["17 мая", "Обзор"], ["18 мая", "Доставка"]]
+    model = AsyncMock(return_value=(json.dumps({"rows": rows}), {}))
+    monkeypatch.setattr("app.services.assistant_core.openai_chat", model)
+    brief = ("Составь календарь публикаций для вымышленного поставщика муки на два дня. "
+             "Таблица из двух строк: дата, тема.")
+    last = {"kind": "CHAT_REPLY", "user": brief, "assistant": "| Дата | Тема |\n| --- | --- |\n"
+            "| 17 мая | Знакомство |\n| 18 мая | Вопросы |"}
+    dialogue = ({"kind": "CHAT_REPLY", "user": "Старый вопрос", "assistant": "Старый ответ"}, last)
+    payload = ExecuteRequest(request_key="correction", message=correction)
+    result = asyncio.run(api._execute_claimed(None, 1, api_service.brand_entries({"product": "Чужой бренд"}),
+        payload, 0, workspace_scope={}, dialogue=dialogue))
+    assert result.kind == "CHAT_REPLY"
+    request = model.await_args.kwargs
+    assert request["response_format"]["schema"]["properties"]["rows"]["maxItems"] == 3
+    system, wire = request["messages"]
+    data = json.loads(wire["content"].removeprefix("INPUT_JSON:\n"))
+    assert [turn["text"] for turn in data["last_messages"]] == [brief, last["assistant"]]
+    assert data["facts_json"] == {} and data["last_user_message"] == correction
+    assert "revise" in system["content"]
+    assert ingress.await_args.kwargs["text"] == correction
+    model.assert_awaited_once()
+
+
+@pytest.mark.parametrize("missing", ["product_truth", "target"])
+def test_russian_strategy_clarification_names_only_the_missing_fact(monkeypatch, missing):
+    from app.marketing_copilot.contracts import IntentKind
+    from tests.test_copilot_application import intent_model
+
+    monkeypatch.setattr(api_service, "check_provider_admission", AsyncMock())
+    api = build_production_copilot_api(intent_model=intent_model(IntentKind.MARKETING_STRATEGY),
+        sessions=None, queue=queue(), analyzer=analyzer())
+    api.interpretations = FakeInterpretationStore()
+    fields = dict(product="Студия", product_truth="Проводим занятия", target="Работники", business_goal="Записи")
+    fields.pop(missing)
+    payload = ExecuteRequest.model_validate(dict(request_key="plan", message="Составь стратегию на 5 недель.",
+                                                  context=fields))
+    reply = asyncio.run(api._execute_claimed(None, 1, (), payload, 0))
+    assert reply.kind == "NEEDS_INPUT"
+    assert reply.alternatives == [["product_truth" if missing == "product_truth" else "target_or_target_hypothesis"]]
+    assert len(reply.actions) == 1
+    assert ("подтвердить" if missing == "product_truth" else "аудитори") in reply.actions[0]
+
+
+@pytest.mark.parametrize("message", [
+    "Мука по 2 кг стоит 100 рублей. Составь стратегию на месяц.",
+    "Мука по 2 кг стоит 100 рублей. Посчитай себестоимость.",
+    "Мука по 2 кг стоит 100 рублей. Что изменить?",
+    "Мука по 2 кг стоит 100 рублей. Только таблица.",
+    "Мука стоит 700 рублей за 2 кг. Отмени предыдущую задачу.",
+    "Мука стоит 700 рублей за 2 кг. Не меняй прошлый пост.",
+    "Мука стоит 700 рублей за 2 кг. Обновлять текст не нужно.",
+    "Мука стоит 700 рублей за 2 кг. Оставьте текст без изменений.",
+    "Мука по 2 кг стоит 100 рублей. Для вымышленного кафе.",
+    "Печенье по 2 кг стоит 100 рублей.",
+    "Мука стоит 100 рублей.",
+])
+def test_unrelated_or_unclear_facts_do_not_inherit_a_prior_task(message):
+    from app.services.workspace_dialogue import factual_update_format
+
+    previous = {"kind": "CHAT_REPLY", "user": "Напиши пост о доставке муки одним предложением.",
+                "assistant": "Доставляем муку."}
+    assert factual_update_format(message, previous) is None
+
+
+def test_only_accepted_matching_copy_can_be_amended():
+    from app.services.workspace_dialogue import factual_update_format
+
+    previous = {"kind": "CHAT_REPLY", "user": "Напиши пост о доставке крупы одним предложением.",
+                "assistant": "Доставляем крупу."}
+    update = "Уточнение: крупа в упаковках по 5 кг."
+    assert factual_update_format(update, previous).sentences == 1
+    assert factual_update_format(update, dict(previous, kind="RUN")) is None
+    assert factual_update_format(update, dict(previous, assistant="")) is None
+    assert factual_update_format(update, dict(previous, user="Что такое крупа? Ответь одним предложением.")) is None

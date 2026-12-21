@@ -552,6 +552,18 @@ def build_strategy_choices(
         product_label = _quoted(product[1])
         specific("category", f"Рабочая категория для проверки — {product_label}; "
                  "проверить, так ли аудитория описывает предложение при поиске.")
+        if bound_offer and not need and audience and truth:
+            # A missing customer job allows a decision hypothesis, never an observed need.
+            # Bind both roles even if a numeric term must stay in the exact offer.
+            target = "указанной аудитории" if has_numeric_quantity(audience[1]) else f"аудитории {_quoted(audience[1])}"
+            offer = "предложение владельца" if has_numeric_quantity(product[1]) else f"предложение {product_label}"
+            specific("demand_context",
+                     f"Гипотеза для {target}: интерес может возникнуть при поиске замены привычному варианту. "
+                     f"Спросить, в какой ситуации человек рассмотрел бы {offer}.", audience)
+            specific("JTBD_frame",
+                     f"Гипотеза задачи для {target} — понять, что входит в {offer} и что придётся искать "
+                     "отдельно. Спросить, какое условие повлияло бы на выбор.",
+                     audience)
         if (bound_offer and not need and audience and truth and product[1] != truth[1]
                 and not any(has_numeric_quantity(row[1]) for row in (product, audience, truth))
                 and not any(mark in row[1] for mark in "«»\r\n" for row in (product, audience, truth))):

@@ -227,6 +227,40 @@ def test_market_labels_do_not_disguise_quantities_or_observations(text, kind, ac
             run(req, select)
 
 
+@pytest.mark.parametrize("text, cite_source, accepted", [
+    ("Данные источника S2 нельзя переносить на другой город.", True, True),
+    ("Проверить предположение по источнику Poll18.", True, True),
+    ("Данные источника S2 нельзя переносить на другой город.", False, False),
+    ("Данные источника S20 нельзя переносить на другой город.", True, False),
+    ("По данным источника S2 доля составит 20%.", True, False),
+    ("Источник S2 %", True, False),
+    ("Источник S2 ₽", True, False),
+    ("Источник S2%", True, False),
+    ("Источник S2 EUR", True, False),
+    ("Источник S2 рублей", True, False),
+    ("По данным источника S2 опрошено сорок человек.", True, False),
+    ("Источник Q001 не подтверждает гипотезу.", True, False),
+])
+def test_market_source_reference_requires_actual_citation_and_never_licenses_a_quantity(text, cite_source, accepted):
+    source = "Poll18" if "Poll18" in text else "S2"
+    facts = (fact("product", "Доставка"), fact("market_sources", [{
+        "source_reference": source, "source_class": "EXTERNAL_SECONDARY",
+        "excerpt": "В другом городе 8 из 40 опрошенных выбрали доставку.",
+    }]))
+    req = request(ModuleId.MARKET_ANALYSIS, facts=facts, outputs=("market_definition",))
+
+    def select(raw, data):
+        key = "market_sources" if cite_source else "product"
+        row, = (row for row in data["local_evidence"] if row["input_key"] == key)
+        raw["outputs"][0].update(kind="HYPOTHESIS", text=text, evidence_ids=[row["evidence_id"]])
+
+    if accepted:
+        assert run(req, select).payload["outputs"][0]["text"] == text
+    else:
+        with pytest.raises(ExecutorOutputError):
+            run(req, select)
+
+
 def test_market_schema_and_executor_reject_an_inference_observed_in_live_replay():
     req = request(ModuleId.MARKET_ANALYSIS, facts=market_facts(), outputs=("market_definition",))
     model = IntelligenceModel()

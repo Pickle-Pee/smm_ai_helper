@@ -31,11 +31,12 @@ class ChatResponseService:
         url_summaries: List[Dict[str, Any]] | None = None,
         *,
         workspace_dialogue: bool = False,
+        continued_format: RequestedReplyFormat | None = None,
     ) -> Dict[str, Any]:
         if workspace_dialogue:
             from app.services.workspace_dialogue import dialogue_reply_format
 
-            reply_format = dialogue_reply_format(user_message)
+            reply_format = dialogue_reply_format(user_message) or continued_format
         else:
             reply_format = RequestedReplyFormat.from_text(user_message)
         assistant_raw = await generate_assistant_reply(
@@ -46,6 +47,7 @@ class ChatResponseService:
             url_summaries=url_summaries,
             **({"reply_format": reply_format} if reply_format is not None else {}),
             **({"workspace_dialogue": True} if workspace_dialogue else {}),
+            **({"factual_update": True} if continued_format else {}),
         )
         if reply_format is not None:
             raw_reply = assistant_raw.get("reply")
