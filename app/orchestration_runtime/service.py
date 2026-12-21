@@ -531,8 +531,12 @@ class GraphExecutionService:
                 safe, reason = decision(exc)
                 if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                     safe, reason = True, "retry_before_send"
-                if not legacy_retryable or not safe or lease.attempts >= self.max_attempts:
+                if not legacy_retryable or not safe:
                     return False, "legacy_stop"
+                if lease.attempts >= self.max_attempts:
+                    # fail() enforces the cap. Preserve provider_transient
+                    # classification without authorizing another claim.
+                    return True, "stop_retry_exhausted"
                 run.input_json = {**run.input_json, "legacy_safe_retry": {
                     **run.input_json.get("legacy_safe_retry", {}), item.job_id: lease.attempts + 1,
                 }}

@@ -56,11 +56,14 @@ class FakeExecutionStore:
     """Explicit replacement for SQL in application-boundary unit tests."""
     def __init__(self):
         self.values = {}
+        self.rejections = {}
 
     async def claim(self, owner, payload):
         return "token", self.values.get((owner, payload.request_key))
 
-    async def finish(self, owner, payload, token, response=None):
+    async def finish(self, owner, payload, token, response=None, *, rejected=False, diagnostic=None):
+        if rejected:
+            self.rejections[(owner, payload.request_key)] = diagnostic
         if response is not None:
             self.values[(owner, payload.request_key)] = response
 
@@ -499,6 +502,12 @@ def test_direct_module_output_failure_is_terminal_and_transport_failure_is_tempo
         assert "PRIVATE_SENTINEL" not in response.text
     asyncio.run(check())
     model.assert_awaited_once()
+    if terminal:
+        diagnostic = api.executions.rejections[(1, "invalid-output")]
+        assert diagnostic["provider_response"] and not diagnostic["accepted_result"]
+        assert "PRIVATE" not in str(diagnostic)
+    else:
+        assert not api.executions.rejections
 
 
 def test_persisted_interpretation_reuse_logs_safe_source_and_skips_provider(caplog):

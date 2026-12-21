@@ -50,4 +50,3 @@ def positioning_rejection(checkpoint):
                 rule = "incomplete_review"
     return rejection("POSITIONING", "review", "claim_review", rule, "scoped_verdicts.v5",
                      response=True if "verification" in checkpoint else None, prompt=None)
-
