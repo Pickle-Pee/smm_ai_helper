@@ -37,8 +37,8 @@ from app.services.workspace_execution import (
 from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
-    MentorGeneration, MentorHistory, MentorTurn)
-from .channel_scope import current_channel_scope, outside_channels
+    MentorGeneration, ScopedMentorGeneration, MentorHistory, MentorTurn)
+from .channel_scope import current_channel_scope, explicit_channel_scope, valid_publications
 from .mentor_metrics import analyze_metrics
 from . import mentor_structured
 from .mentor_coverage import prepare_evidence
@@ -429,6 +429,25 @@ class CaseMentorService:
             answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)
             if synthetic_corpus is None or row.payload_json.get("synthetic_corpus") == synthetic_corpus]
 
+    async def _earlier_channel_scope(self, session, run_id, synthetic_corpus):
+        # The context window limits prose, never the owner's permissions.
+        # Read only user questions, in bounded batches, without exposing
+        # any additional dialogue to generation or trusting model answers.
+        payload = MarketingArtifact.payload_json
+        query = select(payload["request"]["question"].astext).where(
+            MarketingArtifact.run_id == self.companion_id(run_id),
+            MarketingArtifact.artifact_type == "case_mentor_answer.v1",
+        ).order_by(MarketingArtifact.id.desc())
+        if synthetic_corpus is not None:
+            query = query.where(payload["synthetic_corpus"].astext == synthetic_corpus)
+        rows = await session.stream_scalars(query.execution_options(yield_per=64))
+        try:
+            async for question in rows:
+                if scope := explicit_channel_scope(question):
+                    return scope
+        finally:
+            await rows.close()
+
     async def history(self, actor, run_id, *, limit=50):
         async with self.sessions() as session:
             await self._source(session, actor, run_id)
@@ -513,16 +532,18 @@ class CaseMentorService:
                 ).order_by(MarketingArtifact.id.desc()).limit(5))).all()
             # Every field below comes from accepted artifacts or explicitly labelled
             # user reports. Raw executor outputs and hidden reasoning are excluded.
+            # Plan authority is independent of the quantity wire format.
+            _, plan = await self.graph._plan(session, source.run_id)
+            node = next((n for n in plan.nodes if n.module_id is ModuleId.VIRTUAL_CMO), None)
+            limits = strategy_limits(node) if node is not None else {}
             reported_inputs = None
-            limits = {}
             if self.structured_grounding:
-                _, plan = await self.graph._plan(session, source.run_id)
-                # The saved explanation requires an accepted CMO node. Only its
-                # immutable inputs are needed to reconstruct the catalog.
-                node = next((n for n in plan.nodes if n.module_id is ModuleId.VIRTUAL_CMO), None)
                 reported_inputs = reported_strategy_inputs(node) if node is not None else []
-                if node is not None:
-                    limits = strategy_limits(node)
+            else:
+                limits.pop("operating_limits", None)
+            if len(turns) == 12 or synthetic_corpus is not None:
+                if scope := await self._earlier_channel_scope(session, run_id, synthetic_corpus):
+                    limits["channel_scope"] = scope
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)],
                                     request.question, reported_inputs=reported_inputs)
             packet.update(limits)
@@ -643,13 +664,16 @@ class CaseMentorService:
         if scope := current_channel_scope(packet):
             packet["channel_scope"] = scope
         if catalog is None:
-            schema = MentorGeneration.model_json_schema()
+            generation = ScopedMentorGeneration if scope else MentorGeneration
+            schema = generation.model_json_schema()
             quantity_policy = LEGACY_QUANTITY_POLICY
         else:
             if coverage is not None:
                 packet["required_quantity_evidence"] = list(coverage.required)
             packet["quantity_evidence"] = [vars(record) for record in catalog.values()]
-            schema = mentor_structured.response_schema({} if coverage is not None else catalog)
+            generation = (mentor_structured.ScopedStructuredMentorGeneration if scope
+                          else mentor_structured.StructuredMentorGeneration)
+            schema = mentor_structured.response_schema({} if coverage is not None else catalog, generation)
             quantity_policy = STRUCTURED_QUANTITY_POLICY
             if coverage is not None:
                 quantity_policy += (
@@ -658,6 +682,15 @@ class CaseMentorService:
                     "Do not quote numbers or spell them out, even in suggested customer wording."
                 )
         instruction = MENTOR_INSTRUCTIONS.format(quantity_policy=quantity_policy)
+        if scope:
+            instruction += (
+                "\nList each affirmative channel recommendation in actions, including scheduled or copied "
+                "posts. Keep each action and its explicit channel names together in one block. Use its "
+                "zero-based index in blocks (or paragraphs followed by unknowns). Include ALL destinations "
+                "in target_channels, origins of transfers in source_channels and topics or comparisons "
+                "in mentioned_channels. Use other for unknown channels. Never treat a topic, historical "
+                "quote or negative instruction as a destination. Use [] when no channel action is proposed."
+            )
         if self.structured_grounding:
             instruction = instruction.replace(
                 "Source_sections must name accepted case sections used. ", ""
@@ -692,7 +725,7 @@ class CaseMentorService:
             attempts.count += 1
             raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
             if catalog is not None:
-                generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
+                generated = _parse_answer(generation, raw)
                 try:
                     paragraphs = mentor_structured.render_answer(
                         generated, catalog, reply_format, quantity_check=structured_quantity_check,
@@ -710,7 +743,7 @@ class CaseMentorService:
                         text=provider_input,
                         response_schema=schema,
                     )
-                    generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
+                    generated = _parse_answer(generation, raw)
                     paragraphs = _render_final(generated, catalog, reply_format, coverage)
                 except mentor_structured.InvalidQualitativeBlock as exc:
                     # Binding a report must not enable an additional paid attempt.
@@ -733,14 +766,14 @@ class CaseMentorService:
                             "The server will include any required evidence separately."
                         ),
                         text=json.dumps(recovery_packet, ensure_ascii=False),
-                        response_schema=mentor_structured.response_schema({}),
+                        response_schema=mentor_structured.response_schema({}, generation),
                     )
-                    generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
+                    generated = _parse_answer(generation, raw)
                     paragraphs = _render_final(generated, catalog if coverage is not None else {}, reply_format, coverage)
                 except MentorGroundingError as exc:
                     raise _RejectedOutput() from exc
             else:
-                generated = _parse_answer(MentorGeneration, raw)
+                generated = _parse_answer(generation, raw)
                 try:
                     validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
                 except MentorGroundingError as exc:
@@ -750,10 +783,10 @@ class CaseMentorService:
                 if reply_format is not None and (generated.unknowns or not reply_format.accepts("\n".join(paragraphs))):
                     raise _RejectedOutput() from mentor_structured.InvalidReplyFormat("requested_reply_format")
         if scope:
-            prose = (block.text for block in generated.blocks) if catalog is not None else paragraphs
+            prose = [block.text for block in generated.blocks] if catalog is not None else paragraphs
             # A generated sentence can span blocks. Evidence-only blocks
             # separate actions and never become model recommendations.
-            if outside_channels("\n".join(text or "." for text in prose), scope):
+            if not valid_publications(prose, generated.actions, scope):
                 log.warning("Case Mentor response rejected at channel_scope")
                 raise _ChannelRejected()
         return generated.focus, paragraphs

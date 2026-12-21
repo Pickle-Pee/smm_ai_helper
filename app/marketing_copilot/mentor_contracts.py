@@ -70,3 +70,20 @@ class MentorHistory(StrictDTO):
     schema_version: Literal["case_mentor_history.v1"] = "case_mentor_history.v1"
     run_id: str
     turns: list[MentorTurn] = Field(max_length=50)
+
+
+Channel = Literal["vk", "telegram", "instagram", "youtube", "whatsapp", "tiktok", "facebook",
+                  "newsletter", "leaflets", "storefront", "other"]
+
+
+class PublicationAction(StrictDTO):
+    """Model's claim about a recommendation. No authority and never persisted."""
+    block_index: int = Field(ge=0, le=19)
+    action: Literal["publish", "promote", "copy", "move", "crosspost", "schedule"]
+    target_channels: list[Channel] = Field(min_length=1, max_length=10)
+    source_channels: list[Channel] = Field(max_length=10)
+    mentioned_channels: list[Channel] = Field(max_length=10)
+
+
+class ScopedMentorGeneration(MentorGeneration):
+    actions: list[PublicationAction] = Field(max_length=24)

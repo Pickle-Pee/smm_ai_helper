@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pydantic import Field
 
 from .api_contracts import StrictDTO, Text
-from .mentor_contracts import MentorFocus
+from .mentor_contracts import MentorFocus, PublicationAction
 from .mentor_grounding import MentorGroundingError, _ONE_OFF
 from .mentor_metrics import analyze_metrics
 
@@ -60,6 +60,10 @@ class AnswerBlock(StrictDTO):
 class StructuredMentorGeneration(StrictDTO):
     focus: MentorFocus
     blocks: list[AnswerBlock] = Field(min_length=1, max_length=12)
+
+
+class ScopedStructuredMentorGeneration(StructuredMentorGeneration):
+    actions: list[PublicationAction] = Field(max_length=24)
 
 
 @dataclass(frozen=True)
@@ -138,8 +142,8 @@ def qualitative_recovery_packet(packet, *, quantity_check):
     }
 
 
-def response_schema(catalog):
-    schema = StructuredMentorGeneration.model_json_schema()
+def response_schema(catalog, generation=StructuredMentorGeneration):
+    schema = generation.model_json_schema()
     properties = schema["$defs"]["AnswerBlock"]["properties"]
     properties["text"]["description"] = "Qualitative advice only. Null when citing numeric evidence."
     for option in properties["text"]["anyOf"]:

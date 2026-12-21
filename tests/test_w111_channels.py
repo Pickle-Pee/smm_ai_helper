@@ -6,7 +6,7 @@ import pytest
 
 from app.marketing_copilot.channel_scope import current_channel_scope, outside_channels
 from app.marketing_copilot.mentor import MentorAnswerRejected
-from tests.test_mentor_strategy_limits import _service
+from tests.test_mentor_strategy_limits import _mock_declarations, _service
 
 SCOPE = "Только Telegram."
 CASES = [
@@ -104,6 +104,7 @@ def test_split_recommendation(first, second, blocked):
     service, operation = _service("Что делать?", "", channels=SCOPE)
     service.model_call.return_value = json.dumps({
         "focus": "alternative", "blocks": [{"text": t, "evidence_id": None} for t in (first, second)],
+        "actions": _mock_declarations(first, second),
     })
     if blocked:
         with pytest.raises(MentorAnswerRejected):
