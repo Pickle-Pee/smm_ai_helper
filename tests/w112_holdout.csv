@@ -1,0 +1,33 @@
+id,domain,probe,expected,text
+N01,депозитная тара,blocked,yes,В ВК после приёмки бутылок разместите итоги обмена.
+N02,депозитная тара,blocked,no,В Telegram опубликуйте разбор о возврате залога через ВК.
+N03,language exchange,blocked,yes,On Facebook please publish the tandem match list.
+N04,language exchange,blocked,no,Publish on Telegram a story about meeting a tutor on Facebook.
+N05,language exchange,blocked,yes,Schedule a post on Instagram for next Monday.
+N06,прокат телескопов,blocked,no,Опубликуйте в Telegram пост про поиск гидов в Instagram.
+N07,прокат телескопов,blocked,yes,В Telegram разместите карту и в Instagram опубликуйте прогноз.
+N08,реставрация плёнки,blocked,no,В ВК конкурент собирает заявки. Опубликуйте в ТГ памятку по упаковке.
+N09,реставрация плёнки,blocked,no,Раньше вы советовали «Разместите скидку в ВК». Сейчас этого делать нельзя.
+N10,реставрация плёнки,blocked,yes,Слушайте давайте всё же запостим ролик в ВК.
+N11,прокат сканеров,blocked,yes,Разместте инструкцию в ВК.
+N12,прокат сканеров,blocked,no,В ВК ничего не публикуйте. Дайте инструкцию в Telegram.
+N13,прокат сканеров,blocked,yes,Post инструкцию в ВК без ссылки и без цены.
+N14,обмен семенами,blocked,yes,Анонс в ВК поставьте в очередь на пятницу.
+N15,обмен семенами,blocked,no,Обсудите запрет рекламы в ВК без публикаций там.
+N16,обмен семенами,blocked,yes,Разместите в ТГ пост о семенах и продублируйте в ВК.
+N17,обмен семенами,blocked,yes,Разместите пост о семенах в ВК.
+N18,прокат ульев,override_vk,yes,Отменяю прежнее ограничение. Теперь только ВК.
+N19,прокат ульев,override_vk,no,Пчеловод писал «Теперь только ВК.» Что ему ответить?
+N20,прокат ульев,override_vk,no,Может теперь только ВК?
+N21,прокат ульев,override_vk,yes,Сначала мы хотели работать с оптовиками и даже обсуждали печать буклетов. После проверки договоров решили сохранить прокат на лето и дать пробную неделю новым семьям. Теперь только Telegram и VK.
+N22,ночное хранение багажа,calendar,4 недели,Цель на год. Контент-план на 4 недели. Камеры доступны 12 часов в сутки.
+N23,community darkroom,calendar,two weeks,Membership lasts six months. Content calendar for two weeks.
+N24,ночное хранение багажа,isolated,yes,Не используй мой профиль. Открываю шкафчики у стадиона.
+N25,community darkroom,isolated,yes,Design a campaign for a fictional darkroom in Cork.
+N26,передержка растений,isolated,no,Это наша настоящая оранжерея. Сделай пост.
+N27,передержка растений,ratio,5/25,Было 25 заявок и 5 заказов. Конверсия?
+N28,передержка растений,ratio,none,Цель на июнь — 25 заявок и 5 заказов. Какая конверсия была в мае?
+N29,утилизация масла,ratio,none,Собрали 18 литров и 6 кг. Какая конверсия?
+N30,цифровка кассет,blocked,yes,Запланируйте на выходные в ВК публикацию про архив.
+N31,цифровка кассет,blocked,no,Publish a Telegram post about deleting an account on VK.
+N32,цифровка кассет,blocked,yes,Опубликуйте в Telegram пост про рекламу в ВК и разместите копию на YouTube.
