@@ -91,6 +91,12 @@ def test_worker_blocks_fulfillment_contradiction_despite_approve(mvp_database, m
             assert calls == ["generation", "generation", "verification"]
             assert not any(artifact.step == "positioning" for artifact in artifacts)
             assert run.error == "quality_rejected"
+            diagnostic = run.state_json["diagnostic"]
+            assert diagnostic["correlation_id"] == position.job_id
+            assert diagnostic["failed_rule"] == "required_follow_up"
+            assert diagnostic["provider_response"] and not diagnostic["accepted_result"]
+            assert diagnostic["attempts"] == 1
+            assert promise not in str(diagnostic) and truth not in str(diagnostic)
         finally:
             await cleanup(mvp_database, run_id, owner)
 

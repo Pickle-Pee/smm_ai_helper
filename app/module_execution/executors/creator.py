@@ -10,6 +10,7 @@ from app.marketing_orchestrator.strategy import (
 from app.marketing_tools.business_quantity import quoted_prices
 from app.module_registry import ModuleId
 
+from .common import ExecutorOutputError, OutputFailureStage, WireRule
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
 from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
@@ -223,13 +224,13 @@ guarantees. Do not promise platform-specific current compliance without evidence
             for variant in variants:
                 prefix = re.match(r'^[«„“"]([^»”“"\n]+)[»”“"]\s*[—–:-]', variant)
                 if prefix and " ".join(prefix[1].casefold().split()).rstrip(".") in sources:
-                    raise ValueError("Internal audience label in public copy")
+                    raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.INTERNAL_LABEL)
             window = _visit_window(request)
             if window and any(window not in _WINDOW.findall(item) for item in variants):
-                raise ValueError("Each post variant must include the campaign visit window")
+                raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.VISIT_WINDOW)
             normalized = {re.sub(r"\s+", " ", item.casefold()) for item in variants}
             if "" in normalized or len(normalized) != len(variants):
-                raise ValueError("Post variants must be distinct and non-empty")
+                raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.DISTINCT_POSTS)
             body = "\n\n".join(f"Вариант {index}\n{item}" for index, item in enumerate(variants, 1))
             return {**payload, "post": {**payload["post"], "body": body}}
         if requested_audience_message_count(request.context_packet) is None:
@@ -241,13 +242,13 @@ guarantees. Do not promise platform-specific current compliance without evidence
             if len(name.splitlines()) != 1 or not any(
                 re.search(rf"(?<!\w){re.escape(name)}(?!\w)", source) for source in sources
             ):
-                raise ValueError("Audience labels must be exact excerpts of the supplied audience")
-        if any(name in other for index, name in enumerate(names)
+                raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.AUDIENCE_NOT_GROUNDED)
+        if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", other) for index, name in enumerate(names)
                for other in names[:index] + names[index + 1:]):
-            raise ValueError("Audience labels must be distinct and non-overlapping")
+            raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.AUDIENCE_OVERLAP)
         messages = {re.sub(r"\s+", " ", text.casefold()) for _, text in entries}
         if len(messages) != len(entries) or "" in messages:
-            raise ValueError("Audience messages must be distinct and non-empty")
+            raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.DISTINCT_MESSAGES)
         body = "\n\n".join(f"{name}\n{text}" for name, text in entries)
         return {**payload, "post": {**payload["post"], "body": body}}
 

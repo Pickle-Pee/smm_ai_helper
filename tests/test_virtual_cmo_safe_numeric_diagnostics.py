@@ -338,7 +338,13 @@ def test_concurrent_graph_failures_use_actual_job_identity_and_terminal_lifecycl
             services.append((worker, service, item))
         assert await asyncio.gather(*(w.once() for w, _, _ in services)) == [True, True]
         for _, service, item in services:
-            service.fail.assert_awaited_once_with(item, code="execution_invalid", retryable=False)
+            diagnostic = service.fail.await_args.kwargs["diagnostic"]
+            service.fail.assert_awaited_once_with(
+                item, code="execution_invalid", retryable=False, diagnostic=diagnostic)
+            assert diagnostic["module"] == "VIRTUAL_CMO"
+            assert diagnostic["failed_rule"] == SemanticRule.NUMERICAL_SUPPORT_REQUIRED.value
+            assert diagnostic["accepted_result"] is False
+            assert OTHER not in json.dumps(diagnostic, ensure_ascii=False)
             service.finish.assert_not_awaited()
         assert len(concurrent.calls) == 2
     asyncio.run(exercise())

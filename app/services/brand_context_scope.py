@@ -5,7 +5,8 @@ import re
 _ISOLATED_BRIEF = re.compile(
     r"\b(?:(?:для|о|об)\s+(?:вымышленн|гипотетическ|синтетическ)\w*\s+\w+"
     r"|(?:for|about)\s+(?:a |an |the )?(?:fictional|hypothetical|imaginary)\s+\w+"
-    r"|не используй(?:те)? (?:мой )?(?:бренд|профиль)\b)", re.I,
+    r"|не\s+используй(?:те)?\s+(?:(?:мой|наш)\s+)?(?:сохран[её]нный\s+)?(?:бренд|профиль)\b"
+    r"|(?:(?:do\s+not|don['’]t)\s+use|ignore)\s+(?:(?:my|our|the)\s+)?(?:saved\s+)?(?:brand|profile)\b)", re.I,
 )
 _FICTIONAL_BUSINESS = re.compile(
     r"\bвымышленн\w*\s+(?:бизнес\w*|компани\w*|мастерск\w*|студи\w*|киоск\w*|"

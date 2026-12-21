@@ -4,6 +4,7 @@ The companion MarketingRun groups durable explanations/questions/feedback. The
 source graph's strict node-artifact namespace and lifecycle remain untouched.
 """
 import asyncio
+from dataclasses import dataclass
 import time
 import uuid
 import hashlib
@@ -16,7 +17,9 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.services.brand_context_scope import excludes_saved_brand
 from app.services.result_commit import fenced_result_write
+from app.module_execution.executors.rejections import rejection
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
 from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
@@ -301,6 +304,34 @@ class _RejectedOutput(Exception):
     """Only raised by local validation of a returned generation."""
 
 
+class _ChannelRejected(_RejectedOutput):
+    pass
+
+
+@dataclass
+class _FollowupAttempts:
+    count: int = 0
+    repair_for: str | None = None
+
+    def diagnostic(self, exc):
+        cause = exc.__cause__
+        if isinstance(exc, _ChannelRejected):
+            rule = "channel_scope"
+        elif isinstance(cause, mentor_structured.InvalidReplyFormat):
+            rule = "requested_reply_format"
+        elif isinstance(cause, mentor_structured.InvalidQualitativeBlock):
+            rule = "qualitative_block"
+        elif isinstance(cause, MentorGroundingError):
+            rule = "quantity_grounding"
+        elif isinstance(cause, ValidationError):
+            rule = "answer_schema"
+        else:
+            rule = "repair_unavailable"
+        return dict(rejection("MENTOR", "repair" if self.repair_for else "generation",
+                              "mentor_validation", rule, "case_mentor_answer.v1"),
+                    attempts=self.count, repair_for=self.repair_for)
+
+
 def _parse_answer(schema, raw):
     try:
         return schema.model_validate_json(raw)
@@ -513,7 +544,7 @@ class CaseMentorService:
             MarketingArtifact.created_at >= func.now() - timedelta(days=1)))
 
     @fenced_result_write
-    async def _finish_question(self, actor, run_id, key, token, answer, *, rejected=False):
+    async def _finish_question(self, actor, run_id, key, token, answer, *, rejected=False, diagnostic=None):
         async with self.sessions() as session, session.begin():
             await self._source(session, actor, run_id, lock=True)
             saved = await self._artifact(session, run_id, key)
@@ -525,6 +556,8 @@ class CaseMentorService:
             payload["state"] = "completed" if answer else ("rejected" if rejected else "unknown")
             if rejected:
                 payload["rejection_source"] = "returned_answer.v1"
+                if diagnostic:
+                    payload["diagnostic"] = {**diagnostic, "correlation_id": digest(run_id + key)}
             if answer:
                 payload["value"] = answer.model_dump(mode="json")
                 saved.artifact_type = answer.schema_version
@@ -543,6 +576,7 @@ class CaseMentorService:
             if time.monotonic() >= deadline:
                 raise ProviderUnavailable()
             await asyncio.sleep(0.05)
+        attempts = _FollowupAttempts()
         try:
             packet, reference = claimed
             reply_format = RequestedReplyFormat.from_text(request.question)
@@ -560,14 +594,15 @@ class CaseMentorService:
                     focus = "evidence"
                     paragraphs = coverage.render(catalog, reply_format)
                 else:
-                    focus, paragraphs = await self._generate_followup(packet, reply_format, catalog, coverage)
+                    focus, paragraphs = await self._generate_followup(packet, reply_format, catalog, coverage, attempts)
             answer = MentorAnswer(run_id=run_id, question=request.question, focus=focus,
                 paragraphs=paragraphs)
         except BaseException as exc:
             # Persist uncertainty separately from the provider call. Cancellation
             # can interrupt cleanup; the committed claim still fails closed on restart.
             rejected = isinstance(exc, _RejectedOutput)
-            await self._finish_question(actor, run_id, key, token, None, rejected=rejected)
+            await self._finish_question(actor, run_id, key, token, None, rejected=rejected,
+                                        diagnostic=attempts.diagnostic(exc) if rejected else None)
             if rejected:
                 if isinstance(exc.__cause__, mentor_structured.InvalidReplyFormat):
                     if self.structured_grounding:
@@ -584,10 +619,12 @@ class CaseMentorService:
         await self._finish_question(actor, run_id, key, token, answer)
         return answer
 
-    async def _recover_followup(self, **kwargs):
+    async def _recover_followup(self, attempts, rule, **kwargs):
         # A denial here is not a pre-admission refusal of the original request.
+        attempts.repair_for = rule
         try:
             await check_provider_admission()
+            attempts.count += 1
             return await self.model_call(**kwargs)
         except (StagingBudgetExhausted, ProviderDispatchPaused) as exc:
             raise _RejectedOutput() from exc
@@ -600,7 +637,9 @@ class CaseMentorService:
         except (WorkspaceAccessChanged, UsageDenied) as exc:
             raise ProviderUnavailable() from exc
 
-    async def _generate_followup(self, packet, reply_format, catalog, coverage):
+    async def _generate_followup(self, packet, reply_format, catalog, coverage, attempts):
+        if excludes_saved_brand(packet["current_question"]):
+            packet.pop("brand_profile", None)
         if scope := current_channel_scope(packet):
             packet["channel_scope"] = scope
         if catalog is None:
@@ -650,6 +689,7 @@ class CaseMentorService:
         provider_input = json.dumps(packet, ensure_ascii=False)
         async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
             await check_provider_admission()
+            attempts.count += 1
             raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
             if catalog is not None:
                 generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
@@ -662,7 +702,7 @@ class CaseMentorService:
                     # The prior call returned a complete, grounded response.
                     # Keep the same scoped catalog and recheck all constraints.
                     raw = await self._recover_followup(
-                        instruction=instruction + (
+                        attempts, "requested_reply_format", instruction=instruction + (
                             "\nThe complete previous response could not fit the requested format. "
                             "Keep the recommendation, all explicitly requested facts and their source conditions. "
                             "Omit unrelated background; do not abridge evidence records or invent values."
@@ -684,7 +724,7 @@ class CaseMentorService:
                         packet, quantity_check=structured_quantity_check,
                     )
                     raw = await self._recover_followup(
-                        instruction=instruction + (
+                        attempts, "qualitative_block", instruction=instruction + (
                             "\nThe previous answer violated the qualitative block contract. Return a complete "
                             "qualitative answer in the requested format. State the decision or recommendation "
                             "using words with no numerical meaning. Leave evidence_id null and text nonempty. "
@@ -711,9 +751,11 @@ class CaseMentorService:
                     raise _RejectedOutput() from mentor_structured.InvalidReplyFormat("requested_reply_format")
         if scope:
             prose = (block.text for block in generated.blocks) if catalog is not None else paragraphs
-            if any(text and outside_channels(text, scope) for text in prose):
+            # A generated sentence can span blocks. Evidence-only blocks
+            # separate actions and never become model recommendations.
+            if outside_channels("\n".join(text or "." for text in prose), scope):
                 log.warning("Case Mentor response rejected at channel_scope")
-                raise _RejectedOutput()
+                raise _ChannelRejected()
         return generated.focus, paragraphs
 
     async def feedback(self, actor, run_id, request):

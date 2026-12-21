@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.config import settings
 from app.llm.provider_admission import check_provider_admission, check_request_scope
 from app.models import User
+from app.module_execution.executors.rejections import executor_rejection, rejection
 from app.module_execution.executors import ExecutorOutputError
 from app.orchestration_runtime.errors import StartIdentityConflict
 from app.product_context import OwnedSiteRequest, ConfirmedBusinessFact, ProductContextError
@@ -99,6 +100,9 @@ class CopilotAPIService:
         except CopilotAPIError as exc:
             if exc.code in {"confirmation_unavailable", "invalid_confirmation", "confirmation_changed"}:
                 await self.executions.abandon_validation(owner, payload, token)
+            elif isinstance(exc, ExecutionInvalid) and isinstance(exc.__cause__, ExecutorOutputError):
+                await self.executions.finish(owner, payload, token, rejected=True,
+                                             diagnostic=executor_rejection(exc.__cause__))
             else:
                 await self.executions.finish(owner, payload, token)
             raise
@@ -130,11 +134,13 @@ class CopilotAPIService:
                     conversation=tuple(entry(key, value, layer="conversation") for key, value in context.conversation.items()),
                     dialogue=context.dialogue,
                 )
-        except _WorkspaceReplyRejected:
+        except _WorkspaceReplyRejected as exc:
             # A complete response did not pass local validation. Do not
             # advertise this as an uncertain provider outcome or retry it.
+            diagnostic = (executor_rejection(exc.__cause__) if isinstance(exc.__cause__, ExecutorOutputError)
+                          else rejection("CHAT", "workspace", "reply", "empty_or_too_long", "web_chat.v1"))
             await asyncio.shield(self.executions.finish(
-                scope.owner_id, payload, token, workspace_scope=scope, rejected=True,
+                scope.owner_id, payload, token, workspace_scope=scope, rejected=True, diagnostic=diagnostic,
             ))
             raise
         except BaseException:

@@ -188,7 +188,7 @@ class ExecutionStore:
             raise ProviderUnavailable()
 
     @fenced_result_write
-    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False):
+    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False, diagnostic=None):
         from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
 
         rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
@@ -217,6 +217,10 @@ class ExecutionStore:
                 # interpret a new receipt status as an in-progress request.
                 row.status = "ambiguous"
                 row.state_json = {"outcome": "rejected"} if rejected else {}
+                if rejected and diagnostic:
+                    row.state_json = {**row.state_json, "diagnostic": {
+                        **diagnostic, "correlation_id": rid, "attempts": 1,
+                    }}
             else:
                 wire = response.model_dump(mode="json")
                 if workspace_scope is None:

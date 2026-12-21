@@ -177,7 +177,9 @@ def test_graph_output_failure_matches_direct_terminal_classification(stage):
     worker = ModuleGraphWorker(service)
     worker.dispatcher.dispatch = AsyncMock(side_effect=exc)
     assert asyncio.run(worker.once()) is True
-    service.fail.assert_awaited_once_with(item, code="execution_invalid", retryable=False)
+    diagnostic = service.fail.call_args.kwargs["diagnostic"]
+    assert diagnostic["category"] == stage.value and "PRIVATE" not in str(diagnostic)
+    service.fail.assert_awaited_once_with(item, code="execution_invalid", retryable=False, diagnostic=diagnostic)
     assert service.fail.call_args.kwargs["code"] == ExecutionInvalid().code
     worker.dispatcher.dispatch.assert_awaited_once()
     service.finish.assert_not_awaited()

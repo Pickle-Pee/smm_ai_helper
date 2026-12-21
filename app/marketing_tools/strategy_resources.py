@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 import re
 
-from .actual_funnel import historical_cost_per_booking, metric_number
+from .actual_funnel import historical_booking_basis, metric_number
 
 _BUDGET = re.compile(
     r"^бюджет:\s*(?P<amount>(?:[1-9][0-9]{0,8}|[1-9][0-9]{0,2}(?:[ \u00a0\u202f][0-9]{3}){1,2}))"
@@ -58,11 +58,13 @@ class StrategyScheduleTerms:
 
 
 def _booking_cap(budget, windows, actual_funnel):
-    history = historical_cost_per_booking(actual_funnel)
-    if history is None or history[1] != budget[1]:
+    history = historical_booking_basis(actual_funnel)
+    if history is None or history[2] != budget[1]:
         return None
-    historical_cost = history[0]
-    return min(budget[0], historical_cost * windows), historical_cost
+    spend, bookings, _ = history
+    # Scaling the repeating unit cost first can turn 100 / 3 * 3 into 99.99 after flooring.
+    cap = min(budget[0], spend * windows / bookings)
+    return cap, spend / bookings
 
 
 def strategy_schedule_terms(resources, actual_funnel, requirements, *, fixed_split, pilot_channels):

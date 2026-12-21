@@ -19,13 +19,13 @@ _COUNT = r"(?:[0-9]{1,3}(?: [0-9]{3}){1,4}|[0-9]{1,15})"
 _AMOUNT = rf"{_COUNT}(?:[.,][0-9]{{1,8}})?"
 _START = r"(?<![\w+−–—-])(?<![0-9][., ])"
 _MONEY = re.compile(_START + rf"({_AMOUNT})\s*(₽|руб(?:лей|ля|ль)?\b|RUB\b|USD\b|EUR\b|€|\$|GBP\b|£|KZT\b|₸)", re.I)
-_RATIO = re.compile(_START + rf"({_COUNT})(?:\s+[а-яёa-z]+)?\s+из\s+({_COUNT})(?![\w-]|[., ][0-9])", re.I)
+_RATIO = re.compile(_START + rf"({_COUNT})(?:\s+([а-яёa-z]+))?\s+(?:из|out of)\s+({_COUNT})(?![\w-]|[., ][0-9])", re.I)
 _UNITS = {
     "посетители": r"посетител\w*", "обращения": r"обращени\w*",
-    "лиды": r"лид(?:а|ов|ы)?", "заявки": r"заяв(?:ка|ок|ки|ку|ках)",
+    "лиды": r"лид(?:а|ов|ы)?|leads?", "заявки": r"заяв(?:ка|ок|ки|ку|ках)",
     "записи": r"запис(?:ей|и|ь|ях)", "визиты": r"визит\w*",
-    "продажи": r"продаж(?:а|и|у)?",
-    "покупки": r"покуп(?:ка|ки|ок|ку)", "заказы": r"заказ(?:а|ов|ы)?", "клики": r"клик\w*",
+    "продажи": r"продаж(?:а|и|у)?|sales?",
+    "покупки": r"покуп(?:ка|ки|ок|ку)|purchases?", "заказы": r"заказ(?:а|ов|ы)?|orders?", "клики": r"клик\w*|clicks?",
 }
 _UNIT = "|".join(_UNITS.values())
 _STAGE = re.compile(
@@ -40,9 +40,16 @@ _COST_NAMES = {
 _REQUESTED_ACTION = re.compile(
     rf"\b(?:стоимость|стоить?|цена|за|делени[ея] расходов на)\s+"
     rf"(?:од(?:ного|ной|ин|на|ну)\s+)?({_UNIT})\b", re.I)
-_PERIOD = re.compile(
-    r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b"
-    r"|\b(?:в|за|на)\s+(день|сутки|недел\w*|месяц|квартал|год)\b", re.I)
+_NAMED_MONTH = re.compile(
+    r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\w*\b"
+    r"(?:\s+((?:19|20)[0-9]{2})\b)?", re.I)
+_PERIOD_UNIT = r"(?:день|дн[яей]|сутки|недел\w*|месяц\w*|квартал\w*|год\w*|лет|days?|weeks?|months?|quarters?|years?)"
+_PERIOD = re.compile(rf"\b(?:в|за|на|per|a|each)\s+({_PERIOD_UNIT})\b", re.I)
+_YEAR = re.compile(r"\b(?:в|за|на|in|for|during)\s+((?:19|20)[0-9]{2})\b", re.I)
+_RELATIVE_PERIOD = re.compile(
+    r"\b(?:(прошл|предыдущ|эт|текущ|следующ)\w*\s+(день|дня|недел|месяц|квартал|год)\w*"
+    r"|(this|last|next)\s+(day|week|month|quarter|year))\b", re.I)
 _DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DATE = rf"(?:{_DAY}\.{_MONTH}\.[0-9]{{4}}|[0-9]{{4}}-{_MONTH}-{_DAY})"
@@ -51,15 +58,20 @@ _DATE_RANGE = re.compile(
     rf"{_DAY}\s*[-–—]\s*{_DAY}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
     rf"сентября|октября|ноября|декабря)\b)", re.I)
 _STANDALONE_COUNT = re.compile(
-    rf"\s*(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
+    rf"\s*(?:(?:cpl|cpc)\s*:\s*)?(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
     rf"{_COUNT}\s+(?:состоявшихся\s+)?(?:{_UNIT})\s*", re.I)
-_CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи])\b", re.I)
+_STANDALONE_SPEND = re.compile(r"\s*(?:расход[ыа]?|потрачено|потратили|затраты|spend|spent)\s*:?\s*", re.I)
+_CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи]|conversion)\b", re.I)
 _CONVERSION_TARGET = re.compile(rf"\bконверси\w*\s+в\s+({_UNIT})\b", re.I)
 _DIVISION = re.compile(_START + rf"({_AMOUNT})\s*[/÷]\s*({_COUNT})(?![\w-]|[., ][0-9])")
 _COST = re.compile(r"\b(?:стоимост\w*|стоить?|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
 _PRECISION = re.compile(r"до (одного|двух|тр[её]х|четыр[её]х|[0-6]) зна(?:к|ка|ков)\b", re.I)
-_AMBIGUOUS = re.compile(r"\b(?:около|примерно|более|менее|свыше|минимум|максимум|порядка|или)\b|"
+_AMBIGUOUS = re.compile(r"\b(?:около|примерно|более|менее|свыше|минимум|максимум|порядка|или|or|about|around|approximately)\b|"
+                        r"\b(?:не|минус|плюс|not|minus)\s+[0-9]|"
                         r"[0-9]\s*[-–—+]\s*[0-9]|[+−-]\s*[0-9]|\bот\s+[0-9]+\s+до\b", re.I)
+_NON_COUNT = re.compile(
+    rf"\s*(?:%|процент\w*\b|percent\b|тыс(?:яч\w*)?\b|млн\b|thousand\b|million\b|{_PERIOD_UNIT}\b)", re.I)
+_PERCENTAGE_POINTS = re.compile(r"\b(?:процентн\w* пункт\w*|percentage points?|п\.\s*п\.)", re.I)
 
 
 def _number(value):
@@ -87,14 +99,14 @@ def equation(numerator, denominator, unit, places=None):
 
 
 def _check_period(text):
-    months = set()
-    periods = set()
-    for month, period in _PERIOD.findall(text.casefold()):
-        if month:
-            months.add(month)
-        else:
-            periods.add(period[:4])
-    if len(months) > 1 or len(periods) > 1 or len(set(_DATE_RANGE.findall(text))) > 1:
+    text = _MONEY.sub(" ", text.casefold())
+    dates = _NAMED_MONTH.findall(text)
+    years = {year for _, year in dates if year} | set(_YEAR.findall(text))
+    relative = set(_RELATIVE_PERIOD.findall(text))
+    units = {unit[:4] for unit in _PERIOD.findall(text)}
+    units.update((ru or en)[:4] for _, ru, _, en in relative)
+    if (len({month for month, _ in dates}) > 1 or len(years) > 1 or len(units) > 1
+            or len(set(_DATE_RANGE.findall(text))) > 1 or len(relative) > 1):
         raise ObservationsNeeded("cohort_counts")
 
 
@@ -105,6 +117,8 @@ def _stage_key(name):
 def _stages(text):
     stages = []
     for match in _STAGE.finditer(text):
+        if match[4] and (_NON_COUNT.match(text, match.end()) or _MONEY.match(text, match.start(4))):
+            raise ObservationsNeeded("cohort_counts")
         count, name = (match[1], match[2]) if match[1] else (match[4], match[3])
         key = _stage_key(name)
         stages.append((key, _number(count)))
@@ -124,10 +138,13 @@ def _cost_rows(text, places):
     detached = [i for i, part in enumerate(parts)
                 if part not in groups and _STAGE.search(part) and not _RATIO.search(part)]
     if detached:
-        # Only a plain, adjacent count can complete a single otherwise missing denominator.
-        if (len(groups) != 1 or len(detached) != 1 or detached[0] != parts.index(groups[0]) + 1
+        # A plain adjacent count may come first. In that case the following
+        # spend must also stand alone, with no switch of project or period.
+        if (len(groups) != 1 or len(detached) != 1 or abs(detached[0] - parts.index(groups[0])) != 1
                 or _STAGE.search(_MONEY.sub(" ", groups[0]))
                 or not _STANDALONE_COUNT.fullmatch(parts[detached[0]])):
+            raise ObservationsNeeded("cohort_counts")
+        if detached[0] < parts.index(groups[0]) and not _STANDALONE_SPEND.fullmatch(_MONEY.sub(" ", groups[0])):
             raise ObservationsNeeded("cohort_counts")
         groups[0] += ". " + parts[detached[0]]
     targets = {_stage_key(match[1]) for match in _REQUESTED_ACTION.finditer(text)}
@@ -136,7 +153,9 @@ def _cost_rows(text, places):
         targets.add("клики")
     for group in groups:
         amounts = list(_MONEY.finditer(group))
-        if len(amounts) != 1 or re.search(r"\b(?:цена продукта|выручк\w*|прибыл\w*|чек)\b", group, re.I):
+        if len(amounts) != 1 or re.search(
+            r"\b(?:цена продукта|выручк\w*|прибыл\w*|доход\w*|чек|revenue|profit|income)\b", group, re.I
+        ):
             raise ObservationsNeeded("cohort_counts")
         _check_period(group if len(groups) > 1 else text)
         amount, currency = amounts[0].groups()
@@ -161,16 +180,35 @@ def _cost_rows(text, places):
 
 def _conversion_rows(text, places):
     _check_period(text)
+    if _PERCENTAGE_POINTS.search(text):
+        raise ObservationsNeeded("cohort_counts")
+    target = _CONVERSION_TARGET.search(text)
+    # A requested destination ("в покупку: 12 заявок") is not a reported count.
+    text = _CONVERSION_TARGET.sub(" ", text)
     ratios = list(_RATIO.finditer(text))
     if ratios:
         if len(ratios) != 1:
             raise ObservationsNeeded("cohort_counts")
-        yield "Конверсия", equation(_number(ratios[0][1]), _number(ratios[0][2]), "%", places)
+        ratio, = ratios
+        if (_NON_COUNT.match(text, ratio.end()) or _MONEY.match(text, ratio.start(1))
+                or _MONEY.match(text, ratio.start(3)) or _NON_COUNT.match(text, ratio.end(1))):
+            raise ObservationsNeeded("cohort_counts")
+        if target and ratio[2] and not re.fullmatch(_UNITS[_stage_key(target[1])], ratio[2], re.I):
+            raise ObservationsNeeded("cohort_counts")
+        numerator, denominator = _number(ratio[1]), _number(ratio[3])
+        # A separate spend clause may have its own counts in a compound report.
+        # All other reported stages must agree with the explicit fraction.
+        facts = text
+        if _COST.search(text):
+            facts = "; ".join(part for part in re.split(r"[.!?;\n](?![0-9])", text)
+                              if _RATIO.search(part) or not _MONEY.search(part))
+        if any(value not in (numerator, denominator) for _, value in _stages(facts)):
+            raise ObservationsNeeded("cohort_counts")
+        yield "Конверсия", equation(numerator, denominator, "%", places)
         return
     stages = _stages(text)
     if len(stages) < 2:
         raise ObservationsNeeded("conversion_base")
-    target = _CONVERSION_TARGET.search(text)
     if target:
         destination = _stage_key(target[1])
         if destination not in dict(stages):

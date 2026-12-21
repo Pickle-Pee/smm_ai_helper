@@ -319,6 +319,9 @@ def test_worker_optional_failures_do_not_leak_errors_or_partial_artifacts(mvp_da
             assert next(j for j in jobs if j.job_id == target).status is JobStatus.FAILED
             assert "competitor_analysis_2" not in {a.step for a in artifacts}
             assert "RAW-PROVIDER-SECRET" not in str(run.state_json) + str([j.error for j in jobs])
+            if failure == "partial_quality":
+                assert run.input_json["optional_rejections"][target]["failed_rule"] == "fully_accepted"
+                assert "fully_accepted" not in str(run.state_json)
         finally:
             await cleanup(mvp_database, rid, owner)
     asyncio.run(exercise())

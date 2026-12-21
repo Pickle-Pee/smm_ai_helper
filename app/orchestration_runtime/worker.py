@@ -11,6 +11,7 @@ from app.llm.openai_text import ModelResponseError, ModelResponseFailureReason
 from app.llm.provider_admission import check_provider_admission
 
 from app.module_execution import ModuleExecutorDispatcher
+from app.module_execution.executors.rejections import executor_rejection
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.errors import ModuleExecutionContractError
 from app.module_execution.executors.common import ExecutorOutputError
@@ -149,6 +150,8 @@ class ModuleGraphWorker:
                 schedule = {} if header is None else {
                     "retry_after": header, "remaining": remaining_execution_seconds(timeout),
                 }
+                if isinstance(exc, ExecutorOutputError):
+                    schedule["diagnostic"] = executor_rejection(exc)
                 await self.service.fail(item, code="provider_transient" if retryable else "execution_invalid",
                                         retryable=retryable, **schedule)
             except SQLAlchemyError as persistence_error:

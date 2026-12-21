@@ -1,7 +1,9 @@
 """Literal market excerpts are unverified data. They grant no fetch permissions."""
 import re
 
-from app.marketing_orchestrator.strategy import explicitly_requests_market_research
+from app.marketing_orchestrator.strategy import (
+    INLINE_MARKET_SOURCE as _QUOTE, explicitly_requests_market_research, positive_market_request,
+)
 from app.marketing_tools.observed_metrics import ObservationsNeeded, observed_metrics
 from app.module_registry import ModuleId
 
@@ -9,9 +11,6 @@ from .http_context import entry
 
 
 _COMPETITOR = re.compile(r"\b(?:анализ\w*|сравн\w*|исследовани\w*)\s+конкурент\w*|\bcompetitor analysis\b", re.I)
-_QUOTE = re.compile(
-    r"\b(?:источник(?:а)?|source)\s+([\w.-]{1,60})\s*:\s*"
-    r"(?:«([^»]{1,4000})»|„([^“]{1,4000})“|“([^”]{1,4000})”|\"([^\"\n]{1,4000})\")", re.I)
 _OWNER = re.compile(
     r"(?:^|[.!?]\s+)((?:у владельца|по данным владельца|владелец сообщает|(?:только )?данные владельца)"
     r"\b[^.!?\n]{1,500})(?=[.!?\n]|$)", re.I)
@@ -23,7 +22,7 @@ _OWNER_FUNNEL = re.compile(
 
 
 def market_request(message):
-    return explicitly_requests_market_research(message) and not _COMPETITOR.search(message)
+    return explicitly_requests_market_research(message) and not positive_market_request(_COMPETITOR, message)
 
 
 def inline_sources(message):
