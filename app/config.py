@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     GRAPH_WORKER_CONCURRENCY: int = Field(default=1, ge=1, le=8)
     GRAPH_TIMEOUT_SECONDS: int = Field(default=300, ge=5, le=900)
     GRAPH_LEASE_SECONDS: int = Field(default=330, ge=6, le=960)
+    GRAPH_CHECKPOINT_ENABLED: bool = False
+    GRAPH_CHECKPOINT_KEYS: SecretStr = SecretStr("")
+    GRAPH_CHECKPOINT_ACTIVE_KEY: str = ""
+    GRAPH_CHECKPOINT_TTL_SECONDS: int = Field(default=3600, ge=1, le=86400)
     RESPONSES_WORKFLOW_GOVERNANCE_ENABLED: bool = False
     RESPONSES_WORKFLOW_MAX_OUTPUT_TOKENS: int = Field(default=192000, ge=1, le=1000000)
     WORKFLOW_TIMEOUT_SECONDS: int = Field(default=240, ge=5, le=900)
