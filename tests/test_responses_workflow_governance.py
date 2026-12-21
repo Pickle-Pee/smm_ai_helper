@@ -191,7 +191,17 @@ def test_unmarked_runs_keep_legacy_policy_and_settings_changes_do_not_upgrade_th
         service = store.service()
         service.responses_governance = True
         assert await service.provider_hooks(store.item) is None
-        assert await service.retry_decision(store.item, TimeoutError(), True) == (True, "legacy_retry")
+        assert await service.retry_decision(store.item, TimeoutError(), True) == (False, "legacy_stop")
+        assert "legacy_safe_retry" not in store.run.input_json
+        assert await service.retry_decision(store.item, httpx.ConnectError("offline"), True) == (
+            True, "retry_before_send")
+        second = store.restart()
+        assert await second.provider_hooks(store.item) is None
+        # The second attempt crashed. Its predecessor cannot authorize a third send.
+        third = store.restart()
+        before, _ = await third.provider_hooks(store.item)
+        with pytest.raises(RetryGovernanceError):
+            await before({})
     asyncio.run(exercise())
 
 

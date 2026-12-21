@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
+import httpx
+
 from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -396,7 +398,8 @@ class GraphExecutionService:
             if "responses_retry" not in run.input_json:
                 # A replacement has no durable evidence that the prior claim
                 # stopped before POST. Local work can still run without HTTP.
-                if item.attempt > 1:
+                retry = run.input_json.get("legacy_safe_retry", {}).get(item.job_id)
+                if item.attempt > 1 and retry != item.attempt:
                     async def deny_repost(*_):
                         raise RetryGovernanceError("legacy_attempt_without_receipt")
 
@@ -522,7 +525,17 @@ class GraphExecutionService:
             run, _job, lease = active
             policy = run.input_json.get("responses_retry")
             if policy is None:
-                return legacy_retryable, "legacy_retry" if legacy_retryable else "legacy_stop"
+                # One explicit refusal or pre-connect failure can authorize
+                # only the next claim of this job. Expiry never extends it.
+                safe, reason = decision(exc)
+                if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    safe, reason = True, "retry_before_send"
+                if not legacy_retryable or not safe or lease.attempts >= self.max_attempts:
+                    return False, "legacy_stop"
+                run.input_json = {**run.input_json, "legacy_safe_retry": {
+                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: item.attempt + 1,
+                }}
+                return True, reason
             retryable, reason = decision(exc)
             calls = [c for c in policy["calls"] if c["node_id"] == item.node_id]
             if any(c["outcome"] in {"reserved", "unknown", "success"} for c in calls):

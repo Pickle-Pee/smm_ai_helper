@@ -150,7 +150,8 @@ def test_domain_failures_and_provider_retry(mvp_database, mode):
             elif mode == "malformed":
                 executor._model_call = AsyncMock(return_value="not-json secret sentinel")
             elif mode in {"retry", "terminal"}:
-                executor._model_call = AsyncMock(side_effect=TimeoutError("secret sentinel") if mode == "retry" else ValueError("secret sentinel"))
+                import httpx
+                executor._model_call = AsyncMock(side_effect=httpx.ConnectError("secret sentinel") if mode == "retry" else ValueError("secret sentinel"))
             job_id = module_job_id(rid, 1, "competitor_analysis")
             worker = ModuleGraphWorker(service)
             assert await worker.once(job_id)
