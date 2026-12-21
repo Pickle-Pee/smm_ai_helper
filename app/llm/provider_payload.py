@@ -1,4 +1,5 @@
 """Screen provider request bodies for configured service credentials."""
+import json
 from urllib.parse import unquote, urlsplit
 
 from pydantic import SecretStr
@@ -15,6 +16,14 @@ def reject_service_credentials(payload: dict) -> None:
         settings.TELEGRAM_BOT_TOKEN, settings.BOT_BACKEND_TOKEN, settings.OPENAI_API_KEY,
         *(value.get_secret_value() for value in vars(settings).values() if isinstance(value, SecretStr)),
     }
+    # A rotated keyring is a single SecretStr, but each reader key is
+    # individually sensitive even while checkpoint admissions are disabled.
+    try:
+        ring = json.loads(settings.GRAPH_CHECKPOINT_KEYS.get_secret_value() or "{}")
+    except (ValueError, RecursionError):
+        ring = {}
+    if isinstance(ring, dict):
+        credentials.update(key for key in ring.values() if isinstance(key, str))
     for url in (settings.DATABASE_URL, settings.REDIS_URL):
         try:
             password = urlsplit(url).password
