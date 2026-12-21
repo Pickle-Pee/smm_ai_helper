@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.services.brand_context_scope import excludes_saved_brand
 from app.services.result_commit import fenced_result_write
-from app.module_execution.rejections import rejection
+from app.module_execution.executors.rejections import rejection
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
 from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal

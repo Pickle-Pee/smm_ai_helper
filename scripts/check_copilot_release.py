@@ -102,19 +102,33 @@ def main():
     provider("/release", {})
     compose("up", "--no-build", "--no-deps", "--force-recreate", "-d", "worker")
     assert inspect("worker")["Id"] != old_worker
-    final = wait(lambda: (v if (v := json.loads(request(started["status_url"], actor=456)))["status"] == "COMPLETED" else None))
-    assert final["strategy"] and final["experiments"]
+    # The interrupted POST has no receipt. Recovery must preserve the
+    # earlier artifact and close this run without another provider send.
+    failed = wait(lambda: (v if (v := json.loads(request(started["status_url"], actor=456)))["status"] == "FAILED" else None))
+    assert failed["strategy"] is None
     saved = database_probe(rid)
-    assert saved["statuses"] == ["succeeded"] * 3 and saved["artifacts"] == len(set(saved["keys"])) == 3
-    assert sorted(saved["attempts"]) == [1, 1, 2]
-    assert provider()["module_calls"] == 4  # At-least-once external execution, exactly one accepted artifact/node.
+    assert sorted(saved["statuses"]) == ["failed", "succeeded"]
+    assert saved["keys"] == before["keys"] and sorted(saved["attempts"]) == [1, 2]
+    assert provider()["module_calls"] == 2
+
+    # Exercise complete delivery independently on a new synthetic request.
+    fresh = json.loads(request("/copilot/execute", actor=456, payload={
+        "request_key": "release-control", "message": "Build a strategy", "context": context}))
+    assert fresh["kind"] == "WORKFLOW_STARTED" and fresh["run_id"] != rid
+    final = wait(lambda: (v if (v := json.loads(request(fresh["status_url"], actor=456)))["status"] == "COMPLETED" else None))
+    assert final["strategy"] and final["experiments"]
+    control = database_probe(fresh["run_id"])
+    assert control["statuses"] == ["succeeded"] * 3 and control["artifacts"] == len(set(control["keys"])) == 3
+    assert control["attempts"] == [1, 1, 1]
+    assert provider()["module_calls"] == 5
+    assert database_probe(rid)["keys"] == before["keys"]
     compose("start", "redis")
     wait(lambda: json.loads(request("/ready"))["status"] == "ready")
     clean_stop("worker")  # Also cover idle SIGTERM.
     clean_stop("bot")
     compose("start", "worker")
     print("Copilot release containers PASS: accepted graph + first artifact, Redis outage, active/idle worker SIGTERM, "
-          "backend SIGTERM/recreation, bot SIGTERM/restart, lease replacement, 3 accepted artifacts and recovered presentation.")
+          "backend SIGTERM/recreation, bot SIGTERM/restart, unknown POST fenced, fresh control delivered.")
 
 
 if __name__ == "__main__":

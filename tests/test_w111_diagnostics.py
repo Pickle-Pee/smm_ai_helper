@@ -8,7 +8,7 @@ import pytest
 from app.marketing_copilot.mentor import MentorAnswerRejected
 from app.marketing_orchestrator.strategy import AUDIENCE_MESSAGE_COUNT
 from app.module_execution.executors.common import ExecutorOutputError
-from app.module_execution.rejections import executor_rejection, positioning_rejection
+from app.module_execution.executors.rejections import executor_rejection, positioning_rejection
 from app.module_registry import ModuleId
 from tests.postgresql_support import mvp_database
 from tests.test_mentor_strategy_limits import _service

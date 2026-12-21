@@ -2,8 +2,8 @@
 from app.module_registry import ModuleId
 from app.prompts.expert_core import EXPERT_CORE_VERSION
 
-from .contracts import MODULE_EXECUTION_CONTRACT_VERSION
-from .executors.common import ResultContractError, StatementSemanticsError
+from ..contracts import MODULE_EXECUTION_CONTRACT_VERSION
+from .common import ResultContractError, StatementSemanticsError
 
 
 def rejection(module, stage, category, rule, contract, *, response=True, prompt=EXPERT_CORE_VERSION):

@@ -182,8 +182,10 @@ with disposable `MVP_TEST_DATABASE_URL`, `DURABLE_JOB_TEST_DATABASE_URL`,
 `smm-mvp-ci-*` CI project. The fake Responses server pauses execution using an event:
 the probe accepts a strategy with Redis already unavailable, observes one accepted
 step and an active provider call, SIGTERMs worker/backend, recreates both, expires
-only the disposable test lease, and verifies replacement/final presentation. It
-also checks bot SIGTERM with fake Telegram transport and idle-worker shutdown.
+only the disposable test lease, and verifies that the replacement preserves
+the first artifact and fails the interrupted run without reposting. A separate
+synthetic control verifies three accepted artifacts and final presentation.
+The probe also checks bot SIGTERM with fake Telegram transport and idle-worker shutdown.
 The bot's real Dispatcher/signal lifecycle runs, but no Telegram network is contacted.
 Never deploy the CI overlay, fake provider or fake bot transport to production.
 

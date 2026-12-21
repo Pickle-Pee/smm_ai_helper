@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.config import settings
 from app.llm.provider_admission import check_provider_admission, check_request_scope
 from app.models import User
-from app.module_execution.rejections import executor_rejection, rejection
+from app.module_execution.executors.rejections import executor_rejection, rejection
 from app.module_execution.executors import ExecutorOutputError
 from app.orchestration_runtime.errors import StartIdentityConflict
 from app.product_context import OwnedSiteRequest, ConfirmedBusinessFact, ProductContextError

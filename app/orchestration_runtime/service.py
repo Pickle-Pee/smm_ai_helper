@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
 from app.services.result_commit import fenced_result_write
-from app.module_execution.rejections import positioning_rejection, rejection
+from app.module_execution.executors.rejections import positioning_rejection, rejection
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
