@@ -63,6 +63,7 @@ class ExecutorOutputError(ValueError):
                  wire_rule=None):
         super().__init__(message)
         self.module_id = None
+        self._semantic_rule = None
         self.wire_rule = WireRule(wire_rule) if wire_rule is not None else None
         self.stage = OutputFailureStage(stage)
 
@@ -479,13 +480,16 @@ supplied product_truth/confirmed_business_fact may support confirmed product cla
             if diagnostic is not None:
                 safe = ResultContractError(diagnostic.failure_rule, stage=stage,
                     output_index=diagnostic.output_index, experiment_index=diagnostic.experiment_index)
-            elif isinstance(exc, StatementSemanticsError):
+            elif isinstance(exc, StatementSemanticsError) and exc.numeric_context_reason is not None:
                 safe = StatementSemanticsError(exc.rule, numeric_location=exc.numeric_location,
                     numeric_context_reason=exc.numeric_context_reason, output_index=exc.output_index,
                     numeric_context_index=exc.numeric_context_index)
             else:
                 safe = ExecutorOutputError(stage=stage,
                     wire_rule=exc.wire_rule if isinstance(exc, ExecutorOutputError) else None)
+                # Preserve the generic exception boundary, without the internal statement metadata.
+                if isinstance(exc, StatementSemanticsError) and type(exc.rule) is SemanticRule:
+                    safe._semantic_rule = exc.rule
             safe.module_id = self.module_id
             raise safe from None
 

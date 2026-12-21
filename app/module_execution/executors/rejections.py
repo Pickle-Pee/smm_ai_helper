@@ -3,7 +3,7 @@ from app.module_registry import ModuleId
 from app.prompts.expert_core import EXPERT_CORE_VERSION
 
 from ..contracts import MODULE_EXECUTION_CONTRACT_VERSION
-from .common import ResultContractError, StatementSemanticsError
+from .common import ResultContractError, SemanticRule, StatementSemanticsError
 
 
 def rejection(module, stage, category, rule, contract, *, response=True, prompt=EXPERT_CORE_VERSION):
@@ -19,6 +19,8 @@ def executor_rejection(exc):
         rule = exc.rule.value
     elif isinstance(exc, ResultContractError):
         rule = exc.failure_rule.value
+    elif type(exc._semantic_rule) is SemanticRule:
+        rule = exc._semantic_rule.value
     elif exc.wire_rule:
         rule = exc.wire_rule.value
     return rejection(module, "executor", exc.stage.value, rule, MODULE_EXECUTION_CONTRACT_VERSION)

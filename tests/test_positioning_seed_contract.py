@@ -10,6 +10,7 @@ from app.module_execution.executors import ExecutorOutputError, PositioningExecu
 from app.module_execution.executors.common import (
     OutputFailureStage, SemanticRule, StatementSemanticsError,
 )
+from app.module_execution.executors.rejections import executor_rejection
 from app.module_execution.executors.schemas import OutputStatement, PositioningOutput
 from app.module_registry import ModuleId
 from tests.positioning_provider import allowed_kinds
@@ -176,6 +177,10 @@ def test_product_support_fails_closed_with_safe_server_rule(name, warning):
     for private in ("PRIVATE_MODEL_TEXT", "PRIVATE_EVIDENCE_VALUE", "PRIVATE_BUSINESS_TEXT"):
         assert private not in diagnostics
     assert not hasattr(caught.value, "rule")
+    assert type(caught.value) is ExecutorOutputError
+    diagnostic = executor_rejection(caught.value)
+    assert diagnostic["failed_rule"] == "product_claim_requires_truth"
+    assert "PRIVATE" not in json.dumps(diagnostic)
     assert len(model.calls) == 1
 
 
