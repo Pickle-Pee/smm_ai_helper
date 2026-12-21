@@ -421,3 +421,89 @@ def test_staging_full_strategy_packet_requires_standard_pricing_and_a_matching_r
         assert policy.validate_staging_payload(endpoint, payload, len(body), output_budget=cmo) == "text"
         with pytest.raises(policy.StagingProviderDenied):
             policy.validate_staging_payload(endpoint, payload, 200_001, output_budget=cmo)
+
+@pytest.mark.parametrize("slots, money", [(1, 10), (2, 9), (0, 100)])
+def test_staging_final_admission_and_exhaustion(reviewed, monkeypatch, slots, money):
+    url = os.getenv("REDIS_TEST_URL")
+    if not url:
+        pytest.skip("Disposable Redis required")
+    key = f"test:budget:{uuid4()}"
+    monkeypatch.setattr(policy, "BUDGET_KEY", key)
+    monkeypatch.setattr(settings, "REDIS_URL", url)
+
+    async def run():
+        async with Redis.from_url(url, decode_responses=True) as db:
+            try:
+                await db.hset(key, mapping={"text": slots, "image": 0, "microusd": money})
+                calls = 0
+
+                async def check():
+                    nonlocal calls
+                    calls += 1
+                    if calls == 3:
+                        from app.llm.provider_admission import ProviderDispatchPaused
+                        raise ProviderDispatchPaused()
+
+                with provider_admission(check, workspace=True):
+                    async with httpx.AsyncClient(transport=httpx.MockTransport(
+                        lambda _: pytest.fail("No network permitted")
+                    )) as client:
+                        from app.llm.provider_admission import ProviderDispatchPaused
+                        with pytest.raises((policy.StagingProviderDenied, ProviderDispatchPaused)) as refused:
+                            await openai_text._post_response(client, policy.OFFICIAL_BASE + "/responses",
+                                headers={}, payload=reviewed, single_attempt=True)
+                        if slots == 1:
+                            assert isinstance(refused.value, ProviderDispatchPaused)
+                        else:
+                            assert isinstance(refused.value, policy.StagingBudgetExhausted)
+                        assert await db.hgetall(key) == {"text": str(slots), "image": "0", "microusd": str(money)}
+            finally:
+                await db.delete(key)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_workspace_qc_budget_refusal_cannot_publish_the_draft(monkeypatch, paused):
+    from app.llm.provider_admission import ProviderDispatchPaused
+    from unittest.mock import AsyncMock
+    from app.services import chat_response_service as chat
+    from app.services import qc_shortener
+
+    monkeypatch.setattr(chat, "generate_assistant_reply", AsyncMock(return_value={"reply": "Draft"}))
+    model = AsyncMock(side_effect=ProviderDispatchPaused() if paused else policy.StagingBudgetExhausted("limit"))
+    monkeypatch.setattr(qc_shortener, "openai_chat", model)
+    result = asyncio.run(chat.ChatResponseService().generate("Help", "", {}, [], workspace_dialogue=True))
+    assert not result["reply"]
+    model.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_staging_redis_loss_after_response_preserves_usage(reviewed, monkeypatch, caplog, cancel):
+    from unittest.mock import AsyncMock, Mock
+    from app.llm.usage_observer import observe_usage
+    from redis.exceptions import ConnectionError
+
+    reserve = AsyncMock(return_value="local-reservation")
+    monkeypatch.setattr(openai_text, "reserve_staging_post", reserve)
+    monkeypatch.setattr(policy.Redis, "from_url", Mock(side_effect=asyncio.CancelledError() if cancel else ConnectionError()))
+    body = {"status": "completed", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 1}}
+    send = Mock(return_value=httpx.Response(200, json=body))
+    started, finished = AsyncMock(), AsyncMock()
+
+    async def run():
+        with provider_admission(allowed_scope, workspace=True), observe_usage((started, finished)):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+                response = await openai_text._post_response(client, policy.OFFICIAL_BASE + "/responses",
+                    headers={}, payload=reviewed, single_attempt=True)
+                assert response.json() == body
+
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    send.assert_called_once()
+    finished.assert_awaited_once_with(started.await_args.args[0], 200, body, True, "success")
+    if not cancel:
+        assert "receipt write unconfirmed" in caplog.text

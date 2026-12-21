@@ -54,5 +54,10 @@ async def check_provider_admission():
     file = settings.PROVIDER_DISPATCH_STATE_FILE
     if file and not await anyio.to_thread.run_sync(_file_allows_dispatch, file):
         raise ProviderDispatchPaused("Provider dispatch is paused")
+    await check_request_scope()
+
+
+async def check_request_scope():
+    """Revalidate the caller for local processing without opening provider dispatch."""
     if (admission := _admission.get()) is not None:
         await admission[0]()

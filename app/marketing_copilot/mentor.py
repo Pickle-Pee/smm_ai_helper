@@ -24,7 +24,7 @@ from app.marketing_orchestrator.strategy import requested_calendar_weeks
 from app.module_execution.executors.intelligence_schemas import CalendarStrategyOutput, StrategyOutput, ExperimentsOutput
 from app.module_registry import ModuleId
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
-from app.llm.staging_policy import live_staging_enabled
+from app.llm.staging_policy import StagingBudgetExhausted, live_staging_enabled
 from app.services.web_usage import UsageDenied
 from app.services.workspace_execution import (
     SCOPE_KEY, WorkspaceAccessChanged, WorkspaceScope, build_execution_context, require_scope, synthetic_corpus_version,
@@ -39,7 +39,7 @@ from . import mentor_structured
 from .mentor_coverage import prepare_evidence
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
-from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission
 from app.services.telegram_brand_selection import require_generation_reference, selected_brand_provider
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from app.services.requested_reply_format import RequestedReplyFormat
@@ -275,6 +275,14 @@ class MentorAnswerRejected(ProviderUnavailable):
 
 class _RejectedOutput(Exception):
     """Only raised by local validation of a returned generation."""
+
+
+def _parse_answer(schema, raw):
+    try:
+        return schema.model_validate_json(raw)
+    except ValidationError as exc:
+        # Only validation of a returned value proves a local rejection.
+        raise _RejectedOutput() from exc
 
 
 def _render_final(generated, catalog, reply_format, coverage):
@@ -552,6 +560,14 @@ class CaseMentorService:
         try:
             await check_provider_admission()
             return await self.model_call(**kwargs)
+        except (StagingBudgetExhausted, ProviderDispatchPaused) as exc:
+            raise _RejectedOutput() from exc
+        except ProviderUnavailable as exc:
+            # The production model adapter wraps transport refusals. Do not
+            # turn a timeout or a post-dispatch accounting failure into rejection.
+            if isinstance(exc.__cause__, (StagingBudgetExhausted, ProviderDispatchPaused)):
+                raise _RejectedOutput() from exc
+            raise
         except (WorkspaceAccessChanged, UsageDenied) as exc:
             raise ProviderUnavailable() from exc
 
@@ -605,7 +621,7 @@ class CaseMentorService:
             await check_provider_admission()
             raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
             if catalog is not None:
-                generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
                 try:
                     paragraphs = mentor_structured.render_answer(
                         generated, catalog, reply_format, quantity_check=structured_quantity_check,
@@ -623,7 +639,7 @@ class CaseMentorService:
                         text=provider_input,
                         response_schema=schema,
                     )
-                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                    generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
                     paragraphs = _render_final(generated, catalog, reply_format, coverage)
                 except mentor_structured.InvalidQualitativeBlock as exc:
                     # Binding a report must not enable an additional paid attempt.
@@ -648,12 +664,12 @@ class CaseMentorService:
                         text=json.dumps(recovery_packet, ensure_ascii=False),
                         response_schema=mentor_structured.response_schema({}),
                     )
-                    generated = mentor_structured.StructuredMentorGeneration.model_validate_json(raw)
+                    generated = _parse_answer(mentor_structured.StructuredMentorGeneration, raw)
                     paragraphs = _render_final(generated, catalog if coverage is not None else {}, reply_format, coverage)
                 except MentorGroundingError as exc:
                     raise _RejectedOutput() from exc
             else:
-                generated = MentorGeneration.model_validate_json(raw)
+                generated = _parse_answer(MentorGeneration, raw)
                 try:
                     validate_answer_quantities(generated, packet, quantity_check=has_numeric_quantity)
                 except MentorGroundingError as exc:

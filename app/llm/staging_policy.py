@@ -1,4 +1,5 @@
 """Fail-closed egress for dedicated W2 synthetic staging deployments."""
+import asyncio
 import hashlib
 import json
 import logging
@@ -46,7 +47,7 @@ for i, field in ipairs(fields) do
        tonumber(value) > tonumber(ARGV[i]) then return 0 end
     remaining[field] = tonumber(value)
 end
-if remaining[ARGV[4]] <= 0 or remaining.microusd < tonumber(ARGV[5]) then return 0 end
+if remaining[ARGV[4]] <= 0 or remaining.microusd < tonumber(ARGV[5]) then return -1 end
 redis.call('HINCRBY', KEYS[1], ARGV[4], -1)
 redis.call('HINCRBY', KEYS[1], 'microusd', -tonumber(ARGV[5]))
 redis.call('HSET', KEYS[1], 'in_flight', ARGV[6])
@@ -56,6 +57,10 @@ return 1
 
 class StagingProviderDenied(httpx.HTTPError):
     """The protected transport did not admit the request."""
+
+
+class StagingBudgetExhausted(StagingProviderDenied):
+    """Redis confirmed insufficient allowance before any send for this attempt."""
 
 
 def live_staging_enabled():
@@ -183,9 +188,38 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
                                         limits["microusd"], kind, charge, reservation)
     except RedisError:
         raise StagingProviderDenied("Staging budget unavailable") from None
+    if admitted == -1:
+        raise StagingBudgetExhausted("Staging budget exhausted")
     if admitted != 1:
         raise StagingProviderDenied("Staging budget unavailable, exhausted or unresolved")
+    try:
+        # The final gate is still inside the reservation owner, before the
+        # transport receives authority to send. No refund on network errors.
+        await check_provider_admission()
+    except BaseException:
+        await asyncio.shield(_release_before_send(reservation, kind, charge, limits))
+        raise
     return reservation
+
+
+async def _release_before_send(reservation, kind, charge, limits):
+    script = """
+    if redis.call('HGET', KEYS[1], 'in_flight') ~= ARGV[1] then return 0 end
+    local slots = redis.call('HGET', KEYS[1], ARGV[2])
+    local money = redis.call('HGET', KEYS[1], 'microusd')
+    if not slots or not money or not string.match(slots, '^%d+$') or not string.match(money, '^%d+$')
+       or tonumber(slots) >= tonumber(ARGV[4]) or tonumber(money) + tonumber(ARGV[3]) > tonumber(ARGV[5])
+       then return 0 end
+    redis.call('HSET', KEYS[1], ARGV[2], tonumber(slots) + 1, 'microusd', tonumber(money) + tonumber(ARGV[3]))
+    return redis.call('HDEL', KEYS[1], 'in_flight')
+    """
+    try:
+        async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
+            if await redis.eval(script, 1, BUDGET_KEY, reservation, kind, charge, limits[kind], limits["microusd"]):
+                return
+    except RedisError:
+        pass
+    log.error("Staging pre-dispatch release unconfirmed reservation=%s", reservation)
 
 
 def log_staging_post(request, reservation):
@@ -197,11 +231,15 @@ async def record_staging_response(response, reservation):
     if not region_rejected(response):
         try:
             async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
-                await redis.eval("if redis.call('HGET', KEYS[1], 'in_flight') == ARGV[1] then "
+                cleared = await redis.eval("if redis.call('HGET', KEYS[1], 'in_flight') == ARGV[1] then "
                                  "return redis.call('HDEL', KEYS[1], 'in_flight') end return 0",
-                                 1, BUDGET_KEY, reservation)
+                                     1, BUDGET_KEY, reservation)
+                if cleared != 1:
+                    log.error("Staging receipt token mismatch reservation=%s", reservation)
         except RedisError:
-            raise StagingProviderDenied("Staging budget unavailable") from None
+            # Never discard the observed HTTP response. The unresolved token
+            # still fences the next POST and no allowance has been restored.
+            log.error("Staging receipt write unconfirmed reservation=%s", reservation)
         return
     log.error("Staging provider region rejected")
     try:

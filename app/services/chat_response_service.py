@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from app.llm.staging_policy import StagingProviderDenied
+from app.llm.provider_admission import ProviderDispatchPaused
+from app.llm.staging_policy import StagingBudgetExhausted, StagingProviderDenied
 from app.services.assistant_core import generate_assistant_reply
 from app.services.assistant_normalizer import normalize_assistant_payload, normalize_payload_text, normalize_plain_text
 from app.services.qc_shortener import qc_shorten
@@ -62,6 +63,11 @@ class ChatResponseService:
 
         try:
             assistant_qc = await qc_shorten(assistant_policy)
+        except (StagingBudgetExhausted, ProviderDispatchPaused):
+            # The draft returned, but staging QC was not admitted. Never publish it.
+            if workspace_dialogue:
+                return {"reply": "", "actions": [], "follow_up_question": None}
+            raise
         except StagingProviderDenied:
             raise
         except Exception as exc:

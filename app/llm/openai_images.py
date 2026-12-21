@@ -55,7 +55,7 @@ async def _download_image(url: str) -> bytes:
     return response.content
 
 
-async def _observed_image_post(model, send, *, spend_payload=None):
+async def _observed_image_post(model, send, *, spend_payload=None, staging_request=None):
     call_id = uuid4().hex
     observed = await usage_observer.started(call_id, "image", model, correlation_fields())
     response = None
@@ -67,8 +67,14 @@ async def _observed_image_post(model, send, *, spend_payload=None):
         if spend_payload is not None and monetary_guard.required():
             finish_spend = await monetary_guard.reserve(call_id, "image", spend_payload)
             await check_provider_admission()
+        if staging_request is not None:
+            request, payload = staging_request
+            reservation = await reserve_staging_post(str(request.url), payload, len(request.content))
+            log_staging_post(request, reservation)
         sent = True
         response = await send()
+        if staging_request is not None:
+            await record_staging_response(response, reservation)
         return response
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         sent = False
@@ -155,17 +161,15 @@ async def generate_image(
                 try:
                     if staging:
                         request = client.build_request("POST", url, headers=headers, json=payload)
-                        reservation = await reserve_staging_post(url, payload, len(request.content))
-                        await check_provider_admission()
                         started = time.monotonic()
                         try:
-                            log_staging_post(request, reservation)
-                            resp = await _observed_image_post(model_to_use, lambda: client.send(request))
+                            resp = await _observed_image_post(
+                                model_to_use, lambda: client.send(request), staging_request=(request, payload),
+                            )
                         except httpx.TransportError:
                             log.warning("Staging image response unknown model=%s", model_to_use)
                             raise
                         _log_staging_result(resp, model_to_use, started)
-                        await record_staging_response(resp, reservation)
                     else:
                         resp = await _observed_image_post(
                             model_to_use, lambda: client.post(url, headers=headers, json=payload), spend_payload=payload,

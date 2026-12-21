@@ -36,7 +36,7 @@ from tests.test_web_session_http import ORIGIN, client, configured
 
 
 @pytest.mark.parametrize("kind", [
-    "direct", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
+    "direct", "local_after_pause", "module_rejection", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
     "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
 ])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path):
@@ -168,6 +168,29 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 thread = created.json()["id"]
                 path = f"/v2/threads/{thread}/messages"
                 key = "w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192"
+                if kind == "local_after_pause":
+                    original = interpreter.side_effect
+
+                    async def pause_after_intent(**kwargs):
+                        result = await original(**kwargs)
+                        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", False)
+                        return result
+
+                    interpreter.side_effect = pause_after_intent
+                if kind == "module_rejection":
+                    from app.module_execution.executors import ExecutorOutputError
+                    failed = AsyncMock(side_effect=ExecutorOutputError())
+                    monkeypatch.setattr(app.state.copilot_api.copilot, "execute", failed)
+                    body = {"request_key": key, "revision": 1, "message": "Сделай два объявления."}
+                    response = await owner.post(path, json=body)
+                    assert response.json()["state"] == "failed", response.text
+                    assert response.json()["assistant_message"] is None
+                    app.state.copilot_api = composition()
+                    assert (await second_device.get(f"/v2/threads/{thread}/requests/{key}")).json()["state"] == "failed"
+                    assert (await owner.post(path, json=body)).json()["state"] == "failed"
+                    interpreter.assert_awaited_once()
+                    failed.assert_awaited_once()
+                    return
                 if kind in {"rejected", "provider_invalid"}:
                     rejected = AsyncMock(return_value=(json.dumps({"words": ["Недопустимый", "текст"]}), {}))
                     if kind == "provider_invalid":
@@ -491,7 +514,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     snap = recovered.json()["assistant_message"]["result"]
                     assert snap is not None, recovered.json()["assistant_message"]["result_status"]
                     assert snap["result_kind"] == ("RUN" if graph_case else "DIRECT_RESULT")
-                    if kind == "direct":
+                    if kind in {"direct", "local_after_pause"}:
                         assert snap["presentation"]["payload"]["calculation"]["outputs"]["leads"] == "20"
                     assert (await owner.get(result_path)).json() == snap
                     assert (await owner.get("/v2/messages/" + snap["message_id"])).json() == recovered.json()

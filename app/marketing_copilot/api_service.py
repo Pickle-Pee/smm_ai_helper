@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
-from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_admission import check_provider_admission, check_request_scope
 from app.models import User
 from app.module_execution.executors import ExecutorOutputError
 from app.orchestration_runtime.errors import StartIdentityConflict
@@ -47,7 +47,7 @@ log = logging.getLogger(__name__)
 
 
 class _WorkspaceReplyRejected(ExecutionInvalid):
-    """The chat service returned a reply that cannot be published."""
+    """A returned generation failed local checks and cannot be published."""
 
 
 class CopilotAPIService:
@@ -231,7 +231,11 @@ class CopilotAPIService:
                         and references_dialogue(payload.message, has_strategy=any(turn["kind"] == "RUN" for turn in dialogue))):
                     return await self._workspace_reply(payload, brand, conversation, dialogue)
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):
-                    await check_provider_admission()
+                    if interpreted.intent.kind is IntentKind.LEAD_FUNNEL_CALCULATION:
+                        # No dispatch here. Even after a pause, retain the scoped local result.
+                        await check_request_scope()
+                    else:
+                        await check_provider_admission()
                     options = {"telegram_brand": telegram_brand} if telegram_brand else {}
                     if workspace_scope is not None:
                         options["workspace_scope"] = workspace_scope
@@ -241,6 +245,8 @@ class CopilotAPIService:
         except StartIdentityConflict as exc:
             raise CopilotAPIError(409, "request_conflict") from exc
         except ExecutorOutputError as exc:
+            if workspace_scope is not None:
+                raise _WorkspaceReplyRejected() from exc
             raise ExecutionInvalid() from exc
         except Exception as exc:
             if not expected_provider_failure(exc):
