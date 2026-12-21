@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from pydantic import Field, ValidationError
+from app.services.native_operation_markers import blocks_other_lane
 from app.marketing_copilot.api_contracts import StrictDTO
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -240,7 +241,7 @@ class ProjectContextService:
                         image_workflow_id(owner, request_key))
             used = await db.scalar(select(MarketingRun.run_id).where(
                 MarketingRun.user_id == owner, MarketingRun.run_id.in_(receipts)).limit(1))
-            if used is not None:
+            if used is not None or await blocks_other_lane(db, owner, request_key):
                 # Delayed redelivery cannot turn a previous standalone update
                 # into a new paid question merely because selection changed.
                 raise CopilotAPIError(409, "request_conflict")

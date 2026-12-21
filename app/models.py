@@ -349,9 +349,31 @@ class BrandProfile(Base):
     user: Mapped[User] = relationship(back_populates="brand_profile")
 
 
+class NativeMarkerKey(Base):
+    """Pin the HMAC key to this database without storing it."""
+    __tablename__ = "native_marker_key"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_native_marker_key_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    verifier: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class NativeOperationMarker(Base):
+    __tablename__ = "native_operation_markers"
+    __table_args__ = (Index("ix_native_operation_markers_expiry", "expires_at"),)
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tag: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("native_marker_key.id"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class MarketingRun(Base):
     __tablename__ = "marketing_runs"
-    __table_args__ = (Index("ix_marketing_runs_owner_type_activity", "user_id", "workflow_type", "updated_at", "run_id"),)
+    __table_args__ = (
+        Index("ix_marketing_runs_owner_type_activity", "user_id", "workflow_type", "updated_at", "run_id"),
+        Index("ix_marketing_runs_type_created", "workflow_type", "created_at"),
+    )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int | None] = mapped_column(

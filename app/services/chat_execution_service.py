@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from app.services.native_operation_markers import blocks_other_lane
 from app.db import AsyncSessionLocal
 from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
@@ -104,6 +105,8 @@ class ChatExecutionService:
             copilot = await db.get(MarketingRun, ExecutionStore.identity(owner, request_key))
             if copilot is not None and (copilot.user_id != owner or copilot.workflow_type != "copilot_execution.v1"
                     or copilot.status != "completed" or (copilot.state_json or {}).get("response", {}).get("kind") != "CONVERSATION"):
+                raise CopilotAPIError(409, "request_conflict")
+            if await blocks_other_lane(db, owner, request_key, conversation=copilot):
                 raise CopilotAPIError(409, "request_conflict")
             if copilot is not None and copilot.state_json.get("web_brand_reference") != reference:
                 raise SelectionUnavailable()
