@@ -132,8 +132,12 @@ class MarketingCopilotService:
         if decision.mode is ExecutionMode.DIRECT_TOOL:
             tool = self.tools.resolve(decision.tool_key)
             try:
-                output = (tool.execute(request.calculation) if request.calculation is not None
-                          else tool.calculate_message(request.message))
+                if request.calculation is not None:
+                    output = tool.execute(request.calculation)
+                elif request.previous_calculation_input:
+                    output = tool.calculate_message(request.message, previous=request.previous_calculation_input)
+                else:
+                    output = tool.calculate_message(request.message)
             except ObservationsNeeded as exc:
                 return needs("observed_metrics_incomplete", ((exc.field,),))
             except ToolInputNeeded as exc:

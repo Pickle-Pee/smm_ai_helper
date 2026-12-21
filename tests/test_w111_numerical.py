@@ -80,8 +80,11 @@ def test_no_unsupported_or_contradictory_facts(text):
     "Как изменилась выручка? В ноябре 10000 ₽, в декабре 11500 ₽.",
 ], ids=[f"N{i:02}" for i in range(45, 52)])
 def test_no_funnel_result_for_unrelated_finance(text):
+    # Keep the forecast rejection. N45–51 now have an observed calculation,
+    # whose exact values and chat delivery are checked in test_w113_finance.
     with pytest.raises(ToolInputNeeded, match="explicit_parameters_required"):
-        calculate(text)
+        LeadFunnelCalculator().parse(text)
+    assert calculate(text)
 
 
 @pytest.mark.parametrize("windows,expected", [(3, "100"), (1, "33.33"), (2, "66.66"), (18, "500")],
