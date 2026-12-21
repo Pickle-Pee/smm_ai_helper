@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 
+from app.services.native_operation_markers import blocks_other_lane
 from app.config import settings
 from app.db import AsyncSessionLocal
 from app.llm.provider_retry import retry_available_at
@@ -193,7 +194,8 @@ class MarketingWorkflowService:
                     MarketingRun.user_id == user.id, MarketingRun.run_id.in_(receipts)).limit(1))
                 prior_turn = await session.scalar(select(ProjectDiscussionTurn.turn_id).where(
                     ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == key).limit(1))
-                if prior_run is not None or prior_turn is not None:
+                if (prior_run is not None or prior_turn is not None
+                        or await blocks_other_lane(session, user.id, key)):
                     raise WorkflowError("Ключ запроса уже использован для другого действия.")
                 await require_generation_reference(session, actor, reference)
                 snapshot = {"telegram_id": actor, "brand": selected.fields if selected else brand, **raw}

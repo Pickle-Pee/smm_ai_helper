@@ -82,6 +82,8 @@ class Settings(BaseSettings):
 
     OPENAI_API_KEY: str = Field(..., min_length=1)
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    NATIVE_OPERATION_MARKERS_ENABLED: bool = False
+    NATIVE_OPERATION_MARKER_KEY: SecretStr = SecretStr("")
     PROVIDER_DISPATCH_ENABLED: bool = True
     PROVIDER_DISPATCH_STATE_FILE: str = ""
     PROVIDER_SPEND_GUARD_ENABLED: bool = False

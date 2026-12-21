@@ -6,6 +6,7 @@ not grant graph execution capabilities to Telegram, legacy routes or workers.
 import ast
 
 PROJECT_COPILOT_IMPORTS = {
+    "app/services/native_operation_markers.py": {"app.marketing_copilot.api_errors.ProviderUnavailable"},
     # Investigated resultless receipts require the original identity and
     # fingerprint functions. No dispatcher or provider adapter is allowed.
     "app/services/operation_resolution.py": {

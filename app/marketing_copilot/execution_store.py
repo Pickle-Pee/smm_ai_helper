@@ -7,7 +7,7 @@ Only a NEEDS_INPUT receipt admits a revised payload (the existing clarification
 contract). Completed executions are immutable.
 """
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 import hashlib
 import json
 import uuid
@@ -16,6 +16,8 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from app.config import settings
+from app.services import native_operation_markers as markers
 from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
 from app.services.telegram_brand_selection import SelectionUnavailable
@@ -25,9 +27,9 @@ from app.web_workspace_dto import WebChatReply
 from .api_contracts import ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
-REJECTED_TYPE = "copilot_admission_rejected.v1"
+REJECTED_TYPE = markers.REJECTED_TYPE
 WORKSPACE_RECEIPT = "web_copilot_execution.v1"
-RETENTION = timedelta(days=30)
+RETENTION = markers.RECEIPT_TTL
 RESPONSE = TypeAdapter(ExecuteResponse)
 
 
@@ -95,9 +97,15 @@ class ExecutionStore:
                     ProjectSession.owner_id == owner, ProjectDiscussionTurn.request_key == payload.request_key).limit(1))
                 if used is not None:
                     raise CopilotAPIError(409, "request_conflict")
-                await session.execute(delete(MarketingRun).where(
-                    MarketingRun.workflow_type.in_((WORKFLOW_TYPE, REJECTED_TYPE)),
-                    MarketingRun.created_at < datetime.utcnow() - RETENTION))
+                tag, protected = None, False
+                if settings.NATIVE_OPERATION_MARKERS_ENABLED:
+                    if actor is None:
+                        raise CopilotAPIError(404, "not_found")
+                    now, tag, protected = await markers.prepare(session, owner, rid)
+                else:
+                    await session.execute(delete(MarketingRun).where(
+                        MarketingRun.workflow_type.in_((WORKFLOW_TYPE, REJECTED_TYPE)),
+                        MarketingRun.created_at < datetime.utcnow() - RETENTION))
                 existing = await session.get(MarketingRun, rid)
                 if existing is not None and existing.workflow_type == REJECTED_TYPE:
                     if existing.input_json != {"fingerprint": mark}:
@@ -106,7 +114,10 @@ class ExecutionStore:
                         await self._validate_admission(session, owner, payload, actor, reference)
                         raise CopilotAPIError(409, "request_conflict")
                     raise CopilotAPIError(409, "stale_context")
-                if existing is None or (existing.status == "needs_input" and existing.input_json != {"fingerprint": mark}):
+                if existing is None and protected:
+                    # Commit expired receipt cleanup, including any legacy marker.
+                    admission_error = CopilotAPIError(409, "request_conflict")
+                elif existing is None or (existing.status == "needs_input" and existing.input_json != {"fingerprint": mark}):
                     try:
                         await self._validate_admission(session, owner, payload, actor, reference)
                     except CopilotAPIError as exc:
@@ -122,9 +133,12 @@ class ExecutionStore:
                 if admission_error is None:
                     won = await session.scalar(insert(MarketingRun).values(run_id=rid, user_id=owner,
                         workflow_type=WORKFLOW_TYPE, status="running", input_json={"fingerprint": mark},
-                        state_json={"token": token, **brand}).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
+                        state_json={"token": token, **brand},
+                        **({"created_at": now} if tag is not None else {})).on_conflict_do_nothing(index_elements=[MarketingRun.run_id])
                         .returning(MarketingRun.run_id))
                     if won:
+                        if tag is not None:
+                            await markers.remember(session, owner, tag, now)
                         return token, None
                     row = await session.scalar(select(MarketingRun).where(MarketingRun.run_id == rid)
                                                .with_for_update())
@@ -135,6 +149,12 @@ class ExecutionStore:
                     if row.input_json != {"fingerprint": mark}:
                         if row.status != "needs_input":
                             raise CopilotAPIError(409, "request_conflict")
+                        if tag is not None:
+                            await markers.remember(session, owner, tag, now)
+                            # Invalid local confirmation must restore the prior
+                            # paid clarification, never release its replay fence.
+                            brand["prior_clarification"] = [row.input_json, row.state_json, row.created_at.isoformat()]
+                            row.created_at = now
                         row.input_json, row.state_json, row.status = {"fingerprint": mark}, {"token": token, **brand}, "running"
                         return token, None
                     if row.status in {"completed", "needs_input"}:
@@ -240,8 +260,9 @@ class ExecutionStore:
     async def get(self, owner, key):
         async with self.sessions() as session:
             row = await session.get(MarketingRun, self.identity(owner, key))
+            now = await markers.utc_now(session) if settings.NATIVE_OPERATION_MARKERS_ENABLED else datetime.utcnow()
             if (row is None or row.user_id != owner or row.workflow_type != WORKFLOW_TYPE
-                    or row.created_at < datetime.utcnow() - RETENTION):
+                    or row.created_at < now - RETENTION):
                 raise CopilotAPIError(404, "not_found")
             if row.status not in {"completed", "needs_input"}:
                 raise ProviderUnavailable()
@@ -250,7 +271,19 @@ class ExecutionStore:
     async def abandon_validation(self, owner, payload, token):
         """Only local confirmation validation failures occur before provider I/O."""
         async with self.sessions() as session, session.begin():
-            await session.execute(delete(MarketingRun).where(
-                MarketingRun.run_id == self.identity(owner, payload.request_key),
-                MarketingRun.user_id == owner, MarketingRun.workflow_type == WORKFLOW_TYPE,
-                MarketingRun.status == "running", MarketingRun.state_json["token"].astext == token))
+            rid = self.identity(owner, payload.request_key)
+            await session.scalar(select(User.id).where(User.id == owner).with_for_update())
+            row = await session.scalar(select(MarketingRun).where(
+                MarketingRun.run_id == rid, MarketingRun.user_id == owner, MarketingRun.workflow_type == WORKFLOW_TYPE,
+                MarketingRun.status == "running", MarketingRun.state_json["token"].astext == token).with_for_update())
+            if row is None:
+                return
+            prior = row.state_json.get("prior_clarification")
+            if prior is not None:
+                row.input_json, row.state_json, created = prior
+                row.created_at = datetime.fromisoformat(created)
+                row.status = "needs_input"
+                return
+            if settings.NATIVE_OPERATION_MARKERS_ENABLED:
+                await markers.forget(session, owner, rid)
+            await session.delete(row)
