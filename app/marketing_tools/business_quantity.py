@@ -42,6 +42,14 @@ _CURRENCIES = {
     "aed": "AED", "د.إ": "AED", "дирхамов оаэ": "AED",
 }
 _CURRENCY = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, reverse=True))
+_DENOMINATION = re.compile(rf"(?<![^\W\d_])(?:{_CURRENCY})(?![^\W\d_])")
+
+
+def currency_mentions(text):
+    """Recognize even unparsed units for conflict checks, never infer an amount."""
+    return {_CURRENCIES[m[0]] for m in _DENOMINATION.finditer(_normalized(text))}
+
+
 _QUALIFIER = r"(?:не более|не больше|максимум|до|at most|up to|max(?:imum)?|no more than) "
 _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
 _WEEK_ADJECTIVE = re.compile(

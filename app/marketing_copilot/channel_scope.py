@@ -56,8 +56,8 @@ _COORDINATION = re.compile(
 )
 _TOPIC = re.compile(r"\b(?:о|об|про|about|regarding)\s+", re.I)
 _NEW_ARM = re.compile(
-    rf"(?:[;:]|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
-    rf"(?:(?:\w+\s+){{0,4}}(?:[—–-]\s*)?{_LOCATION}\s+)?$)", re.I,
+    rf"(?:[;:—–]|\b(?:дубль|копи[яю]|дубликат|плюс|copy|duplicate|plus)\b|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
+    rf"(?:(?:\w+\s+)*(?:[—–-]\s*)?{_LOCATION}\s+)?$)", re.I,
 )
 _TOPIC_PAIR = re.compile(
     rf"и\s+\w+(?:ах|ях|ении|ании)\s+{_LOCATION}\s+$", re.I,

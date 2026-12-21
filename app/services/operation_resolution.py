@@ -34,7 +34,8 @@ async def _charges(db, scope):
     ).order_by(WorkspaceProviderUsage.call_id).with_for_update().execution_options(populate_existing=True))
     for call in calls:
         if (call.user_id != scope.owner_id or call.project_id != scope.project_id or call.org_id != scope.org_id
-                or call.kind != "text" or call.origin_channel != "web" or call.finished_at is None):
+                or call.kind != "text" or call.origin_channel != "web" or call.finished_at is None
+                or call.image_outputs is not None):
             raise InvestigationRequired()
         cost = await db.get(ProviderSpendReservation, UUID(call.call_id), with_for_update=True, populate_existing=True)
         if (cost is None or cost.call_id.hex != call.call_id or cost.kind != call.kind
@@ -44,14 +45,19 @@ async def _charges(db, scope):
         if cost.charged_microusd:
             observation = {"usage": {"input_tokens": call.input_tokens, "output_tokens": call.output_tokens}}
             if (call.state not in {"success", "rejected"} or call.http_status != 200
+                    or (call.cached_input_tokens is not None and (
+                        call.input_tokens is None or not 0 <= call.cached_input_tokens <= call.input_tokens))
                     or not cost.input_rate or not cost.output_rate
                     or _observed_charge(cost, call.http_status, observation, True) != cost.charged_microusd):
                 raise InvestigationRequired()
-        elif call.state != "not_sent" or call.http_status is not None:
+        elif call.state != "not_sent" or any(value is not None for value in (
+            call.http_status, call.actual_model, call.input_tokens, call.output_tokens, call.cached_input_tokens,
+        )):
             raise InvestigationRequired()
         charges[call.call_id] = cost.charged_microusd
         evidence.append((call.call_id, call.state, cost.model, cost.max_microusd, cost.charged_microusd,
-                         call.input_tokens, call.output_tokens, cost.input_rate, cost.output_rate))
+                         call.input_tokens, call.output_tokens, call.cached_input_tokens, call.actual_model,
+                         cost.input_rate, cost.output_rate))
     if not charges:
         # Missing hooks or records cannot prove there was no dispatch.
         raise InvestigationRequired()

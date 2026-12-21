@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 import re
 
+from .business_quantity import currency_mentions
+
 
 class ObservationsNeeded(ValueError):
     def __init__(self, field):
@@ -144,6 +146,9 @@ def _stages(text):
 def _cost_rows(text, places):
     # A separate spend requires its own clause, unit and denominator. Never sum currencies.
     parts = re.split(r"(?<!\bруб)[.!?;\n](?![0-9])", text, flags=re.I)
+    if any(currency_mentions(_MONEY.sub(" ", part)) for part in parts):
+        # A second unit outside our numeric grammar cannot be dropped.
+        raise ObservationsNeeded("observed_spend")
     groups = [part for part in parts if _MONEY.search(part)]
     if not groups:
         raise ObservationsNeeded("observed_spend")

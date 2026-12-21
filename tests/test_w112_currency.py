@@ -131,3 +131,20 @@ def test_observed_cost_does_not_ignore_other_currency_or_guess_decimal_separator
 def test_observed_cost_preserves_denomination(quantity, unit):
     result = observed_metrics(f"CPL: расходы {quantity}, 10 лидов.")
     assert result.rows[0][1] == f"1200,4/10 = 120,04 {unit}"
+
+
+@pytest.mark.parametrize("text,quote", [
+    ("Бюджет 375 GBP,200 USD.", "200 USD"),
+    ("Бюджет 375 GBP, 200 USD, 5 часов в неделю.", "200 USD"),
+    ("Бюджет 375 GBP и 200 USD на 4 недели.", "375 GBP"),
+])
+def test_mixed_budget_with_additional_constraints(text, quote):
+    result = _resolve(text, quote)
+    assert result.resources.budget is None
+    assert "375 GBP" in result.questions[0] and "200 USD" in result.questions[0]
+
+
+@pytest.mark.parametrize("spend", ["$375+£250", "375 GBP и 200 тенге"])
+def test_unparsed_spend_cannot_disappear(spend):
+    with pytest.raises(ObservationsNeeded):
+        observed_metrics(f"CPL: расходы {spend}, 10 лидов.")

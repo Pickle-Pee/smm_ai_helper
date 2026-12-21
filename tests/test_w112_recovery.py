@@ -131,6 +131,17 @@ def test_profile_b_investigation(mvp_database, tmp_path, monkeypatch, rejected):
                 await db.flush()
                 with pytest.raises(InvestigationRequired):
                     await resolve_investigated(db, uid, mid, stopped=True, reconciled_microusd={call.hex: 42})
+            async with mvp_database() as db:
+                usage = await db.get(WorkspaceProviderUsage, call.hex)
+                cost = await db.get(ProviderSpendReservation, call)
+                usage.state, usage.http_status, cost.charged_microusd = "not_sent", None, 0
+                await db.flush()
+                with pytest.raises(InvestigationRequired):
+                    await resolve_investigated(db, uid, mid, stopped=True, reconciled_microusd={call.hex: 0})
+                usage.input_tokens = usage.output_tokens = None
+                await db.flush()
+                assert await resolve_investigated(db, uid, mid, stopped=True, reconciled_microusd={call.hex: 0})
+                await db.rollback()
             for invalid in (dict(stopped=False), dict(owner=uid + 1), dict(amount=0)):
                 with pytest.raises(InvestigationRequired):
                     await close(**invalid)

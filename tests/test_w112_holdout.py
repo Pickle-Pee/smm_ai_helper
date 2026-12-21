@@ -79,6 +79,9 @@ def test_reproduction(text, blocked):
     ("Опубликуйте в Telegram пост о рекламе и завтра в ВК.", True),
     ("Опубликуйте пост про рекламу в Telegram в ВК.", True),
     ("Publish a story about how to use VK.", True),
-], ids=[f"review{i}" for i in range(1, 18)])
+    ("Опубликуйте в Telegram пост о скидках — дубль в ВК.", True),
+    ("Опубликуйте в Telegram пост о скидках плюс копию в ВК.", True),
+    ("Опубликуйте в Telegram пост о распродаже, затем его точную копию утром в ВК.", True),
+], ids=[f"review{i}" for i in range(1, 21)])
 def test_review_contrasts(text, blocked):
     assert outside_channels(text, SCOPE) is blocked

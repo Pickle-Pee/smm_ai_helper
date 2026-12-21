@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from app.marketing_tools.actual_funnel import metric_number
-from app.marketing_tools.business_quantity import parse_resource_quantity
+from app.marketing_tools.business_quantity import currency_mentions, parse_resource_quantity
 from app.marketing_tools.strategy_resources import StrategyResources, operating_resource_report, strategy_schedule_terms
 
 from .contracts import CopilotContractError, _StrictContract
@@ -84,18 +84,25 @@ _BUDGET_STATEMENT = re.compile(
 )
 
 
-def _literal_budgets(message, history_ranges):
+def _literal_budgets(message, history_ranges, missing):
     """Cross-check a self-contained budget declaration even if a quote was omitted."""
     for match in _BUDGET_STATEMENT.finditer(message):
         if any(match.start("amounts") < end and start < match.end() for start, end in history_ranges):
             continue
-        parts = re.split(r"\s+(?:и|или|либо|плюс|and|or|plus)\s+|\s*[+/]\s*|,(?![0-9])\s*",
-                         match["amounts"], flags=re.I)
-        if len(parts) > 4 or any(len(part) > 88 for part in parts):
+        declaration = match["amounts"]
+        mixed = len(currency_mentions(declaration)) > 1
+        if mixed:
+            # Even a partially parsed list cannot authorize one currency.
+            missing.add("budget")
+        parts = re.split(r"\s+(?:и|или|либо|плюс|and|or|plus)\s+|\s*[+/]\s*|(?<!\d),\s*|,(?!\d)\s*",
+                         declaration, flags=re.I)
+        if len(parts) > 8:
             continue
-        amounts = [parse_resource_quantity("budget", part) for part in parts]
-        if all(amounts):
-            yield from amounts
+        if mixed:
+            parts = [_BUDGET_PERIOD.sub("", part) for part in parts]
+        amounts = [parse_resource_quantity("budget", part) if len(part) <= 88 else None for part in parts]
+        if mixed or all(amounts):
+            yield from (amount for amount in amounts if amount is not None)
 
 
 def _complete_budget_span(message, left, right):
@@ -307,7 +314,7 @@ class StrategyEvidence(_StrictContract):
                     missing.remove(field)
                     resolved.add(literal)
             if field == "budget":
-                resolved.update((amount, "") for amount in _literal_budgets(message, history_ranges))
+                resolved.update((amount, "") for amount in _literal_budgets(message, history_ranges, missing))
                 if len(resolved) <= 4 and len({value[1] for value, _ in resolved if value[1]}) > 1:
                     budget_options = tuple(sorted(
                         f"{metric_number(amount)} {unit} {period}".strip()
