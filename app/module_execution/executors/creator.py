@@ -219,10 +219,10 @@ guarantees. Do not promise platform-specific current compliance without evidence
                 raise ValueError("Textual brief must preserve the requested aspect ratio")
         if requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
-            sources = self._audience_sources(scoped_facts(request))
+            sources = {" ".join(s.split()).rstrip(".") for s in self._audience_sources(scoped_facts(request))}
             for variant in variants:
-                prefix = re.match(r'^[«„“"]([^»”"\n]+)[»”"]\s*[—–:-]', variant)
-                if prefix and prefix[1].strip().casefold() in sources:
+                prefix = re.match(r'^[«„“"]([^»”“"\n]+)[»”“"]\s*[—–:-]', variant)
+                if prefix and " ".join(prefix[1].casefold().split()).rstrip(".") in sources:
                     raise ValueError("Internal audience label in public copy")
             window = _visit_window(request)
             if window and any(window not in _WINDOW.findall(item) for item in variants):

@@ -71,6 +71,7 @@ def _brief_limits(context, message, limits):
               and fact.source == "CURRENT_REQUEST:Authenticated request business input; not independently verified"
               and isinstance(fact.value, str)}
     lines = []
+    prior = limits[-1] + " " if len(limits) == 4 else ""
     for label, key in (("География", "geography"), ("Цель", "business_goal"), ("Ограничения", "economics")):
         values = re.findall(rf"^{label}:[ \t]*(.*)$", message, re.M | re.I)
         if len(values) != 1 or key not in fields:
@@ -85,12 +86,14 @@ def _brief_limits(context, message, limits):
                 continue
         elif fields[key] != value:
             continue
-        lines.append(f"{label}: {value}")
+        # Do not let a long field displace complete shorter fields or
+        # any previously calculated operating limits.
+        line = f"{label}: {value}"
+        if len(prior + "Из брифа. " + " ".join((*lines, line))) <= 800:
+            lines.append(line)
     if not lines:
         return limits
-    prior = limits[-1] + " " if len(limits) == 4 else ""
-    report = prior + "Из брифа. " + " ".join(lines)
-    return (*limits[:3], report) if len(report) <= 800 else limits
+    return (*limits[:3], prior + "Из брифа. " + " ".join(lines))
 
 
 class OrchestratorAdapter:

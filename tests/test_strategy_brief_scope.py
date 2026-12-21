@@ -37,3 +37,16 @@ def test_strategy_brief_preserves_confirmed_scope_without_relabeling_targets_as_
                      "Цель: Заполнить 8 мест.\nЦель: Заполнить 3 места."):
         proposal, _ = adapter.adapt(decision, context, message=conflict)
         assert not proposal.resource_limits
+
+
+def test_full_report_keeps_computed_limits_and_only_whole_fields_that_fit():
+    from app.marketing_copilot.orchestrator_adapter import _brief_limits
+
+    limits = ("a", "b", "c", "x" * 740)
+    goal = "Весь бриф " * 20
+    context = ContextResolver().resolve(current_request=(
+        entry("geography", "Тула"), entry("business_goal", goal.strip()),
+    ))
+    lines = _brief_limits(context, f"География: Тула\nЦель: {goal}", limits)
+    assert lines[:3] == limits[:3] and lines[3].startswith(limits[3])
+    assert len(lines[3]) <= 800 and "Тула" in lines[3] and "Весь бриф" not in lines[3]

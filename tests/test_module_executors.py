@@ -818,17 +818,19 @@ def test_distinct_ads_bind_exact_audience_choices_before_generation(target, name
             dispatch(req, model)
 
 
-@pytest.mark.parametrize("leak", [False, True])
+@pytest.mark.parametrize("leak", [False, True, "alternate"])
 def test_creator_keeps_quoted_targeting_label_out_of_public_variants(leak):
     from app.marketing_orchestrator.strategy import POST_VARIANT_COUNT
 
     audience = "Жители района рядом с мастерской, которым удобно приезжать вечером"
     facts = (fact("business_goal", "Запись"), fact("product", "Ремонт обуви"),
-             fact("target_or_target_hypothesis", audience), fact("message", "Запишитесь"),
+             fact("target_or_target_hypothesis", audience + "."), fact("message", "Запишитесь"),
              fact("asset_format", "text_post"), fact(POST_VARIANT_COUNT, 2))
 
     def copy(result, data):
         lead = f"«{audience}» — " if leak else ""
+        if leak == "alternate":
+            lead = f"„{audience}“: "
         result["post"] = {"headline": "Ремонт обуви", "cta": "Напишите нам.",
                           "body": ["Живёте рядом? Уточните время ремонта.", lead + "Удобно вечером? Давайте обсудим."]}
 
