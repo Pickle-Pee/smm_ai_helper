@@ -233,6 +233,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     request_started = False
     usage_started = False
     finish_spend = None
+    reservation = None
     try:
         if hooks:
             # The durable reservation can outlive a Web brand grant.
@@ -243,12 +244,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         if live_staging_enabled():
             request = client.build_request("POST", url, headers=headers, json=payload)
             reservation = await reserve_staging_post(url, payload, len(request.content), output_budget=output_budget)
-            await check_provider_admission()
             log_staging_post(request, reservation)
             request_started = True
             response = await client.send(request)
             outcome = "success" if response.is_success else "http_error"
-            await record_staging_response(response, reservation)
         else:
             if monetary_guard.required():
                 finish_spend = await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
@@ -273,6 +272,9 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                 # Malformed provider data must not escape the bounded diagnostics contract.
                 reason = ModelResponseFailureReason.INVALID_ENVELOPE
                 outcome = "rejected"
+        if reservation is not None:
+            # Preserve the observed envelope and counters even on cancellation.
+            await record_staging_response(response, reservation)
         if hooks:
             # Establish the provider failure before saving diagnostics so a
             # receipt outage cannot replace the original HTTP/envelope error.
@@ -286,7 +288,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         raise
     except asyncio.CancelledError as exc:
         primary_error = exc
-        outcome = cancellation_outcome()
+        if response is None:
+            outcome = cancellation_outcome()
         raise
     except BaseException as exc:
         primary_error = exc
