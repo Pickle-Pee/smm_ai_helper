@@ -18,7 +18,11 @@ class ObservedMetrics:
 _COUNT = r"(?:[0-9]{1,3}(?: [0-9]{3}){1,4}|[0-9]{1,15})"
 _AMOUNT = rf"{_COUNT}(?:[.,][0-9]{{1,8}})?"
 _START = r"(?<![\w+−–—-])(?<![0-9][., ])"
-_MONEY = re.compile(_START + rf"({_AMOUNT})\s*(₽|руб(?:лей|ля|ль)?\b|RUB\b|USD\b|EUR\b|€|\$|GBP\b|£|KZT\b|₸)", re.I)
+_MONEY_UNIT = r"(?:₽|руб(?:лей|ля|ль)?|RUB|USD|US\$|EUR|€|\$|GBP|£|KZT|₸|BYN|Br|AED)"
+_MONEY_AMOUNT = (r"(?:[0-9]{1,3}(?:,[0-9]{3}){1,4}\.[0-9]{1,8}|[0-9]{1,3}(?:\.[0-9]{3}){1,4},[0-9]{1,8}"
+                 rf"|[0-9]{{1,3}}(?:[’'][0-9]{{3}}){{1,4}}(?:[.,][0-9]{{1,8}})?|{_AMOUNT})")
+_MONEY = re.compile(_START + rf"({_MONEY_AMOUNT})\s*({_MONEY_UNIT})(?!\w)", re.I)
+_PREFIX_MONEY = re.compile(_START + rf"({_MONEY_UNIT})\s*({_MONEY_AMOUNT})(?!\w|[., ][0-9])", re.I)
 _RATIO = re.compile(_START + rf"({_COUNT})(?:\s+([а-яёa-z]+))?\s+(?:из|out of)\s+({_COUNT})(?![\w-]|[., ][0-9])", re.I)
 _UNITS = {
     "посетители": r"посетител\w*", "обращения": r"обращени\w*",
@@ -76,6 +80,16 @@ _PERCENTAGE_POINTS = re.compile(r"\b(?:процентн\w* пункт\w*|percent
 
 def _number(value):
     return Decimal(value.replace(" ", "").replace(",", "."))
+
+
+def _observed_spend(amount):
+    # Observed costs allow fractional cents. A single separator before three
+    # digits may be either a grouping mark or a decimal point.
+    if re.fullmatch(r"[1-9][0-9]{0,2}[.,][0-9]{3}", amount):
+        raise ObservationsNeeded("observed_spend")
+    if "," in amount and "." in amount:
+        amount = amount.replace("," if amount.rindex(".") > amount.rindex(",") else ".", "")
+    return _number(amount.replace("’", "").replace("'", ""))
 
 
 def _fmt(number):
@@ -175,7 +189,7 @@ def _cost_rows(text, places):
             label = prefix + " · "
         for key, value in stages:
             if key in wanted:
-                yield label + _COST_NAMES[key], equation(_number(amount), value, currency, places)
+                yield label + _COST_NAMES[key], equation(_observed_spend(amount), value, currency, places)
 
 
 def _conversion_rows(text, places):
@@ -234,6 +248,9 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
     _, boundary, latest = text.rpartition("\n\nУточнение пользователя:\n")
     if boundary and re.search(r"\bвместо (?:стратегии|плана)\b", latest, re.I):
         text = latest
+    # Normalize before splitting clauses or looking for counts. Otherwise a
+    # prefix amount can disappear from a mixed spend or become a stage count.
+    text = _PREFIX_MONEY.sub(r"\2 \1", text.replace("د.إ", "AED"))
     conversion = _CONVERSION.search(text)
     divisions = list(_DIVISION.finditer(text))
     cost = _COST.search(text) or (divisions and _REQUESTED_ACTION.search(text))

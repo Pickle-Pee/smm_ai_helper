@@ -226,6 +226,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     started = time.monotonic()
     response = None
     data = None
+    checked_text = None
     reason = None
     primary_error = None
     outcome = "transport_error"
@@ -262,7 +263,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             outcome = "http_error"
         else:
             try:
-                _single_attempt_output(data)
+                checked_text = _single_attempt_output(data)
                 outcome = "success"
             except ModelResponseError as exc:
                 reason = exc.reason
@@ -349,10 +350,13 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             "unknown" if response is None else "reported_zero" if all(s == "reported_zero" for s in states)
             else "reported" if all(s in {"reported", "reported_zero"} for s in states)
             else "missing" if all(s == "missing" for s in states) else "unknown")
+        # A synchronous log sink can block. On a checkpointed success put
+        # the existing durable writes first, without changing billing order.
+        checkpoint_success = hooks is not None and len(hooks) == 3 and outcome == "success"
         if reason is not None:
             _log_response_rejection(reason, payload["model"], payload["max_output_tokens"], data,
                                     request_id=request_id, payload=payload, telemetry=fields)
-        else:
+        elif not checkpoint_success:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
         sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
@@ -371,8 +375,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                         primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
                     if response is not None and response.status_code == 429:
                         receipt["retry_after"] = response.headers.get("Retry-After")
-                    if len(hooks) == 3 and outcome == "success":
-                        await hooks[1](receipt, _single_attempt_output(data), payload)
+                    if checkpoint_success:
+                        await hooks[1](receipt, checked_text, payload)
                     else:
                         await hooks[1](receipt)
                 except Exception as diagnostic_error:
@@ -386,7 +390,11 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                     # remains conservative and the workflow owner decides recovery.
 
         if finish_spend is not None or usage_started or hooks:
-            await complete_before_cancel(record_receipts())
+            try:
+                await complete_before_cancel(record_receipts())
+            finally:
+                if checkpoint_success:
+                    _log_provider_event(fields)
 
 
 def _extract_output_text(data: Dict[str, Any]) -> str:

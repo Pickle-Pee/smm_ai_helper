@@ -21,6 +21,16 @@ async def complete_before_cancel(write):
         raise
 
 
+async def retry_fenced_write(write, *args, **kwargs):
+    """Retry a DB-only, owner-checked transaction inside an existing cancellation shield."""
+    try:
+        return await write(*args, **kwargs)
+    except DBAPIError as error:
+        if not error.connection_invalidated and not isinstance(error, (OperationalError, InterfaceError)):
+            raise
+    return await write(*args, **kwargs)
+
+
 def fenced_result_write(write):
     """Only for DB-only writes rechecking the durable owner under lock.
 
@@ -29,14 +39,6 @@ def fenced_result_write(write):
     """
     @wraps(write)
     async def wrapped(*args, **kwargs):
-        async def persist():
-            try:
-                return await write(*args, **kwargs)
-            except DBAPIError as error:
-                if not error.connection_invalidated and not isinstance(error, (OperationalError, InterfaceError)):
-                    raise
-            return await write(*args, **kwargs)
-
-        return await complete_before_cancel(persist())
+        return await complete_before_cancel(retry_fenced_write(write, *args, **kwargs))
 
     return wrapped

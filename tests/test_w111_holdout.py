@@ -93,7 +93,6 @@ def test_H27_market_route_and_evidence():
     assert not market_request("Проведи анализ конкурентов проката в Риге.")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="GBP is outside StrategyScheduleTerms v1")
 def test_H28_production_and_budget():
     text = "Бюджет 375 GBP. Лимит выпуска 11 изделий в неделю."
     resolved = StrategyEvidence(budget=(ResourceQuote(source=text, quantity="375 GBP"),)).resolve(text, None)

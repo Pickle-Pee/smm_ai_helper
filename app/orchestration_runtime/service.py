@@ -16,7 +16,7 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
-from app.services.result_commit import fenced_result_write
+from app.services.result_commit import fenced_result_write, retry_fenced_write
 from app.module_execution.executors.rejections import positioning_rejection, rejection
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
@@ -414,8 +414,16 @@ class GraphExecutionService:
             await self._provider_receipt(item, fields, finished=False, operation=operation)
 
         async def after(fields, text=None, payload=None):
-            await self._provider_receipt(item, fields, finished=True, operation=operation,
-                                         response_text=text, payload=payload)
+            async def persist():
+                await self._provider_receipt(item, fields, finished=True, operation=operation,
+                                             response_text=text, payload=payload)
+
+            if checkpointed and fields["outcome"] == "success":
+                # The transport already drains receipts on cancellation. Retry
+                # only this transaction, never settlement or external work.
+                await retry_fenced_write(persist)
+            else:
+                await persist()
 
         if not checkpointed:
             return before, after
@@ -465,20 +473,27 @@ class GraphExecutionService:
                     raise RetryGovernanceError("verification_checkpoint_not_ready")
                 receipt["operation"] = operation
             policy = run.input_json["responses_retry"]
-            updated = complete(policy, receipt) if finished else reserve(policy, receipt)
             if checkpointed and finished and receipt["outcome"] == "success":
                 if type(response_text) is not str or not 0 < len(response_text) <= 131072 or payload is None:
                     raise RetryGovernanceError("invalid_checkpoint_response")
+                key = "verification" if operation else "generation"
+                saved = {
+                    "request_fingerprint": fingerprint(payload), "text": response_text,
+                    "receipt": receipt, "plan_revision": item.plan_revision,
+                }
+                if row is not None and key in row.checkpoint:
+                    # COMMIT may have succeeded before disconnect. Acknowledge
+                    # only an exact, atomic pair under the same active lease.
+                    if row.checkpoint[key] == saved and receipt in policy["calls"]:
+                        return
+                    raise RetryGovernanceError("checkpoint_receipt_conflict")
                 if row is None:
                     row = PositioningVerification(job_id=item.job_id, state="draft_persisted",
                                                   checkpoint={}, updated_at=self.clock())
                     session.add(row)
-                key = "verification" if operation else "generation"
-                row.checkpoint = bounded({**row.checkpoint, key: {
-                    "request_fingerprint": fingerprint(payload), "text": response_text,
-                    "receipt": receipt, "plan_revision": item.plan_revision,
-                }})
+                row.checkpoint = bounded({**row.checkpoint, key: saved})
                 row.updated_at = self.clock()
+            updated = complete(policy, receipt) if finished else reserve(policy, receipt)
             run.input_json = {**run.input_json, "responses_retry": updated}
 
     async def verification_draft(self, item, result, evidence):
