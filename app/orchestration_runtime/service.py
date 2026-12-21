@@ -14,6 +14,7 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
+from app.services.result_commit import fenced_result_write
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
@@ -393,6 +394,13 @@ class GraphExecutionService:
             run, job, _ = active
             checkpointed = self._verification_required(run, job)
             if "responses_retry" not in run.input_json:
+                # A replacement has no durable evidence that the prior claim
+                # stopped before POST. Local work can still run without HTTP.
+                if item.attempt > 1:
+                    async def deny_repost(*_):
+                        raise RetryGovernanceError("legacy_attempt_without_receipt")
+
+                    return deny_repost, deny_repost
                 return None
         if verification and not checkpointed:
             raise RetryGovernanceError("verification_not_enabled")
@@ -564,7 +572,14 @@ class GraphExecutionService:
             return node.binding, request
 
     async def finish(self, item, result, quality):
-        wake = []
+        wake = await self._commit_result(item, result, quality)
+        if wake is False:
+            return False
+        await self._wake(wake)
+        return True
+
+    @fenced_result_write
+    async def _commit_result(self, item, result, quality):
         async with self.sessions() as session, session.begin():
             await end_attempt(session, item.job_id, item.claim_token)
             active = await self._active(session, item)
@@ -603,9 +618,7 @@ class GraphExecutionService:
                 result_json={"artifact_key": key, "artifact_fingerprint": fingerprint(raw), "schema_version": ARTIFACT_SCHEMA})
             lease.claim_token = lease.lease_until = None
             await session.flush()
-            wake = await self._advance_locked(session, run)
-        await self._wake(wake)
-        return True
+            return await self._advance_locked(session, run)
 
     async def _terminal(self, session, run, job, lease, code, *, blocked=False, reasons=()):
         if self._verification_required(run, job):

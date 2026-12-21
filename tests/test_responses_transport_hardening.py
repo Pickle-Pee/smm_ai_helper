@@ -156,7 +156,7 @@ def test_gpt4_structured_wire_omits_unsupported_reasoning(monkeypatch, model):
     ([], ModelResponseFailureReason.INVALID_ENVELOPE),
 ])
 def test_every_attempt_rejects_incomplete_refusal_and_invalid_envelope(monkeypatch, caplog, attempt, body, reason):
-    responses = [httpx.Response(503, json={})] * (attempt - 1) + [httpx.Response(200, json=body)]
+    responses = [httpx.Response(429, json={})] * (attempt - 1) + [httpx.Response(200, json=body)]
     requests, clients = install(monkeypatch, *responses)
     with pytest.raises(ModelResponseError) as caught:
         call(response_format=FORMAT)
@@ -192,7 +192,7 @@ def test_http_400_logs_unknown_error_fields_without_provider_content(monkeypatch
 
 @pytest.mark.parametrize("retries,expected", [(0, 1), (1, 2), (2, 3), (100, 3), (-1, 1)])
 def test_each_post_and_total_send_budget_are_bounded(monkeypatch, caplog, retries, expected):
-    requests, _ = install(monkeypatch, *[httpx.Response(503, json={}) for _ in range(expected)])
+    requests, _ = install(monkeypatch, *[httpx.Response(429, json={}) for _ in range(expected)])
     monkeypatch.setattr(settings, "HTTP_RETRIES", retries)
     with pytest.raises(httpx.HTTPStatusError):
         call(max_output_tokens=999999, response_format=FORMAT)
@@ -207,7 +207,7 @@ def test_each_post_and_total_send_budget_are_bounded(monkeypatch, caplog, retrie
 @pytest.mark.parametrize("retries,expected", [(0, 1), (1, 2), (100, 3)])
 def test_temperature_compatibility_consumes_the_same_budget(monkeypatch, caplog, retries, expected):
     replies = [httpx.Response(400, json={"error": {"param": "temperature", "code": "unsupported_value"}})]
-    replies += [httpx.Response(503, json={}) for _ in range(expected - 1)]
+    replies += [httpx.Response(429, json={}) for _ in range(expected - 1)]
     requests, _ = install(monkeypatch, *replies)
     monkeypatch.setattr(settings, "HTTP_RETRIES", retries)
     with pytest.raises(httpx.HTTPStatusError):
@@ -223,7 +223,7 @@ def test_two_responses_preserve_separate_usage_receipts(monkeypatch, caplog):
     first = {"input_tokens": 11, "output_tokens": 20, "total_tokens": 31}
     second = {"input_tokens": 13, "output_tokens": 7, "total_tokens": 20}
     requests, _ = install(monkeypatch,
-        httpx.Response(503, json={"usage": first}, headers={"x-request-id": "req_first"}),
+        httpx.Response(429, json={"usage": first}, headers={"x-request-id": "req_first"}),
         httpx.Response(200, json=completed(usage=second, id="resp_second"), headers={"x-request-id": "req_second"}))
     assert call(response_format=FORMAT)[1] == second
     records = receipts(caplog)
@@ -255,7 +255,7 @@ def test_missing_usage_is_never_reported_as_zero(monkeypatch, caplog, extra, sta
     httpx.RemoteProtocolError("PRIVATE_LOST_RESPONSE"), TimeoutError("PRIVATE_TIMEOUT")])
 @pytest.mark.parametrize("attempt", [1, 2])
 def test_unknown_outcome_never_reposts(monkeypatch, caplog, error, attempt):
-    replies = [httpx.Response(503, json={})] * (attempt - 1) + [error]
+    replies = [httpx.Response(429, json={})] * (attempt - 1) + [error]
     requests, clients = install(monkeypatch, *replies)
     with pytest.raises(type(error)):
         call(response_format=FORMAT)

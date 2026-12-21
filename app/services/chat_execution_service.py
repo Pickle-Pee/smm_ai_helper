@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
+from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
 from app.schemas import ChatMessageResponse
 from app.marketing_copilot.api_contracts import StrictDTO
@@ -129,6 +130,7 @@ class ChatExecutionService:
             except (ValidationError, KeyError, TypeError, ValueError):
                 raise ProviderUnavailable() from None
 
+    @fenced_result_write
     async def _finish(self, actor, request_key, owner, token, mark, response=None):
         async with self.sessions() as db, db.begin():
             row = await db.scalar(select(MarketingRun).where(

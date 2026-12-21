@@ -14,6 +14,7 @@ from app.marketing_copilot.api_contracts import StrictDTO
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingArtifact, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
 from app.llm.provider_admission import check_provider_admission
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
@@ -261,6 +262,7 @@ class ProjectContextService:
             await db.flush()
             return thread, turn, False, selected
 
+    @fenced_result_write
     async def _finish(self, turn_id, reply):
         async with self.sessions() as db, db.begin():
             turn = await db.scalar(select(ProjectDiscussionTurn).where(
