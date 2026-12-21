@@ -393,13 +393,13 @@ class GraphExecutionService:
             active = await self._active(session, item)
             if active is None:
                 raise RetryGovernanceError("inactive_graph_attempt")
-            run, job, _ = active
+            run, job, lease = active
             checkpointed = self._verification_required(run, job)
             if "responses_retry" not in run.input_json:
                 # A replacement has no durable evidence that the prior claim
                 # stopped before POST. Local work can still run without HTTP.
                 retry = run.input_json.get("legacy_safe_retry", {}).get(item.job_id)
-                if item.attempt > 1 and retry != item.attempt:
+                if lease.attempts > 1 and retry != lease.attempts:
                     async def deny_repost(*_):
                         raise RetryGovernanceError("legacy_attempt_without_receipt")
 
@@ -530,10 +530,14 @@ class GraphExecutionService:
                 safe, reason = decision(exc)
                 if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                     safe, reason = True, "retry_before_send"
-                if not legacy_retryable or not safe or lease.attempts >= self.max_attempts:
+                if not legacy_retryable or not safe:
                     return False, "legacy_stop"
+                if lease.attempts >= self.max_attempts:
+                    # fail() enforces the cap. Preserve provider_transient
+                    # classification without authorizing another claim.
+                    return True, "stop_retry_exhausted"
                 run.input_json = {**run.input_json, "legacy_safe_retry": {
-                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: item.attempt + 1,
+                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: lease.attempts + 1,
                 }}
                 return True, reason
             retryable, reason = decision(exc)
