@@ -146,7 +146,7 @@ def _stages(text):
 def _cost_rows(text, places):
     # A separate spend requires its own clause, unit and denominator. Never sum currencies.
     parts = re.split(r"(?<!\bруб)[.!?;\n](?![0-9])", text, flags=re.I)
-    if any(currency_mentions(_MONEY.sub(" ", part)) for part in parts):
+    if any(currency_mentions(_MONEY.sub(" ", part), beside_number=True) for part in parts):
         # A second unit outside our numeric grammar cannot be dropped.
         raise ObservationsNeeded("observed_spend")
     groups = [part for part in parts if _MONEY.search(part)]

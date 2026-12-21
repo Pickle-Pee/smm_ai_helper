@@ -45,9 +45,14 @@ _CURRENCY = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, re
 _DENOMINATION = re.compile(rf"(?<![^\W\d_])(?:{_CURRENCY})(?![^\W\d_])")
 
 
-def currency_mentions(text):
+def currency_mentions(text, *, beside_number=False):
     """Recognize even unparsed units for conflict checks, never infer an amount."""
-    return {_CURRENCIES[m[0]] for m in _DENOMINATION.finditer(_normalized(text))}
+    text = _normalized(text)
+    return {
+        _CURRENCIES[m[0]] for m in _DENOMINATION.finditer(text)
+        if not beside_number or re.search(r"\d ?$", text[max(0, m.start()-2):m.start()])
+        or re.match(r" ?\d", text[m.end():m.end()+2])
+    }
 
 
 _QUALIFIER = r"(?:не более|не больше|максимум|до|at most|up to|max(?:imum)?|no more than) "
