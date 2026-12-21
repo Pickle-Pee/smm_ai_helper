@@ -6,6 +6,11 @@ not grant graph execution capabilities to Telegram, legacy routes or workers.
 import ast
 
 PROJECT_COPILOT_IMPORTS = {
+    # Investigated resultless receipts require the original identity and
+    # fingerprint functions. No dispatcher or provider adapter is allowed.
+    "app/services/operation_resolution.py": {
+        "app.marketing_copilot.execution_store.ExecutionStore", "app.marketing_copilot.execution_store.fingerprint",
+        "app.marketing_copilot.execution_store.WORKSPACE_RECEIPT", "app.marketing_copilot.service.identity"},
     "app/web_workspace_dto.py": {
         "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.Confirmation",
         "app.marketing_copilot.api_contracts.MarketSource", "app.marketing_copilot.api_contracts.StrictDTO",

@@ -157,6 +157,9 @@ class OrchestratorAdapter:
                 # strategist to choose paid uses or create paid stages.
                 requirements = tuple(kind for kind in requirements if kind != "budget_allocation")
                 constraints += ("Платное продвижение исключено. Используйте только бесплатные действия.",)
+            elif strategy_evidence.resources.unsupported_schedule_currency:
+                requirements = tuple(kind for kind in requirements if kind != "budget_allocation")
+                constraints += ("Сохраните исходный бюджет. Не распределяйте суммы и не меняйте валюту.",)
             excerpts = tuple(dict.fromkeys(item.source for item in strategy_evidence.deliverables))
             if excerpts:
                 requested_output += "\nExplicit user deliverables:\n" + "\n".join(excerpts)

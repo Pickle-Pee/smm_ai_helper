@@ -5,6 +5,10 @@ import re
 
 from .actual_funnel import historical_booking_basis, metric_number
 
+# Persisted schedules are read by older workers. A current budget can be
+# reported in its original denomination even when v1 cannot allocate it.
+_SCHEDULE_CURRENCIES = frozenset({"₽", "USD", "EUR"})
+
 _BUDGET = re.compile(
     r"^бюджет:\s*(?P<amount>(?:[1-9][0-9]{0,8}|[1-9][0-9]{0,2}(?:[ \u00a0\u202f][0-9]{3}){1,2}))"
     r"\s*₽\s*на\s+(?P<period>[0-9]{1,2}\s+недел(?:и|ь)|месяц)\.?$",
@@ -33,6 +37,10 @@ class StrategyResources:
     weekly_seats: int | None = None
     monthly_seats: int | None = None
 
+    @property
+    def unsupported_schedule_currency(self):
+        return self.budget is not None and self.budget[1] is not None and self.budget[1] not in _SCHEDULE_CURRENCIES
+
 
 @dataclass(frozen=True)
 class StrategyScheduleTerms:
@@ -49,7 +57,7 @@ class StrategyScheduleTerms:
             if value is not None and (type(value) is not str
                     or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value) or Decimal(value) > maximum):
                 raise ValueError("Invalid strategy schedule limit")
-        if self.currency is not None and self.currency not in {"₽", "USD", "EUR"}:
+        if self.currency is not None and self.currency not in _SCHEDULE_CURRENCIES:
             raise ValueError("Unrecognized strategy currency")
         if self.pilot_weeks is not None and (type(self.pilot_weeks) is not int or not 1 <= self.pilot_weeks <= 52):
             raise ValueError("Invalid strategy pilot duration")
@@ -69,7 +77,7 @@ def _booking_cap(budget, windows, actual_funnel):
 
 def strategy_schedule_terms(resources, actual_funnel, requirements, *, fixed_split, pilot_channels):
     spend, currency = None, None
-    if (resources.budget and resources.budget[0] > 0 and resources.budget[1] is not None
+    if (resources.budget and resources.budget[0] > 0 and resources.budget[1] in _SCHEDULE_CURRENCIES
             and not resources.budget_period and not fixed_split
             and {"channel_pilot", "budget_allocation"}.intersection(requirements)):
         ceiling, currency = resources.budget
@@ -143,7 +151,9 @@ def operating_resource_report(resources: StrategyResources, actual_funnel: str |
             line = f"Общий лимит — {metric_number(amount)} {currency}."
         if currency and resources.included_reserve is not None:
             line += f" В том числе резерв — {metric_number(resources.included_reserve)} {currency}."
-        if (amount > 0 and not resources.budget_period and resources.included_reserve is None
+        if resources.unsupported_schedule_currency:
+            line += f" Автоматическое распределение бюджета в {currency} недоступно. Валюта не пересчитывалась."
+        elif (amount > 0 and not resources.budget_period and resources.included_reserve is None
                 and windows is not None and (pilot := _booking_cap(budget, windows, actual_funnel)) is not None):
             cap, historical_cost = pilot
             cap = cap.quantize(Decimal("0.01"), rounding=ROUND_DOWN)

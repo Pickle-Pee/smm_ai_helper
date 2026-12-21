@@ -33,10 +33,28 @@ _SCALE = {
 }
 _CURRENCIES = {
     "₽": "₽", "руб": "₽", "рубль": "₽", "рубля": "₽", "рублей": "₽",
-    "rub": "₽", "rubles": "₽", "usd": "USD", "us$": "USD",
+    "rub": "₽", "rubles": "₽", "usd": "USD", "us$": "USD", "$": "USD",
     "доллар": "USD", "доллара": "USD", "долларов": "USD",
     "eur": "EUR", "€": "EUR", "евро": "EUR", "euros": "EUR",
+    "gbp": "GBP", "£": "GBP", "фунт": "GBP", "фунта": "GBP", "фунтов": "GBP",
+    "kzt": "KZT", "₸": "KZT", "тенге": "KZT",
+    "byn": "BYN", "br": "BYN", "бел. руб": "BYN", "белорусских рублей": "BYN",
+    "aed": "AED", "د.إ": "AED", "дирхамов оаэ": "AED",
 }
+_CURRENCY = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, reverse=True))
+_DENOMINATION = re.compile(rf"(?<![^\W\d_])(?:{_CURRENCY})(?![^\W\d_])")
+
+
+def currency_mentions(text, *, beside_number=False):
+    """Recognize even unparsed units for conflict checks, never infer an amount."""
+    text = _normalized(text)
+    return {
+        _CURRENCIES[m[0]] for m in _DENOMINATION.finditer(text)
+        if not beside_number or re.search(r"\d ?$", text[max(0, m.start()-2):m.start()])
+        or re.match(r" ?\d", text[m.end():m.end()+2])
+    }
+
+
 _QUALIFIER = r"(?:не более|не больше|максимум|до|at most|up to|max(?:imum)?|no more than) "
 _WEEK = r"(?:в неделю|каждую неделю|еженедельно|/\s*нед\.?|(?:per|a|each) week|/\s*week|weekly)"
 _WEEK_ADJECTIVE = re.compile(
@@ -93,6 +111,18 @@ def week_adjective_values(text):
     return {int(match[1]) for match in _WEEK_ADJECTIVE.finditer(text)}
 
 
+def _budget_amount(text):
+    # Keep grouped monetary notation out of durations, head counts and other units.
+    # A single dot followed by three digits could also be sub-cent precision.
+    if re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,2},[0-9]{1,2}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){2}", text):
+        text = text.replace(".", "")
+    elif re.fullmatch(r"[1-9][0-9]{0,2}(?:['’][0-9]{3}){1,2}(?:[.,][0-9]{1,2})?", text):
+        text = re.sub("['’]", "", text)
+    elif re.match(r"0,[0-9]{3}", text):
+        return None
+    return _number(text)
+
+
 def parse_resource_quantity(field, quote):
     text = re.sub(rf"^{_QUALIFIER}", "", _normalized(quote)).strip()
     if field in {"calendar_weeks", "pilot_weeks"} and (adjective := _WEEK_ADJECTIVE.fullmatch(text)):
@@ -104,16 +134,15 @@ def parse_resource_quantity(field, quote):
     if field == "budget":
         if _NO_PAID_BUDGET.fullmatch(text.rstrip(".")):
             return Decimal(0), None
-        currencies = "|".join(re.escape(unit) for unit in sorted(_CURRENCIES, key=len, reverse=True))
-        match = re.fullmatch(rf"(.+?)\s*({currencies})\.?", text)
+        match = re.fullmatch(rf"(.+?)\s*({_CURRENCY})\.?", text)
         if match:
             amount, unit = match.groups()
         else:
-            match = re.fullmatch(rf"({currencies})\.?\s*(.+)", text)
+            match = re.fullmatch(rf"({_CURRENCY})(?:\.(?=\s))?\s*(.+)", text)
             if not match:
                 return None
             unit, amount = match.groups()
-        value = _number(amount)
+        value = _budget_amount(amount)
         if value is not None and 0 <= value <= 999999999 and value == value.quantize(Decimal("0.01")):
             return value, _CURRENCIES[unit]
         return None

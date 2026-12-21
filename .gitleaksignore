@@ -1,3 +1,5 @@
+# Wave 11.2 synthetic request UUID in the isolated erasure test.
+aae7e32efa29676c3553dadccd721fa587f32eea:tests/test_w112_recovery.py:generic-api-key:84
 # Gitleaks 8.30.1 generic-api-key false positives in the Brenvio 1.0 promotion range.
 # These UUID-shaped request identifiers are synthetic PostgreSQL test fixtures.
 # The rule matches the key-like field or variable name and the fixture's shape.

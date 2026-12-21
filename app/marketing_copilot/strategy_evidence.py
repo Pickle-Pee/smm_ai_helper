@@ -6,7 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
 
-from app.marketing_tools.business_quantity import parse_resource_quantity
+from app.marketing_tools.actual_funnel import metric_number
+from app.marketing_tools.business_quantity import currency_mentions, parse_resource_quantity
 from app.marketing_tools.strategy_resources import StrategyResources, operating_resource_report, strategy_schedule_terms
 
 from .contracts import CopilotContractError, _StrictContract
@@ -75,9 +76,45 @@ _ZERO_BUDGET = re.compile(
     r"(?:^|[.!?;\n])\s*(?:платный\s+|paid\s+)?(?:бюджет|budget)(?:\s*[:=—]\s*|\s+)"
     rf"(?P<zero>0)(?:{_CADENCE.pattern})?[ \t]*(?=[.!?;](?!\d)|\n|$)", re.I,
 )
-_INCLUDED_RESERVE = re.compile(r"(?:включая|в том числе|из них)\s+резерв\s*[—:-]?\s*"
-                               r"([0-9][0-9 \u00a0\u202f]*(?:[.,][0-9]{1,2})?(?:\s*(?:[а-яa-z]+|₽|€))?)"
-                               r"\s*[.!]?\s*$", re.I)
+_INCLUDED_RESERVE = re.compile(r"(?:включая|в том числе|из них)\s+резерв\s*[—:]?\s*"
+                               r"([^;\n!?]{1,88}?)(?=[.!;](?:\s|$)|\n|$)", re.I)
+_BUDGET_STATEMENT = re.compile(
+    r"(?:^|[.!;\n])\s*(?:бюджет(?: на (?:рекламу|продвижение))?|budget)(?:\s*[:=—]\s*|\s+)"
+    r"(?P<amounts>[^;\n!?]{1,400}?)(?=[.!;](?:\s|$)|\n|$)", re.I,
+)
+
+
+def _literal_budgets(message, history_ranges, missing):
+    """Cross-check a self-contained budget declaration even if a quote was omitted."""
+    for match in _BUDGET_STATEMENT.finditer(message):
+        if any(match.start("amounts") < end and start < match.end() for start, end in history_ranges):
+            continue
+        declaration = match["amounts"]
+        mixed = len(currency_mentions(declaration)) > 1
+        if mixed:
+            # Even a partially parsed list cannot authorize one currency.
+            missing.add("budget")
+        parts = re.split(r"\s+(?:и|или|либо|плюс|and|or|plus)\s+|\s*[+/]\s*|(?<!\d),\s*|,(?!\d)\s*",
+                         declaration, flags=re.I)
+        if len(parts) > 8:
+            continue
+        if mixed:
+            parts = [_BUDGET_PERIOD.sub("", part) for part in parts]
+        amounts = [parse_resource_quantity("budget", part) if len(part) <= 88 else None for part in parts]
+        if mixed or all(amounts):
+            yield from (amount for amount in amounts if amount is not None)
+
+
+def _complete_budget_span(message, left, right):
+    # A literal excerpt may still cut off a thousands group, decimal, sign,
+    # or the prefix of a different dollar denomination (e.g. CA$).
+    if message[left] == "$" and left and message[left - 1].isalnum():
+        return False
+    before, after = message[:left], message[right:]
+    return not (_RANGE_BEFORE.search(before)
+                or re.match(r"\s*(?:[–—−-]|(?:до|to)\b)", after, re.I)
+                or (message[left].isdigit() and re.search(r"\d[.,’'\s]$", before))
+                or (message[right - 1].isdigit() and re.match(r"[.,’'\s]\d", after)))
 
 
 def _explicit_zero_budget(message, start, text):
@@ -121,10 +158,15 @@ class ResolvedStrategyEvidence:
     missing: tuple[str, ...]
     fixed_split: bool
     production_limit: str | None = None
+    budget_options: tuple[str, ...] = ()
 
     @property
     def questions(self):
-        return tuple(_QUESTIONS[field] for field in self.missing)
+        questions = dict(_QUESTIONS)
+        if self.budget_options:
+            options = ", ".join(self.budget_options)
+            questions["budget"] = f"Указаны разные суммы — {options}. {_QUESTIONS['budget']}"
+        return tuple(questions[field] for field in self.missing)
 
     def report(self, actual_funnel):
         limits = operating_resource_report(self.resources, actual_funnel)
@@ -191,6 +233,7 @@ class StrategyEvidence(_StrictContract):
         values = {}
         missing = set(self.ambiguities)
         budget_periods = set()
+        budget_options = ()
         reserves = set()
         slot_limits = {}
         requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
@@ -222,6 +265,10 @@ class StrategyEvidence(_StrictContract):
                     continue
                 current_quantities = [quantity for quantity in current_quantities
                                       if not _RANGE_BEFORE.search(candidate.source[:quantity.start()])]
+                if field == "budget":
+                    current_quantities = [q for q in current_quantities if all(
+                        _complete_budget_span(message, e.start() + q.start(), e.start() + q.end())
+                        for e in excerpts)]
                 if not current_quantities:
                     missing.add(field)
                     continue
@@ -266,6 +313,13 @@ class StrategyEvidence(_StrictContract):
                 if literal is not None:
                     missing.remove(field)
                     resolved.add(literal)
+            if field == "budget":
+                resolved.update((amount, "") for amount in _literal_budgets(message, history_ranges, missing))
+                if len(resolved) <= 4 and len({value[1] for value, _ in resolved if value[1]}) > 1:
+                    budget_options = tuple(sorted(
+                        f"{metric_number(amount)} {unit} {period}".strip()
+                        for (amount, unit), period in resolved if unit
+                    ))
             if len(resolved) > 1:
                 missing.add(field)
             if len(resolved) == 1 and field not in missing:
@@ -311,7 +365,9 @@ class StrategyEvidence(_StrictContract):
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
                                         bool(self.fixed_allocations) or self.withhold_proposed_split
-                                        or "included_reserve" in values, " ".join(production["quantity"].split()) if production else None)
+                                        or "included_reserve" in values,
+                                        " ".join(production["quantity"].split()) if production else None,
+                                        budget_options)
 
 
 def _literal_matches(text, excerpt):

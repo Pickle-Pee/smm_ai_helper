@@ -1,4 +1,5 @@
 """Closed, explicit channel choices from owner text; no model-derived authority."""
+from dataclasses import dataclass
 import re
 
 
@@ -24,14 +25,19 @@ _SEPARATOR = re.compile(
     r"(?:\s|,|\b(?:и|или|в|во|на|and|or|on|органическ(?:ие|ая)|бесплатн(?:ые|ая)|"
     r"(?:посты|публикаци[ия])(?=\s+(?:в|во|на)\s))\b)+", re.I,
 )
+# Limit spelling tolerance to a single internal omission in a long imperative.
+_IMPERATIVES = ("разместите", "опубликуйте", "выложите", "запланируйте", "продублируйте")
+_OMISSIONS = sorted({word[:i] + word[i+1:] for word in _IMPERATIVES for i in range(1, len(word)-2)})
 _ACTION = re.compile(
     r"\b(?:о?публиковать|разместить|размещать|выложить|запустить|запускать|использовать|добавить|"
+    r"запланируй(?:те)?|запланировать|запостим|разместим|опубликуем|"
+    r"поставь(?:те)? в очередь|" + "|".join(_OMISSIONS) + "|"
     r"продублировать|запостить|поделиться|"
     r"(?:опубликуй|публикуй|размести|размещай|выложи|запусти|запускай|используй|добавь|"
     r"запости|продублируй)(?:те)?|поделись|поделитесь|"
     r"(?:сдела(?:й(?:те)?|ть)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|напиш(?:и(?:те)?|ем))"
     r"(?=\s+(?:\w+\s+){0,4}(?:пост(?:а|ы|ов)?|публикаци\w*|анонс|объявлени\w*|опрос|сторис|ролик)\b)|"
-    r"publish|(?<!the )(?<!a )(?<!this )(?<!your )post|share|repost|upload|launch|use|cross-post)\b", re.I,
+    r"publish|(?<!the )(?<!a )(?<!this )(?<!your )(?:post|schedule)|share|repost|upload|launch|use|cross-post)\b", re.I,
 )
 _NEGATED = re.compile(
     r"\b(?:не|нельзя|не стоит|не нужно|не надо|не рекоменду(?:ю|ем)|не совету(?:ю|ем)|не получится|"
@@ -48,8 +54,18 @@ _ROLE = re.compile(
 _COORDINATION = re.compile(
     rf"\s*(?:,|,?\s*(?:и|или|а также|and|or|&))\s*(?:{_LOCATION}\s+)?", re.I,
 )
-_FRONTED = re.compile(
-    r"[\s,]*(?:(?:тоже|также|ещ[её]|завтра|сегодня|сначала|tomorrow|also|today)\s+)*", re.I,
+_TOPIC = re.compile(r"\b(?:о|об|про|about|regarding)\s+", re.I)
+_NEW_ARM = re.compile(
+    rf"(?:[;:—–]|\b(?:дубль|копи[яю]|дубликат|плюс|copy|duplicate|plus)\b|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
+    rf"(?:(?:\w+\s+)*(?:[—–-]\s*)?{_LOCATION}\s+)?$)", re.I,
+)
+_TOPIC_PAIR = re.compile(
+    rf"и\s+\w+(?:ах|ях|ении|ании)\s+{_LOCATION}\s+$", re.I,
+)
+_FOLLOWING_LOCATION = re.compile(rf"^\s+{_LOCATION}\s+(?={_NAME.pattern})", re.I)
+_ATTRIBUTION = re.compile(
+    r"\b(?:раньше|ранее|прежде|previously|earlier)\s+(?:\w+\s+){0,2}"
+    r"(?:советовали|рекомендовали|писали|suggested|recommended)\s*:?\s*$", re.I,
 )
 _HISTORY = re.compile(
     r"\b(?:раньше|ранее|прежде|previously|used to|о запуске|о переходе)\s+(?:\w+\s+)?(?:в|на|on|to)\s+$", re.I,
@@ -76,60 +92,117 @@ def current_channel_scope(packet):
     return scope
 
 
-def _targets(fragment, *, fronted):
-    """Resolve the destination list on either side of one action."""
-    group = []
+@dataclass(frozen=True)
+class _Publication:
+    """One affirmative action with its fronted and trailing arguments."""
+
+    prefix: str
+    tail: str
+
+    def destinations(self):
+        # A leading destination can govern content that follows the verb.
+        # Carry that role across the verb but never into a different action.
+        trailing = any(_destinations(self.tail))
+        leading = tuple(_destinations(self.prefix, fronted=True, has_destination=trailing))
+        yield from leading
+        yield from _destinations(self.tail, has_destination=bool(leading))
+
+
+def _destinations(fragment, *, fronted=False, has_destination=False):
     previous_end = None
     mentioned = False
-    has_destination = False
     for name in _NAME.finditer(fragment):
         before = fragment[:name.start()]
         after = fragment[name.end():]
-        gap = fragment[previous_end:name.start()] if previous_end is not None else before
+        gap = fragment[previous_end:name.start()]
         coordinated = previous_end is not None and _COORDINATION.fullmatch(gap)
         if not coordinated:
-            if not fronted:
-                yield from group
-            group = []
-            mentioned = _ROLE.search(before) or (has_destination and _HISTORY.search(before))
+            # "post about X on VK" alone is ambiguous. Only a separate,
+            # explicit destination licenses an embedded topic location.
+            topic = _TOPIC.search(gap)
+            embedded = False
+            if topic and (has_destination or _FOLLOWING_LOCATION.match(after)):
+                content = gap[topic.end():]
+                arm = _NEW_ARM.search(content)
+                # A coordinated topic in the Russian prepositional case
+                # ("о рекламе и продажах") is still part of the title.
+                embedded = not arm or _TOPIC_PAIR.fullmatch(arm[0])
+            mentioned = _ROLE.search(before) or embedded or (has_destination and _HISTORY.search(before))
             if fronted and not re.search(rf"\b{_LOCATION}\s+$", before, re.I):
                 mentioned = True
         previous_end = name.end()
         if mentioned or re.match(r"\s+(?:исключите|исключаем|нельзя|exclude|is excluded)\b", after, re.I):
             continue
-        group.append(name.lastgroup)
         has_destination = True
-    if not fronted or (previous_end is not None and _FRONTED.fullmatch(fragment[previous_end:])):
-        yield from group
+        yield name.lastgroup
+
+
+def _fronted_argument(prefix):
+    # A complete assertion before the comma is not governed by the
+    # imperative. Keep coordinated lists ending in a platform together.
+    parts = prefix.split(",")
+    for i in range(len(parts) - 2, -1, -1):
+        names = list(_NAME.finditer(parts[i]))
+        if names and parts[i][names[-1].end():].strip() and re.search(
+            r"\b(?:у конкурента|был[аио]?|раньше|прежде|was|were|previously)\b", parts[i], re.I,
+        ):
+            return ",".join(parts[i + 1:])
+    return prefix
+
+
+def _publications(clause):
+    actions = []
+    for candidate in _ACTION.finditer(clause):
+        if actions and candidate[0].lower() in {"post", "schedule"}:
+            # "Publish a Telegram post" contains a nominal object, not
+            # another imperative. Preserve the platform on the first action.
+            between = clause[actions[-1].end():candidate.start()]
+            if _NAME.search(between) and re.fullmatch(
+                r"\s*(?:(?:a|the|your|this)\s+)?", _NAME.sub("", between), re.I,
+            ):
+                continue
+        if actions:
+            between = clause[actions[-1].end():candidate.start()]
+            # Infinitives in how-to titles belong to the outer topic.
+            if re.search(r"\babout how to\s+$", between, re.I) or (
+                candidate[0].lower().endswith("ть")
+                and re.search(r"\b(?:о том|про то),?\s+как\s+$", between, re.I)
+            ):
+                continue
+        actions.append(candidate)
+    for index, action in enumerate(actions):
+        left = actions[index - 1].end() if index else 0
+        right = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
+        prefix = clause[left:action.start()]
+        tail = clause[action.end():right]
+        if _NEGATED.search(prefix):
+            # "Don't post on X, but on Y" has an affirmative second arm.
+            contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
+            if not contrast:
+                continue
+            prefix, tail = "", tail[contrast.end():]
+        if _NEGATED.search(tail):
+            tail = re.split(r"[,\n](?=[^,\n]*$)", tail)[0]
+        if index:
+            # Don't reassign a prior (possibly negated) action's arguments.
+            prefix = re.split(r"[,\n]|\b(?:а|но|и|and|but)\b", prefix, flags=re.I)[-1]
+        yield _Publication(_fronted_argument(prefix), tail)
 
 
 def outside_channels(text, scope):
     """Check affirmative destinations against the owner's closed list."""
     allowed = {match.lastgroup for match in _NAME.finditer(scope)}
-    # Keep actions and quoted channel names visible to the destination check.
+
     def copy(match):
+        if _ATTRIBUTION.search(text[:match.start()]):
+            return " "
         if _ACTION.search(match[0]) or _NAME.fullmatch(match[0][1:-1].strip()):
             return match[0][1:-1]
         return " "
 
-    for clause in re.split(r"[.!?;]", _QUOTED_COPY.sub(copy, text)):
-        actions = list(_ACTION.finditer(clause))
-        for index, action in enumerate(actions):
-            left = actions[index - 1].end() if index else 0
-            right = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
-            prefix = clause[left:action.start()]
-            tail = clause[action.end():right]
-            if _NEGATED.search(prefix):
-                # "Don't post on X, but on Y" has an affirmative second arm.
-                contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
-                if not contrast:
-                    continue
-                prefix, tail = "", tail[contrast.end():]
-            # A fronted target of a subsequent refusal belongs to that
-            # refusal even if the previous action is affirmative.
-            if _NEGATED.search(tail):
-                tail = re.split(r"[,\n](?=[^,\n]*$)", tail)[0]
-            for fragment, fronted in ((prefix, True), (tail, False)):
-                if any(target not in allowed for target in _targets(fragment, fronted=fronted)):
-                    return True
-    return False
+    return any(
+        destination not in allowed
+        for clause in re.split(r"[.!?;]", _QUOTED_COPY.sub(copy, text))
+        for action in _publications(clause)
+        for destination in action.destinations()
+    )

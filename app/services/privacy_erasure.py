@@ -18,7 +18,7 @@ from app.config import settings
 from app.models import (
     AccountLink, ActiveAccountLink, BrandProfile, EmailAuthProof, ExternalIdentity, Job, JobStatus,
     MarketingRun, Membership, Organization, Project, ProjectDocument, ProjectDocumentRevision, Task,
-    User, WebSession, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread,
+    User, WebSession, WorkspaceMessage, WorkspaceThread,
 )
 from app.services import web_auth
 from app.services.image_storage import opaque_owner_directory, purge_owner_images
@@ -137,12 +137,6 @@ async def _purge_personal_account(db, user):
         ),
         select(Job.job_id).where(Job.user_id == uid, Job.status.in_((JobStatus.PENDING, JobStatus.RUNNING))),
         select(Task.id).where(Task.user_id == uid, Task.status == "running"),
-        select(WorkspaceMessage.id).where(
-            WorkspaceMessage.author_id == uid, WorkspaceMessage.core_claimed.is_(True),
-            ~select(WorkspaceResultSnapshot.id).where(
-                WorkspaceResultSnapshot.request_id == WorkspaceMessage.id,
-            ).exists(),
-        ),
         select(MarketingRun.run_id).where(MarketingRun.user_id == uid,
                                          MarketingRun.status.in_(("created", "queued", "running"))),
     )
@@ -151,6 +145,12 @@ async def _purge_personal_account(db, user):
     for query in collaborative:
         if await db.scalar(select(exists(query))):
             raise ErasureNeedsReview()
+
+    from app.services.operation_resolution import require_reviewed_claims
+    try:
+        await require_reviewed_claims(db, uid)
+    except ValueError:
+        raise ErasureNeedsReview() from None
 
     projects = (await db.execute(select(Project.org_id, Project.id).where(Project.org_id.in_(own_org))
                                  .limit(_MAX_PROJECTS + 1))).all()

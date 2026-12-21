@@ -1,9 +1,10 @@
 """Durable verification receipts over real PostgreSQL and mocked HTTP."""
 import asyncio
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.llm.telemetry import graph_call_context
 from app.models import PositioningVerification
@@ -20,7 +21,9 @@ from tests.test_graph_postgresql import cleanup, setup, state
 from tests.test_responses_governance_postgresql import fault
 
 
-@pytest.mark.parametrize("crash_after", ["generation", "verification", "verification_before_receipt"])
+@pytest.mark.parametrize("crash_after", [
+    "generation", "verification", "verification_before_receipt", "generation_connection", "generation_ack",
+])
 def test_checkpoint_replays_paid_response_without_reposting(mvp_database, monkeypatch, crash_after):
     posts = []
 
@@ -50,7 +53,27 @@ def test_checkpoint_replays_paid_response_without_reposting(mvp_database, monkey
             assert request.module_id.value == "POSITIONING"
             result = await ModuleExecutorDispatcher(service.executors).dispatch(binding, request)
             quality = evaluate_result(item.job_id, result, request.upstream_results)
+            injected = crash_after in ("generation_connection", "generation_ack")
+            writes = 0
+
+            @asynccontextmanager
+            async def interrupted():
+                nonlocal writes
+                if posts:
+                    writes += 1
+                    if writes == 1 and crash_after == "generation_connection":
+                        raise OperationalError("temporary", {}, Exception())
+                async with db() as session:
+                    yield session
+                if writes == 1 and crash_after == "generation_ack":
+                    raise OperationalError("lost commit acknowledgement", {}, Exception())
+
+            if injected:
+                service.sessions = interrupted
             assert await provider(service, item, request) == "{}"
+            if injected:
+                service.sessions = db
+                assert writes == 2
 
             async def restart(old):
                 clock.tick()
@@ -62,7 +85,7 @@ def test_checkpoint_replays_paid_response_without_reposting(mvp_database, monkey
                     await replacement.provider_hooks(old)
                 return replacement, current
 
-            if crash_after == "generation":
+            if crash_after == "generation" or injected:
                 service, item = await restart(item)
             assert await provider(service, item, request) == "{}"
             assert len(posts) == 1
