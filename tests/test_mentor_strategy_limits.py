@@ -29,6 +29,16 @@ def _saved_node(message, evidence=None):
     return next(node for node in restored.nodes if node.module_id is ModuleId.VIRTUAL_CMO)
 
 
+def _mock_declarations(*blocks):
+    # Simulate matching provider annotations for the original prose-only
+    # regressions. Independent hand-authored claims live in test_w113_actions.
+    from app.marketing_copilot.channel_scope import publication_targets
+
+    return [dict(block_index=i, action="publish", target_channels=sorted(targets),
+                 source_channels=[], mentioned_channels=[])
+            for i, block in enumerate(blocks) if (targets := set(publication_targets(block)))]
+
+
 def _service(question, advice, *, channels=None, previous=None):
     run_id = "a" * 64
     turns = [MentorTurn(request_key="prior", question=previous, answer=MentorAnswer(
@@ -38,6 +48,7 @@ def _service(question, advice, *, channels=None, previous=None):
         packet["channel_scope"] = channels
     model = AsyncMock(return_value=json.dumps({
         "focus": "alternative", "blocks": [{"text": advice, "evidence_id": None}],
+        **({"actions": _mock_declarations(advice)} if channels else {}),
     }))
     service = CaseMentorService(None, None, model_call=model, structured_grounding=True)
     service._claim_question = AsyncMock(return_value=(packet, None))

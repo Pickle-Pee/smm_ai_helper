@@ -32,9 +32,12 @@ _ACTION = re.compile(
     r"\b(?:о?публиковать|разместить|размещать|выложить|запустить|запускать|использовать|добавить|"
     r"запланируй(?:те)?|запланировать|запостим|разместим|опубликуем|"
     r"поставь(?:те)? в очередь|" + "|".join(_OMISSIONS) + "|"
-    r"продублировать|запостить|поделиться|"
+    r"продублировать|запостить|поделиться|скопировать|перенести|перепостить|репостнуть|переслать|"
+    r"(?:скопируй|перенеси|перепости|перешли|репостни)(?:те)?|"
+    r"(?:сделайте|настройте|запланируйте)\s+(?:кросс[- ]?постинг|репост)|"
+    r"copy|transfer|move|forward|crosspost|расскажите(?=,?\s+как\b)|"
     r"(?:опубликуй|публикуй|размести|размещай|выложи|запусти|запускай|используй|добавь|"
-    r"запости|продублируй)(?:те)?|поделись|поделитесь|"
+    r"запости|дублируй|продублируй)(?:те)?|поделись|поделитесь|"
     r"(?:сдела(?:й(?:те)?|ть)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|напиш(?:и(?:те)?|ем))"
     r"(?=\s+(?:\w+\s+){0,4}(?:пост(?:а|ы|ов)?|публикаци\w*|анонс|объявлени\w*|опрос|сторис|ролик)\b)|"
     r"publish|(?<!the )(?<!a )(?<!this )(?<!your )(?:post|schedule)|share|repost|upload|launch|use|cross-post)\b", re.I,
@@ -54,7 +57,11 @@ _ROLE = re.compile(
 _COORDINATION = re.compile(
     rf"\s*(?:,|,?\s*(?:и|или|а также|and|or|&))\s*(?:{_LOCATION}\s+)?", re.I,
 )
-_TOPIC = re.compile(r"\b(?:о|об|про|about|regarding)\s+", re.I)
+_HOW_TO = r"(?:о том|про то|инструкци(?:[юяи]|ей)|памятк(?:[ауи]|ой)|расскажите),?\s+как"
+_TOPIC = re.compile(
+    rf"\b(?:о|об|про|about|regarding|сравнени[ея]|comparison of|{_HOW_TO}|"
+    r"обзор(?:ом|а)?(?=\s+\w+\s)|overview of|guide (?:to|on))\s+", re.I,
+)
 _NEW_ARM = re.compile(
     rf"(?:[;:—–]|\b(?:дубль|копи[яю]|дубликат|плюс|copy|duplicate|plus)\b|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
     rf"(?:(?:\w+\s+)*(?:[—–-]\s*)?{_LOCATION}\s+)?$)", re.I,
@@ -166,7 +173,7 @@ def _publications(clause):
             # Infinitives in how-to titles belong to the outer topic.
             if re.search(r"\babout how to\s+$", between, re.I) or (
                 candidate[0].lower().endswith("ть")
-                and re.search(r"\b(?:о том|про то),?\s+как\s+$", between, re.I)
+                and re.search(rf"\b{_HOW_TO}\s+$", actions[-1][0] + between, re.I)
             ):
                 continue
         actions.append(candidate)
@@ -175,6 +182,8 @@ def _publications(clause):
         right = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
         prefix = clause[left:action.start()]
         tail = clause[action.end():right]
+        if action[0].lower() == "расскажите":
+            tail = action[0] + tail  # The verb is also the title introducer.
         if _NEGATED.search(prefix):
             # "Don't post on X, but on Y" has an affirmative second arm.
             contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
@@ -189,10 +198,30 @@ def _publications(clause):
         yield _Publication(_fronted_argument(prefix), tail)
 
 
-def outside_channels(text, scope):
-    """Check affirmative destinations against the owner's closed list."""
-    allowed = {match.lastgroup for match in _NAME.finditer(scope)}
+# Nominal assignment and anaphora can be in separate blocks. Retain the
+# assignment as a binding, never as a change to the owner's permissions.
+_SLOT = (
+    r"(?:канал (?:для )?(?:публикации|размещения)|место публикации|площадка(?: для публикации)?|"
+    r"publication channel|destination)"
+)
+_BINDING = re.compile(
+    rf"^\s*(?:(?:ваш(?:а)?\s+)?{_SLOT}\s*[:—–-]\s*|"
+    r"(?:для (?:публикации|размещения)|как (?:канал|площадку))\s+"
+    r"(?:выберите|используйте|укажите)\s+)(.+)", re.I,
+)
+_REVERSE_BINDING = re.compile(rf"^\s*({_NAME.pattern})\s*[:—–-]\s*{_SLOT}\b", re.I)
+_REFERENCE = re.compile(r"\b(?:там|туда|на н[её]м|на ней|there)\b", re.I)
+_COPY = re.compile(
+    rf"^\s*(?:а\s+)?{_LOCATION}\s+({_NAME.pattern})\s*[—–:-]\s*(?:копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
+)
 
+
+def channel_names(text):
+    return {match.lastgroup for match in _NAME.finditer(text)}
+
+
+def publication_targets(text):
+    """Independently recover affirmative destinations, including split advice."""
     def copy(match):
         if _ATTRIBUTION.search(text[:match.start()]):
             return " "
@@ -200,9 +229,56 @@ def outside_channels(text, scope):
             return match[0][1:-1]
         return " "
 
-    return any(
-        destination not in allowed
-        for clause in re.split(r"[.!?;]", _QUOTED_COPY.sub(copy, text))
-        for action in _publications(clause)
-        for destination in action.destinations()
-    )
+    binding = set()
+    for clause in re.split(r"[.!?;]", _QUOTED_COPY.sub(copy, text)):
+        for line in clause.splitlines():
+            if assignment := _BINDING.match(line) or _REVERSE_BINDING.match(line):
+                binding = channel_names(assignment[1])
+        if duplicate := _COPY.match(clause):
+            yield from channel_names(duplicate[1])
+        for action in _publications(clause):
+            if binding and _REFERENCE.search(action.prefix + " " + action.tail):
+                yield from binding
+            yield from action.destinations()
+
+
+def outside_channels(text, scope):
+    """Check affirmative destinations against the owner's closed list."""
+    allowed = channel_names(scope)
+    return any(target not in allowed for target in publication_targets(text))
+
+
+_SOURCE = re.compile(rf"\b(?:из|с|со|from)\s+{_NAME.pattern}", re.I)
+
+
+def valid_publications(prose, actions, scope):
+    """Treat structured targets and independently reconstructed text as two vetoes."""
+    if outside_channels("\n".join(text or "." for text in prose), scope):
+        return False
+
+    allowed = channel_names(scope)
+    declared = [set() for _ in prose]
+    for item in actions:
+        index = item.block_index
+        if index >= len(prose) or not (text := prose[index]):
+            return False
+        targets = set(item.target_channels)
+        sources = set(item.source_channels)
+        mentions = set(item.mentioned_channels)
+        if not targets <= allowed or not (targets | sources | mentions) <= channel_names(text):
+            return False
+        if item.action in {"copy", "move", "crosspost"}:
+            origins = {match.lastgroup for match in _SOURCE.finditer(text)}
+            if sources != origins:
+                return False
+        elif sources:
+            return False
+        declared[index].update(targets)
+
+    # A model cannot omit a detected recommendation, mislabel a destination
+    # as a topic, or attribute it to another block. Conversely a recommendation
+    # in novel phrasing still has to pass the structured authorization above.
+    for text, targets in zip(prose, declared, strict=True):
+        if text and (observed := set(publication_targets(text))) and observed != targets:
+            return False
+    return True
