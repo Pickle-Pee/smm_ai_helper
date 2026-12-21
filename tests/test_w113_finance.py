@@ -152,3 +152,41 @@ def test_direct_followup_uses_only_scoped_user_input():
 def test_unrelated_route_not_intercepted(text):
     from app.marketing_tools.financial_metrics import asks_for_observations
     assert not asks_for_observations(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Средний чек: выручка 30000 ₽ за первую неделю, 20 заказов за вторую неделю.",
+    "Средний чек: выручка 30000 ₽ в понедельник, 20 заказов во вторник.",
+    "Средний чек: выручка 30000 ₽ в Москве, 20 заказов в Казани.",
+    "CAC: расходы на привлечение 12000 ₽ в Facebook, 20 новых клиентов из Google.",
+    "CAC: затраты на привлечение 1000 ₽ и до 20 новых клиентов.",
+    "ROAS: расходы на рекламу 12000 ₽, до 36000 ₽ атрибутированной выручки.",
+    "CAC: acquisition costs 500 USD, up to 5 new customers.",
+    "Динамика выручки в мае до 1000 ₽, в июне 500 ₽.",
+    "Динамика выручки в мае 1000 ₽ в Москве, в июне 1500 ₽ в Казани.",
+])
+def test_unbound_qualifiers_never_become_exact_facts(text):
+    with pytest.raises(ObservationsNeeded):
+        LeadFunnelCalculator().calculate_message(text)
+    assert chat(text)
+
+
+@pytest.mark.parametrize("text,answer", [
+    ("12000 ₽ затрат на привлечение, 20 новых клиентов.", "600 ₽"),
+    ("12000 ₽ рекламных расходов, 36000 ₽ атрибутированной выручки.", "3x"),
+    ("12000 ₽ маркетинговых расходов, 18000 ₽ инкрементальной валовой прибыли до расходов на маркетинг.", "50%"),
+    ("30000 ₽ выручки, 20 заказов.", "1500 ₽"),
+    ("30000 ₽ выручки, 18000 ₽ себестоимости.", "40%"),
+    ("4 оплаты из 12 диалогов.", "33,33%"),
+    ("0 продаж из 100 заявок.", "= 0%"),
+])
+def test_standalone_observations(text, answer):
+    assert answer in calculate(text)
+    assert answer in chat(text)
+
+
+def test_standalone_zero_base():
+    text = "0 заявок при расходах 5000 ₽."
+    with pytest.raises(ObservationsNeeded, match="positive_denominator"):
+        LeadFunnelCalculator().calculate_message(text)
+    assert "не определён" in chat(text)

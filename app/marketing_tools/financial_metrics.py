@@ -54,6 +54,8 @@ def asks_for_observations(text: str) -> bool:
     """Keep content, forecasting and conceptual requests on the conversation path."""
     if _NON_CALCULATION.search(text) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return False
+    if standalone_question(text) is not None:
+        return True
     requested = [key for key, pattern in _TARGETS.items() if pattern.search(text)]
     if requested == ["sales"] and not _ASK_SALES.search(text):
         requested = []
@@ -110,8 +112,46 @@ def _operand_pattern():
 
 
 _OPERAND = _operand_pattern()
-_UNBOUND_ROLE = re.compile(rf"\b(?:{'|'.join(_COUNT_ROLES.values())}|рекламн\w*|ad(?:vertising)?|"
-                           r"только|only|часть|partial|зарплат\w*|комисси\w*)\b", re.I)
+# Only harmless question framing may remain after the complete roles and
+# known time expressions are consumed. Unknown qualifiers can change the
+# cohort, period or whether an amount is an upper bound.
+_FRAMING = re.compile(
+    r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|вычисли(?:те)?|како[йв]|какая|какова|сколько|"
+    r"и|если|при|за|в|а|тогда|пожалуйста|объясни(?:те)?|расч[её]т|поправка|исправление|уточнение|"
+    r"штук|таблиц[аеу]|units?|what is|what about|calculate|compute|and|explain|please|"
+    r"correction|for|in|if|table)\b", re.I)
+_STANDALONE_RATIO = re.compile(
+    rf"{_COUNT}\s+(?:оплат(?:а|ы)?|продаж(?:а|и)?|payments?|sales?)\s+(?:из|out of)\s+"
+    rf"{_COUNT}\s+(?:диалог(?:ов|а)?|заяв(?:ка|ок|ки)|лид(?:ов|а)?|leads?|dialogues?)[.?]?", re.I)
+_STANDALONE_CPL = re.compile(rf"{_COUNT}\s+(?:заяв(?:ка|ок|ки)|лид(?:ов|а)?) при расходах {_MONEY}[.?]?", re.I)
+_PAIRS = {
+    frozenset(("acquisition", "customers")): "CAC",
+    frozenset(("ads", "attributed")): "ROAS",
+    frozenset(("marketing", "incremental")): "ROMI",
+    frozenset(("revenue", "orders")): "Средний чек",
+    frozenset(("revenue", "cogs")): "Валовая маржинальность",
+}
+
+
+def standalone_question(message):
+    """Infer a measure only for an entire, unqualified two-fact message."""
+    text = " ".join(message.split())
+    if not text or not text[0].isdigit():
+        return None
+    if _STANDALONE_RATIO.fullmatch(text):
+        return "Конверсия: " + text
+    if _STANDALONE_CPL.fullmatch(text):
+        return "CPL: " + text
+    matches = list(_OPERAND.finditer(text))
+    if (len(matches) == 2 and not text[:matches[0].start()] and
+            text[matches[0].end():matches[1].start()].strip() in (",", ".", "и") and
+            text[matches[1].end():].strip() in ("", ".", "?")):
+        metric = _PAIRS.get(frozenset(m.lastgroup for m in matches))
+        if metric:
+            return f"{metric}: {text}"
+    return None
+
+
 _VALUE = re.compile(_MONEY_AMOUNT)
 _OBSERVATION = re.compile(rf"(?<!\w)(?:{_MONEY}|{_MONEY_AMOUNT}\s*%|{_COUNT}\s+(?:заказ\w*|orders?|лид\w*|leads?))(?!\w)", re.I)
 
@@ -146,9 +186,9 @@ def _facts(text):
         return " "
 
     remainder = _OPERAND.sub(read, text)
-    for metric in _RATIOS:
-        remainder = _TARGETS[metric].sub(" ", remainder)
-    if re.search(r"\d|%|[$₽£€₸]", remainder) or currency_mentions(remainder) or _UNBOUND_ROLE.search(remainder):
+    for pattern in (*_TARGETS.values(), _NAMED_MONTH, _PERIOD, _RELATIVE_PERIOD, _FRAMING):
+        remainder = pattern.sub(" ", remainder)
+    if remainder.strip(" .,?!:—–"):
         raise ObservationsNeeded("financial_scope")
     return Facts(values, next(iter(units), None), "прямые затраты" in text.casefold())
 
@@ -188,6 +228,18 @@ def _change(text):
     if len(observations) != 2 or re.search(r"\d|%", _OBSERVATION.sub("", text)):
         raise ObservationsNeeded("change_basis")
     before, after = observations
+    start_marker = re.search(r"\b(?:с|from)\s*$", text[:before.start()], re.I)
+    ordered = start_marker and re.fullmatch(r"\s*(?:до|to)\s*", text[before.end():after.start()], re.I)
+    # Strip only a matched "from <a> to <b>" pair. A stray "up to"
+    # inside a named period denotes an upper bound, not an observation.
+    remainder = (text[:start_marker.start()] + " " + text[after.end():] if ordered
+                 else _OBSERVATION.sub(" ", text))
+    for pattern in (*_TARGETS.values(), _NAMED_MONTH, _CHANGE_REQUEST, _FRAMING):
+        remainder = pattern.sub(" ", remainder)
+    remainder = re.sub(r"\b(?:как|конверси\w*|абсолютн\w*|относительн\w*|"
+                       r"how|did|conversion|absolute|relative)\b", " ", remainder, flags=re.I)
+    if remainder.strip(" .,?!:—–"):
+        raise ObservationsNeeded("change_basis")
     months = [m.casefold() for m, _ in _NAMED_MONTH.findall(text)]
     # For implicit period ordering, require one named measure and a bare
     # amount in each period. Never compare revenue with the next month's cost.
@@ -195,8 +247,6 @@ def _change(text):
     if len(measures) > 1 or re.search(r"\b(?:расход\w*|затрат\w*|себестоимост\w*|прибыл\w*|"
                                       r"costs?|spend|expenses|profit)\b", text, re.I):
         raise ObservationsNeeded("change_basis")
-    ordered = re.search(r"\b(?:с|from)\s*$", text[:before.start()], re.I) and re.fullmatch(
-        r"\s*(?:до|to)\s*", text[before.end():after.start()], re.I)
     if not ordered and not (len(months) == 2 and _MONTH_ORDER[months[0]] < _MONTH_ORDER[months[1]]
                             and len(measures) == 1
                             and _NAMED_MONTH.search(text[:before.start()])

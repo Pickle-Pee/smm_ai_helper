@@ -31,3 +31,17 @@ def test_text_and_image_stop_before_dispatch_when_input_contains_credentials(mon
             await generate_image(canary, "1024x1024", "gpt-image-1")
 
     asyncio.run(run())
+
+
+def test_guard_screens_each_checkpoint_key_during_rotation(monkeypatch):
+    import base64
+    import json
+    import os
+
+    keys = {name: base64.b64encode(os.urandom(32)).decode() for name in ("active", "reader")}
+    monkeypatch.setattr(settings, "GRAPH_CHECKPOINT_KEYS", SecretStr(json.dumps(keys)))
+    for value in keys.values():
+        with pytest.raises(ProviderPayloadRejected) as caught:
+            reject_service_credentials({"input": [{"content": "prefix " + value}]})
+        assert value not in str(caught.value)
+    reject_service_credentials({"input": [{"content": "active reader"}]})
