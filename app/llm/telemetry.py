@@ -5,6 +5,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import re
+from typing import Callable, NamedTuple
+
+
+class DurableHooks(NamedTuple):
+    reserve: Callable
+    finish: Callable
+    replay: Callable
+    checkpoint: Callable
 
 
 def safe_label(value):

@@ -15,11 +15,12 @@ import httpx
 from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
+from app.config import settings
 from app.db import AsyncSessionLocal
 from app.services.result_commit import fenced_result_write, retry_fenced_write
 from app.module_execution.executors.rejections import positioning_rejection, rejection
 from app.llm.provider_retry import retry_available_at
-from app.llm.telemetry import provider_execution_remaining
+from app.llm.telemetry import DurableHooks, provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
 from app.services.job_persistence_service import JobPersistenceService
 from app.services.telegram_brand_selection import require_generation_reference
@@ -35,6 +36,7 @@ from app.marketing_orchestrator.strategy import (
     LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING, requested_lead_definition, weekly_measurement_requested,
 )
 from app.module_registry import ModuleId, ModuleResultStatus
+from . import checkpoints
 from .compiler import validate_compiled_plan
 from .contracts import ARTIFACT_SCHEMA, JOB_KIND, WORKFLOW_TYPE, GraphWorkItem, artifact_key, module_job_id, validate_identity, optional, hard_predecessors, CompiledExecutionPlanV2
 from .errors import RuntimeContractError, StartIdentityConflict
@@ -133,6 +135,8 @@ class GraphExecutionService:
         validate_identity(run_id, 1, "start")
         if type(owner_id) is not int or owner_id <= 0:
             raise RuntimeContractError("authorized owner required")
+        if settings.GRAPH_CHECKPOINT_ENABLED and not self.responses_governance:
+            raise RuntimeContractError("graph checkpoints require Responses governance")
         raw = plan_to_json(plan)
         plan = plan_from_json(raw)
         validate_compiled_plan(plan, self.executors)
@@ -153,6 +157,7 @@ class GraphExecutionService:
                 run_id=run_id, user_id=owner_id, workflow_type=WORKFLOW_TYPE, status="queued",
                 input_json={
                     "history_title": history_title(plan),
+                    **({checkpoints.FLAG: True} if settings.GRAPH_CHECKPOINT_ENABLED else {}),
                     **({"telegram_brand": telegram_brand} if telegram_brand else {}),
                     **({SCOPE_KEY: workspace_scope} if workspace_scope is not None else {}),
                     **({"positioning_verification": VERIFICATION_OPERATION}
@@ -396,6 +401,10 @@ class GraphExecutionService:
                 raise RetryGovernanceError("inactive_graph_attempt")
             run, job, lease = active
             checkpointed = self._verification_required(run, job)
+            protected = not checkpointed and checkpoints.FLAG in run.input_json
+            if protected and (not settings.GRAPH_CHECKPOINT_ENABLED or run.input_json[checkpoints.FLAG] is not True
+                              or "responses_retry" not in run.input_json):
+                raise RetryGovernanceError("checkpoint_reader_required")
             if "responses_retry" not in run.input_json:
                 # A replacement has no durable evidence that the prior claim
                 # stopped before POST. Local work can still run without HTTP.
@@ -425,6 +434,25 @@ class GraphExecutionService:
             else:
                 await persist()
 
+        if protected:
+            async def recover(payload):
+                async with self.sessions() as session, session.begin():
+                    active = await self._active(session, item)
+                    if active is None:
+                        raise RetryGovernanceError("inactive_graph_attempt")
+                    run, job, _ = active
+                    await checkpoints.authorize(session, run, item)
+                    return await checkpoints.recover(session, run, job, payload)
+
+            # Pin the writer across the HTTP boundary, including key rotation.
+            key_id = settings.GRAPH_CHECKPOINT_ACTIVE_KEY
+            writer = key_id, checkpoints.cipher(key_id)
+
+            async def save(fields, text, payload):
+                await retry_fenced_write(self._provider_receipt, item, fields, finished=True,
+                                         response_text=text, payload=payload, writer=writer)
+
+            return DurableHooks(before, after, recover, save)
         if not checkpointed:
             return before, after
 
@@ -443,7 +471,7 @@ class GraphExecutionService:
         return before, after, replay
 
     async def _provider_receipt(self, item, fields, *, finished, operation=None,
-                                response_text=None, payload=None):
+                                response_text=None, payload=None, writer=None):
         # Lock run -> lease -> Job before reserving or storing private state.
         names = ("provider_call_id", "graph_attempt_id", "graph_attempt", "module_execution_id",
                  "node_id", "model", "schema_fingerprint", "max_output_tokens", "reasoning_effort",
@@ -453,6 +481,8 @@ class GraphExecutionService:
                       "usage_state", "token_usage_state", "input_tokens", "output_tokens", "reasoning_tokens",
                       "input_tokens_usage_state", "output_tokens_usage_state", "reasoning_tokens_usage_state",
                       "cached_tokens", "cached_tokens_usage_state", "duration_ms", "http_status")
+        if writer is not None:
+            names += ("guarded", "observed")
         receipt = {name: fields[name] for name in names if name in fields}
         async with self.sessions() as session, session.begin():
             active = await self._active(session, item)
@@ -473,6 +503,16 @@ class GraphExecutionService:
                     raise RetryGovernanceError("verification_checkpoint_not_ready")
                 receipt["operation"] = operation
             policy = run.input_json["responses_retry"]
+            if not checkpointed and checkpoints.FLAG in run.input_json:
+                if not finished:
+                    await checkpoints.authorize(session, run, item)
+                    await checkpoints.ready(session)
+                elif receipt["outcome"] == "success":
+                    if (writer is None or item.owner_id != run.user_id or item.workspace_scope != run.input_json.get(SCOPE_KEY)
+                            or item.telegram_brand != run.input_json.get("telegram_brand")):
+                        raise RetryGovernanceError("checkpoint_identity_changed")
+                    if not await checkpoints.store(session, run, job, receipt, payload, response_text, writer):
+                        return
             if checkpointed and finished and receipt["outcome"] == "success":
                 if type(response_text) is not str or not 0 < len(response_text) <= 131072 or payload is None:
                     raise RetryGovernanceError("invalid_checkpoint_response")
@@ -567,7 +607,9 @@ class GraphExecutionService:
                   or sum(c["max_output_tokens"] for c in policy["calls"]) >= policy["max_output_tokens"]):
                 retryable, reason = False, "stop_retry_exhausted"
             updated_calls = [{**c, "retry_decision": reason} if c["node_id"] == item.node_id
-                             and c.get("graph_attempt") == item.attempt else c for c in policy["calls"]]
+                             and c.get("graph_attempt") == item.attempt
+                             and not (checkpoints.FLAG in run.input_json and c["outcome"] == "success")
+                             else c for c in policy["calls"]]
             run.input_json = {**run.input_json, "responses_retry": {**policy, "calls": updated_calls, "last_retry_decision": reason}}
             return retryable, reason
 
@@ -624,7 +666,8 @@ class GraphExecutionService:
             node = next(n for n in plan.nodes if n.node_id == item.node_id)
             if not self._ready(plan, node, jobs, accepted):
                 raise RuntimeContractError("dependency barrier is not satisfied")
-            if SCOPE_KEY in run.input_json:
+            protected = checkpoints.FLAG in run.input_json and not self._verification_required(run, job)
+            if not protected and SCOPE_KEY in run.input_json:
                 await require_scope(session, run.user_id, run.input_json[SCOPE_KEY])
             expected_quality = evaluate_result(item.job_id, result, self._upstream(plan, node, accepted))
             if (result.module_id is not node.module_id or quality != expected_quality
@@ -641,6 +684,8 @@ class GraphExecutionService:
                 if (row is None or row.state != "verified"
                         or row.checkpoint["draft"]["result"] != result_to_json(result)):
                     raise RuntimeContractError("POSITIONING has no verified draft")
+            if protected:
+                await checkpoints.consume(session, run, item)
             raw = bounded({"schema_version": ARTIFACT_SCHEMA, "run_id": item.run_id, "plan_revision": revision,
                 "node_id": node.node_id, "module_id": node.module_id.value,
                 "execution_result": result_to_json(result), "quality": quality})

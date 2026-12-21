@@ -709,6 +709,23 @@ class UrlCache(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class GraphResponseCheckpoint(Base):
+    __tablename__ = "graph_response_checkpoints"
+    __table_args__ = (
+        CheckConstraint("expires_at > created_at", name="ck_graph_checkpoint_expiry"),
+        CheckConstraint("octet_length(ciphertext) BETWEEN 17 AND 524304", name="ck_graph_checkpoint_size"),
+    )
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.job_id", ondelete="CASCADE"), primary_key=True)
+    call_id: Mapped[str] = mapped_column(String(32), unique=True)
+    codec: Mapped[int] = mapped_column(Integer)
+    key_id: Mapped[str] = mapped_column(String(48))
+    nonce: Mapped[bytes] = mapped_column(LargeBinary(12))
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class PositioningVerification(Base):
     __tablename__ = "positioning_verifications"
 

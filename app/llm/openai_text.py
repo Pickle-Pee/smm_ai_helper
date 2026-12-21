@@ -15,7 +15,7 @@ from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm import monetary_guard, usage_observer
 from app.services.result_commit import complete_before_cancel
-from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
+from app.llm.telemetry import DurableHooks, correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.llm.provider_payload import reject_service_credentials
 from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
@@ -220,6 +220,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     hooks = provider_hooks()
     fields["retry_owner"] = "workflow" if hooks else "graph" if single_attempt else "transport"
     fields["retry_decision"] = "owner_pending" if single_attempt or hooks else "transport_policy"
+    if isinstance(hooks, DurableHooks) and live_staging_enabled():
+        raise RuntimeError("Graph checkpoints do not support staging accounting")
     if hooks:
         await hooks[0](fields)
     _log_provider_event({**fields, "event": "started"})
@@ -351,8 +353,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             else "reported" if all(s in {"reported", "reported_zero"} for s in states)
             else "missing" if all(s == "missing" for s in states) else "unknown")
         # A synchronous log sink can block. On a checkpointed success put
-        # the existing durable writes first, without changing billing order.
-        checkpoint_success = hooks is not None and len(hooks) == 3 and outcome == "success"
+        # durable writes ahead of the finished event.
+        checkpoint_success = hooks is not None and len(hooks) >= 3 and outcome == "success"
         if reason is not None:
             _log_response_rejection(reason, payload["model"], payload["max_output_tokens"], data,
                                     request_id=request_id, payload=payload, telemetry=fields)
@@ -360,13 +362,25 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
         sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
-        async def record_receipts():
+        async def account():
             if finish_spend is not None:
                 await finish_spend(fields["http_status"], data, sent=sent)
             if usage_started:
                 uncertain = fields["outcome_unknown"]
                 await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
                                               sent=sent, outcome="unknown" if uncertain else outcome)
+
+        async def record_receipts():
+            if checkpoint_success and isinstance(hooks, DurableHooks):
+                # Write the authenticated response and usage receipt together
+                # before either accounting sink. Never skip settlement on SQL failure.
+                try:
+                    await hooks.checkpoint({**fields, "guarded": finish_spend is not None,
+                                            "observed": usage_started}, checked_text, payload)
+                finally:
+                    await account()
+                return
+            await account()
             if hooks:
                 try:
                     # Connect/pool faults occur before any request can reach the
@@ -499,7 +513,7 @@ async def chat(
     if staging:
         payload["store"] = False
     single_attempt = single_attempt or hooks is not None or staging
-    if hooks is not None and len(hooks) == 3:
+    if hooks is not None and len(hooks) >= 3:
         saved = await hooks[2](payload)
         if saved is not None:
             return saved, {}
