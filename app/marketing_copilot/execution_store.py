@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
 from app.services.telegram_brand_selection import SelectionUnavailable
 from app.services.workspace_execution import SCOPE_KEY, WorkspaceAccessChanged, require_scope
@@ -186,6 +187,7 @@ class ExecutionStore:
             # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
             raise ProviderUnavailable()
 
+    @fenced_result_write
     async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False):
         from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
 

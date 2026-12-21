@@ -12,8 +12,14 @@ At run creation, the service snapshots `input_json.responses_retry`: policy
 version, maximum calls, maximum cumulative requested output tokens and the bounded
 call receipts. The call cap is three times the number of compiled nodes; the
 aggregate RESPONSES_WORKFLOW_MAX_OUTPUT_TOKENS allowance defaults to 192,000. These persisted limits survive
-worker restart and later configuration changes. Missing policy markers retain
-legacy behavior. Coverage and terminal failure state_json rewrites do not erase
+worker restart and later configuration changes. Unmarked runs retain their
+existing scheduling policy. A replacement claim can perform local work but
+cannot start another Responses POST without durable evidence of the prior
+outcome. A 429, confirmed empty anomaly or pre-connect failure records
+`legacy_safe_retry[job_id]` with the next attempt number under the active
+lease. An expired replacement cannot reuse that authorization. No prior
+receipt or marker is backfilled. Rollback requires draining these workers
+because older workers do not enforce this marker. Coverage and terminal failure state_json rewrites do not erase
 the governor because its metadata belongs to input_json.
 
 Existing governed runs remain governed when the flag is switched off; the flag
@@ -57,18 +63,18 @@ so aggregate limits cannot be overdrawn through parallel commits.
 
 | Observed condition | Governed decision | Legacy graph behavior |
 | --- | --- | --- |
-| HTTP 429/500/502/503/504 response | Workflow may defer retry within all caps | Deferred retry within three claims |
-| incomplete_empty_max_output_tokens with explicit zero output/reasoning | Workflow may defer retry within all caps | Deferred retry within three claims |
+| HTTP 429 response | Workflow may defer retry within all caps | One explicitly authorized next attempt |
+| incomplete_empty_max_output_tokens with explicit zero output/reasoning | Workflow may defer retry within all caps | One explicitly authorized next attempt |
 | Other incomplete / refusal / malformed envelope | Terminal rejection | Terminal rejection |
 | Executor validation / Quality Gate rejection | Terminal existing failure | Terminal existing failure |
-| HTTP 408 | Unknown outcome: stop, do not resend automatically | Deferred retry |
-| Timeout after sending / transport loss | Unknown outcome: stop, do not resend automatically | Deferred retry |
-| Cancellation | Propagate cancellation; reserved outcome blocks later resend | Replacement may resend after lease expiry |
-| Worker crash / missing completion receipt | Reserved outcome is conservatively unknown; replacement cannot resend node | Replacement may resend after lease expiry |
+| HTTP 408 or 5xx | Unknown outcome: stop, do not resend automatically | No provider resend on replacement |
+| Timeout after sending / transport loss | Unknown outcome: stop, do not resend automatically | No provider resend on replacement |
+| Cancellation | Propagate cancellation; reserved outcome blocks later resend | No provider resend on replacement |
+| Worker crash / missing completion receipt | Reserved outcome is conservatively unknown; replacement cannot resend node | No provider resend on replacement |
 | Lease expired or fencing token replaced | Stale owner cannot reserve or persist completion | Existing fencing retained |
 | Attempt / call / allowance cap exhausted | Predictable terminal failure; no further POST | Three-claim exhaustion remains terminal |
 | Persistence unavailable before reservation commit | No POST admitted | Existing worker leaves lease recoverable |
-| Persistence unavailable after provider response | Receipt may remain reserved; stop rather than assume success | Replacement may resend |
+| Persistence unavailable after provider response | Receipt may remain reserved; stop rather than assume success | No provider resend on replacement |
 
 The decision to stop after an unknown outcome is the workflow owner's explicit
 policy. There is no new automatic recovery or manual replay endpoint for uncertain
@@ -89,7 +95,7 @@ node failure stops the graph. Acceptance and dependency barriers are unchanged.
 
 ## Restart, fencing and conservative gaps
 
-A crash before reservation leaves no provider receipt, so a replacement may retry
+In a governed run a crash before reservation leaves no provider receipt, so a replacement may retry
 within the durable claim budget. A reservation is a durable permission to try
 sending, not proof that HTTP started.
 A crash after its commit but before POST can stop work that never reached the
@@ -128,6 +134,18 @@ or owned-site extraction are outside this enrollment. Their retry exposure is
 listed in responses-workflow-diagnostics.md. Extending governance to those distinct
 contracts requires a separate change; this PR does not refactor the orchestrator.
 
+## Result persistence
+
+The shared text transport only retries an explicit rate limit or its narrow
+unsupported-temperature rejection. A missing spending envelope never enables
+automatic retry of a server error. A caller cancellation allows up to five
+seconds for an in-progress accounting or result write to drain. The original
+cancellation then propagates. A hard process exit can still lose an uncommitted
+result. Local result transactions recheck ownership and may make one extra
+attempt on a database connection or operational fault. If COMMIT succeeded
+before the connection broke, the original receipt remains authoritative.
+Read it with the original identity. Never regenerate to resolve a lost ACK.
+
 ## Verification and limits
 
 Use offline MockTransport/fake services to exercise repeated HTTP 503, HTTP 408,
@@ -147,7 +165,7 @@ checks are real. Tests remove their triggers/functions and run data.
 They verify rollback, competing replacement claims, stale-owner fencing, lease
 retention until expiry on an uncommitted transition, and lease release on a
 committed terminal/deferred transition. Unknown outcomes never repeat a POST;
-known HTTP 503 recovery remains bounded by three sends.
+HTTP 5xx is fenced and known HTTP 429 recovery remains bounded by three sends.
 
 Receipt persistence errors must not replace an existing provider HTTP/envelope,
 transport or cancellation exception. The original exception keeps a content-free

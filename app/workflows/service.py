@@ -14,6 +14,7 @@ from app.config import settings
 from app.db import AsyncSessionLocal
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
+from app.services.result_commit import fenced_result_write
 from app.models import BrandProfile, Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, ProjectDiscussionTurn, User, UserPreferredName, WorkflowDelivery
 from app.services.brand_profile_service import BrandProfileService
 from app.services.identity_service import IdentityService
@@ -433,6 +434,7 @@ class MarketingWorkflowService:
         for part, payload in enumerate(parts):
             session.add(WorkflowDelivery(job_id=job_id, part=part, payload_json=payload, available_at=self.clock()))
 
+    @fenced_result_write
     async def finish(self, item, artifact, parts):
         async with self.sessions() as session, session.begin():
             await end_attempt(session, item.job_id, item.token)

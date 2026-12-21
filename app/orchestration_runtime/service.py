@@ -10,10 +10,13 @@ from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
+import httpx
+
 from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
+from app.services.result_commit import fenced_result_write
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
@@ -390,9 +393,17 @@ class GraphExecutionService:
             active = await self._active(session, item)
             if active is None:
                 raise RetryGovernanceError("inactive_graph_attempt")
-            run, job, _ = active
+            run, job, lease = active
             checkpointed = self._verification_required(run, job)
             if "responses_retry" not in run.input_json:
+                # A replacement has no durable evidence that the prior claim
+                # stopped before POST. Local work can still run without HTTP.
+                retry = run.input_json.get("legacy_safe_retry", {}).get(item.job_id)
+                if lease.attempts > 1 and retry != lease.attempts:
+                    async def deny_repost(*_):
+                        raise RetryGovernanceError("legacy_attempt_without_receipt")
+
+                    return deny_repost, deny_repost
                 return None
         if verification and not checkpointed:
             raise RetryGovernanceError("verification_not_enabled")
@@ -514,7 +525,21 @@ class GraphExecutionService:
             run, _job, lease = active
             policy = run.input_json.get("responses_retry")
             if policy is None:
-                return legacy_retryable, "legacy_retry" if legacy_retryable else "legacy_stop"
+                # One explicit refusal or pre-connect failure can authorize
+                # only the next claim of this job. Expiry never extends it.
+                safe, reason = decision(exc)
+                if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    safe, reason = True, "retry_before_send"
+                if not legacy_retryable or not safe:
+                    return False, "legacy_stop"
+                if lease.attempts >= self.max_attempts:
+                    # fail() enforces the cap. Preserve provider_transient
+                    # classification without authorizing another claim.
+                    return True, "stop_retry_exhausted"
+                run.input_json = {**run.input_json, "legacy_safe_retry": {
+                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: lease.attempts + 1,
+                }}
+                return True, reason
             retryable, reason = decision(exc)
             calls = [c for c in policy["calls"] if c["node_id"] == item.node_id]
             if any(c["outcome"] in {"reserved", "unknown", "success"} for c in calls):
@@ -564,7 +589,14 @@ class GraphExecutionService:
             return node.binding, request
 
     async def finish(self, item, result, quality):
-        wake = []
+        wake = await self._commit_result(item, result, quality)
+        if wake is False:
+            return False
+        await self._wake(wake)
+        return True
+
+    @fenced_result_write
+    async def _commit_result(self, item, result, quality):
         async with self.sessions() as session, session.begin():
             await end_attempt(session, item.job_id, item.claim_token)
             active = await self._active(session, item)
@@ -603,9 +635,7 @@ class GraphExecutionService:
                 result_json={"artifact_key": key, "artifact_fingerprint": fingerprint(raw), "schema_version": ARTIFACT_SCHEMA})
             lease.claim_token = lease.lease_until = None
             await session.flush()
-            wake = await self._advance_locked(session, run)
-        await self._wake(wake)
-        return True
+            return await self._advance_locked(session, run)
 
     async def _terminal(self, session, run, job, lease, code, *, blocked=False, reasons=()):
         if self._verification_required(run, job):

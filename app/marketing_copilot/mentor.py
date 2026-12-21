@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.services.result_commit import fenced_result_write
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
 from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
@@ -511,6 +512,7 @@ class CaseMentorService:
             MarketingArtifact.artifact_type.in_(["case_mentor_execution.v1", "case_mentor_answer.v1"]),
             MarketingArtifact.created_at >= func.now() - timedelta(days=1)))
 
+    @fenced_result_write
     async def _finish_question(self, actor, run_id, key, token, answer, *, rejected=False):
         async with self.sessions() as session, session.begin():
             await self._source(session, actor, run_id, lock=True)

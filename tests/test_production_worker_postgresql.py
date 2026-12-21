@@ -203,9 +203,9 @@ def test_shutdown_leaves_both_active_leases_recoverable(mvp_database):
 
 
 @pytest.mark.parametrize("status,body,attempts", [
-    *((status, {"error": "SECRET"}, 3) for status in (408, 429, 500, 502, 503, 504)),
+    *((status, {"error": "SECRET"}, 3 if status == 429 else 1) for status in (408, 429, 500, 502, 503, 504)),
     *((status, {"error": "SECRET"}, 1) for status in (400, 401, 403)),
-    ("timeout", {}, 3), ("transport", {}, 3), ("protocol", {}, 3),
+    ("timeout", {}, 1), ("transport", {}, 3), ("protocol", {}, 1),
     (200, "invalid JSON SECRET", 1), (200, {"output_text": "malformed SECRET"}, 1),
     (200, {"output_text": '{}'}, 1),
     (200, {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},

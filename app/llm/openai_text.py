@@ -14,6 +14,7 @@ import httpx
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm import monetary_guard, usage_observer
+from app.services.result_commit import complete_before_cancel
 from app.llm.telemetry import correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
 from app.llm.provider_payload import reject_service_credentials
@@ -21,8 +22,6 @@ from app.model_generation_policy import ModuleOutputBudget, module_output_tokens
 
 log = logging.getLogger(__name__)
 
-# HTTP 408 may describe an unknown execution outcome; leave retry to the owner.
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_LEGACY_POSTS = 3
 
 
@@ -302,7 +301,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             response_received=response is not None,
             # Reported zero is a counter, never proof that a POST was free.
             billing_outcome="unknown",
-            outcome_unknown=response is None or response.status_code == 408,
+            outcome_unknown=response is None or response.status_code == 408 or response.status_code >= 500,
         )
         fields.update(_response_metadata(data, payload["max_output_tokens"]))
         if response is None:
@@ -356,33 +355,38 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         else:
             _log_provider_event(fields, level=logging.INFO if outcome == "success" else logging.WARNING)
         sent = request_started and not isinstance(primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-        if finish_spend is not None:
-            await finish_spend(fields["http_status"], data, sent=sent)
-        if usage_started:
-            uncertain = fields["outcome_unknown"] or (response is not None and response.status_code >= 500)
-            await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
-                                          sent=sent, outcome="unknown" if uncertain else outcome)
-        if hooks:
-            try:
-                # Connect/pool faults occur before any request can reach the
-                # provider. Other transport failures leave completion unknown.
-                receipt = {**fields, "request_not_sent": not request_started or isinstance(
-                    primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
-                if response is not None and response.status_code == 429:
-                    receipt["retry_after"] = response.headers.get("Retry-After")
-                if len(hooks) == 3 and outcome == "success":
-                    await hooks[1](receipt, _single_attempt_output(data), payload)
-                else:
-                    await hooks[1](receipt)
-            except Exception as diagnostic_error:
-                log.error("Provider receipt persistence failed provider_call_id=%s error_type=%s",
-                          fields["provider_call_id"], type(diagnostic_error).__name__)
-                if primary_error is None:
-                    # Never accept a successful result without a durable receipt.
-                    raise
-                primary_error.add_note("Provider receipt persistence failed; reservation remains unresolved.")
-                # Keep the primary exception in flight. The durable reservation
-                # remains conservative and the workflow owner decides recovery.
+
+        async def record_receipts():
+            if finish_spend is not None:
+                await finish_spend(fields["http_status"], data, sent=sent)
+            if usage_started:
+                uncertain = fields["outcome_unknown"]
+                await usage_observer.finished(fields["provider_call_id"], fields["http_status"], data,
+                                              sent=sent, outcome="unknown" if uncertain else outcome)
+            if hooks:
+                try:
+                    # Connect/pool faults occur before any request can reach the
+                    # provider. Other transport failures leave completion unknown.
+                    receipt = {**fields, "request_not_sent": not request_started or isinstance(
+                        primary_error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))}
+                    if response is not None and response.status_code == 429:
+                        receipt["retry_after"] = response.headers.get("Retry-After")
+                    if len(hooks) == 3 and outcome == "success":
+                        await hooks[1](receipt, _single_attempt_output(data), payload)
+                    else:
+                        await hooks[1](receipt)
+                except Exception as diagnostic_error:
+                    log.error("Provider receipt persistence failed provider_call_id=%s error_type=%s",
+                              fields["provider_call_id"], type(diagnostic_error).__name__)
+                    if primary_error is None:
+                        # Never accept a successful result without a durable receipt.
+                        raise
+                    primary_error.add_note("Provider receipt persistence failed; reservation remains unresolved.")
+                    # Keep the primary exception in flight. The durable reservation
+                    # remains conservative and the workflow owner decides recovery.
+
+        if finish_spend is not None or usage_started or hooks:
+            await complete_before_cancel(record_receipts())
 
 
 def _extract_output_text(data: Dict[str, Any]) -> str:
@@ -515,9 +519,9 @@ async def chat(
                     # It consumes a normal attempt and never changes text.format.
                     payload.pop("temperature")
                     continue
-            if (not single_attempt and resp.status_code in RETRYABLE_STATUS_CODES
-                    and (not monetary_guard.required() or resp.status_code < 500)
-                    and attempt + 1 < posts):
+            # A server error can arrive after upstream acceptance even when
+            # no local spending envelope is configured.
+            if not single_attempt and resp.status_code == 429 and attempt + 1 < posts:
                 await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
                 continue
             resp.raise_for_status()
