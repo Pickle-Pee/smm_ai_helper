@@ -11,7 +11,9 @@ _NUMBERS = {
 }
 _NUMBER = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
 _SENTENCE_LANGUAGE = re.compile(
-    rf"\b(?:in|write|give|use)\s+({_NUMBER})\s+(?:short\s+)?(english|russian)\s+(sentences?)\b"
+    r"(?:^|(?<=[.!?;\n]))[ \t]*(?:please[,]?\s+)?"
+    r"(?:(?:answer|reply|respond|explain|summarize)\s+in|in|write|give|use)"
+    rf"\s+({_NUMBER})\s+(?:short\s+)?(english|russian)\s+(sentences?)\b"
 )
 _SENTENCES = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|коротк\w*)\s+)?(?:sentences?|предложени\w*)\b")
 _ITEMS = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|bullet|коротк\w*|кратк\w*)\s+)?(?:points?|bullets?|items?|пункт\w*)\b")

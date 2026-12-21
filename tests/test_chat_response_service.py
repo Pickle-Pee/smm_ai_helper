@@ -542,3 +542,22 @@ def test_sentence_language_is_a_bounded_answer_without_optional_shortening(monke
     shorten.assert_not_awaited()
     assert f"entire answer in {language}" in provider.await_args.kwargs["messages"][0]["content"]
     assert RequestedReplyFormat.from_text("Our brochure contains one English sentence.") is None
+
+
+@pytest.mark.parametrize("background", [
+    "We use one English sentence in the ad.",
+    "Our pitch is written in one English sentence.",
+    "Our ads give two Russian sentences as examples.",
+])
+def test_language_description_does_not_demote_a_strategy_to_a_short_reply(background):
+    from app.marketing_copilot import ExecutionPolicy
+    from app.marketing_copilot.contracts import ExecutionMode, IntentKind
+    from app.marketing_orchestrator import PlanningContext
+    from app.services.requested_reply_format import RequestedReplyFormat
+    from tests.test_marketing_copilot import intent
+
+    text = background + " Propose a marketing strategy with channels, stages and KPIs."
+    policy = ExecutionPolicy().decide(intent(IntentKind.MARKETING_STRATEGY), PlanningContext(), message=text)
+    assert policy.mode is ExecutionMode.WORKFLOW
+    assert not RequestedReplyFormat.requests_bounded_reply(text)
+    assert RequestedReplyFormat.from_text("Please reply in two short English sentences.").sentences == 2
