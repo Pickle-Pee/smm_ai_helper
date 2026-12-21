@@ -4,6 +4,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from app.marketing_orchestrator.strategy import LEAD_DEFINITION_MISSING, WEEKLY_MEASUREMENT_MISSING
 from app.marketing_tools.observed_metrics import ObservedMetrics
+from app.marketing_tools.financial_metrics import QUESTIONS
 from app.module_execution.executors.common import plain
 from app.module_execution.executors.creator import CreatorExecutor
 from app.module_execution.executors.claim_support import strategy_claim
@@ -23,6 +24,7 @@ SCHEMAS = {ModuleId.COMPETITOR_ANALYSIS: CompetitorOutput, ModuleId.POSITIONING:
 
 
 _BUSINESS_QUESTIONS = {
+    **QUESTIONS,
     "product": "Какой продукт или услугу вы предлагаете?",
     "business_goal": "Какого результата вы хотите достичь?",
     "target_or_target_hypothesis": "Кто ваша целевая аудитория?",
@@ -217,7 +219,7 @@ def calculation_presentation(value):
         if any(not answer.endswith("%") for _, answer in value.rows):
             formulas.append("расходы / число действий")
         return dto.ObservedCalculation(outputs=dict(value.rows), table=value.table,
-                                       row_order=[label for label, _ in value.rows], formula=", ".join(formulas))
+                                       row_order=[label for label, _ in value.rows], formula=value.formula or ", ".join(formulas))
     inputs = {k: str(v) for k, v in value.inputs.model_dump().items() if k != "target" and v is not None}
     outputs = {k: str(getattr(value, k)) for k in ("clicks", "leads", "required_traffic", "required_budget")
                if getattr(value, k) is not None}

@@ -160,11 +160,13 @@ class CopilotAPIService:
             dialogue = ()
         interpretation_message = redact_provider_text(payload.message) if synthetic_chat else payload.message
         staging = workspace_scope is not None and live_staging_enabled()
+        prior = dialogue[-1]["user"] if dialogue and not excludes_saved_brand(payload.message) else None
         request = CopilotRequest(actor_id=owner, request_id=payload.request_key, message=payload.message,
             current_request=current_entries(payload), brand_profile=brand, conversation=conversation,
             owned_site_url=payload.owned_site_url,
             available_tools=frozenset() if staging else frozenset({ToolCapability.SITE_FETCH}),
-            has_prior_chat=bool(dialogue))
+            has_prior_chat=bool(dialogue),
+            previous_calculation_input=prior if prior and prior.strip() and len(prior) <= 600 else None)
         if staging and (payload.owned_site_url or payload.competitor_urls or payload.market_source_urls):
             raise CopilotAPIError(403, "forbidden")
         acquired = None

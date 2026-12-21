@@ -247,7 +247,10 @@ async def execute(message, actor, state, pending, *, processing_text=None):
         else:
             pending["phase"] = "rewrite"
             await save(state, pending, renew=True)
-            groups = (response.actions if response.code == "strategy_resources_unclear" else
+            use_actions = response.code == "strategy_resources_unclear" or (
+                response.code == "observed_metrics_incomplete" and response.actions
+                and any(k not in render.FIELDS for group in response.alternatives for k in group))
+            groups = (response.actions if use_actions else
                       ["; ".join(render.FIELDS.get(k, "Уточните задачу и исходные данные.") for k in group)
                        for group in response.alternatives])
             if response.code == "strategy_resources_unclear":

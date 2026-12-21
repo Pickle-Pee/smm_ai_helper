@@ -28,6 +28,9 @@ Use CONVERSATION for a short conceptual question in any language, and for asking
 which number is missing rather than requesting an actual calculation.
 A request to compute observed conversion, stage-to-stage rates, or cost per
 action is LEAD_FUNNEL_CALCULATION, including separate periods and currencies.
+The same applies to a standalone calculation of CAC, CPA, ROAS, ROMI,
+average order value, revenue, gross profit, gross margin, absolute or relative
+change and percentage points. Do not generate or infer the numeric answer.
 Use MARKET_ANALYSIS for analysis of a market from supplied source excerpts or
 pages, even without any competitors. Copy the specific category or offering
 verbatim into product. For an interpretation of only the owner's data without

@@ -15,6 +15,7 @@ class ObservationsNeeded(ValueError):
 class ObservedMetrics:
     rows: tuple[tuple[str, str], ...]
     table: bool
+    formula: str | None = None
 
 
 _COUNT = r"(?:[0-9]{1,3}(?: [0-9]{3}){1,4}|[0-9]{1,15})"
@@ -29,7 +30,7 @@ _RATIO = re.compile(_START + rf"({_COUNT})(?:\s+([а-яёa-z]+))?\s+(?:из|out 
 _UNITS = {
     "посетители": r"посетител\w*", "обращения": r"обращени\w*",
     "лиды": r"лид(?:а|ов|ы)?|leads?", "заявки": r"заяв(?:ка|ок|ки|ку|ках)",
-    "записи": r"запис(?:ей|и|ь|ях)", "визиты": r"визит\w*",
+    "записи": r"запис(?:ей|и|ь|ях)|bookings?", "визиты": r"визит\w*|visits?",
     "продажи": r"продаж(?:а|и|у)?|sales?",
     "покупки": r"покуп(?:ка|ки|ок|ку)|purchases?", "заказы": r"заказ(?:а|ов|ы)?|orders?", "клики": r"клик\w*|clicks?",
 }
@@ -44,7 +45,7 @@ _COST_NAMES = {
     "обращения": "Стоимость обращения", "клики": "CPC", "посетители": "Стоимость посетителя",
 }
 _REQUESTED_ACTION = re.compile(
-    rf"\b(?:стоимость|стоить?|цена|за|делени[ея] расходов на)\s+"
+    rf"\b(?:стоимость|стоить?|цена|за|делени[ея] расходов на|cost per)\s+"
     rf"(?:од(?:ного|ной|ин|на|ну)\s+)?({_UNIT})\b", re.I)
 _NAMED_MONTH = re.compile(
     r"\b(январ|феврал|март|апрел|ма(?=[йяе]\b)|июн|июл|август|сентябр|октябр|ноябр|декабр|"
@@ -70,7 +71,7 @@ _STANDALONE_SPEND = re.compile(r"\s*(?:расход[ыа]?|потрачено|п
 _CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи]|conversion)\b", re.I)
 _CONVERSION_TARGET = re.compile(rf"\bконверси\w*\s+в\s+({_UNIT})\b", re.I)
 _DIVISION = re.compile(_START + rf"({_AMOUNT})\s*[/÷]\s*({_COUNT})(?![\w-]|[., ][0-9])")
-_COST = re.compile(r"\b(?:стоимост\w*|стоить?|цен[ау]|делени\w*|cpl|cpc)\b", re.I)
+_COST = re.compile(r"\b(?:стоимост\w*|стоить?|цен[ау]|делени\w*|cpl|cpc|cost per)\b", re.I)
 _PRECISION = re.compile(r"до (одного|двух|тр[её]х|четыр[её]х|[0-6]) зна(?:к|ка|ков)\b", re.I)
 _AMBIGUOUS = re.compile(r"\b(?:около|примерно|более|менее|свыше|минимум|максимум|порядка|или|or|about|around|approximately)\b|"
                         r"\b(?:не|минус|плюс|not|minus)\s+[0-9]|"
