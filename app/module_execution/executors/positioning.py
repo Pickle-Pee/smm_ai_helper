@@ -3,6 +3,7 @@ from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, C
 from app.module_registry import ModuleId, ModuleRegistry
 from app.model_generation_policy import ModuleOutputBudget
 
+from .common import ExecutorOutputError, OutputFailureStage, WireRule
 from .common import (
     BaseExecutor, SemanticRule, StatementSemanticsError, blocked, facts_for,
     first_party_evidence, scoped_facts, parent_claims, log,
@@ -329,10 +330,16 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             parents = parent_claims(request)
             output_type = self.output_type_for(request, evidence)
             canonical = support_response_schema(output_type, (e.record.evidence_id for e in evidence), parents)
-            return decode_support_selection_wire(payload, canonical, output_type,
-                request.expected_outputs, evidence, parents, parent_assertions=tuple(
-                    text for claim in parents.values() for text in assertion_support(claim.value)),
-                strategy_selection=self._strategy_selection)
+            try:
+                return decode_support_selection_wire(payload, canonical, output_type,
+                    request.expected_outputs, evidence, parents, parent_assertions=tuple(
+                        text for claim in parents.values() for text in assertion_support(claim.value)),
+                    strategy_selection=self._strategy_selection)
+            except ExecutorOutputError:
+                raise
+            except (ValueError, TypeError):
+                raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID,
+                                          wire_rule=WireRule.POSITIONING_SELECTION) from None
         if self._product_support_wire:
             return decode_product_wire(payload, evidence)
         return super().decode_wire_payload(request, payload, evidence)

@@ -48,6 +48,10 @@ def test_expired_unmarked_graph_claim_cannot_repeat_unknown_post(monkeypatch):
             await invoke(store.service(), store)
         with pytest.raises(RetryGovernanceError):
             await invoke(store.restart(), store)
+        from dataclasses import replace
+        store.item = replace(store.item, attempt=1)
+        with pytest.raises(RetryGovernanceError):
+            await invoke(store.service(), store)
         assert len(posts) == 1
 
     asyncio.run(exercise())

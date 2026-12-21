@@ -46,11 +46,24 @@ class OutputFailureStage(str, Enum):
     RESULT_CONTRACT_INVALID = "result_contract_invalid"
 
 
+class WireRule(str, Enum):
+    AUDIENCE_NOT_GROUNDED = "audience_not_grounded"
+    AUDIENCE_OVERLAP = "audience_overlap"
+    INTERNAL_LABEL = "internal_audience_label"
+    VISIT_WINDOW = "visit_window"
+    DISTINCT_MESSAGES = "distinct_messages"
+    DISTINCT_POSTS = "distinct_posts"
+    POSITIONING_SELECTION = "positioning_selection"
+
+
 class ExecutorOutputError(ValueError):
     """The provider returned an invalid structured module output (never retried)."""
 
-    def __init__(self, message="Invalid structured module output", *, stage=OutputFailureStage.RESULT_CONTRACT_INVALID):
+    def __init__(self, message="Invalid structured module output", *, stage=OutputFailureStage.RESULT_CONTRACT_INVALID,
+                 wire_rule=None):
         super().__init__(message)
+        self.module_id = None
+        self.wire_rule = WireRule(wire_rule) if wire_rule is not None else None
         self.stage = OutputFailureStage(stage)
 
 
@@ -464,14 +477,17 @@ supplied product_truth/confirmed_business_fact may support confirmed product cla
             # Validation exceptions may contain model text. Expose only a bounded
             # stage and suppress their traceback in callers that log exceptions.
             if diagnostic is not None:
-                raise ResultContractError(diagnostic.failure_rule, stage=stage,
-                    output_index=diagnostic.output_index,
-                    experiment_index=diagnostic.experiment_index) from None
-            if isinstance(exc, StatementSemanticsError) and exc.numeric_context_reason is not None:
-                raise StatementSemanticsError(exc.rule, numeric_location=exc.numeric_location,
+                safe = ResultContractError(diagnostic.failure_rule, stage=stage,
+                    output_index=diagnostic.output_index, experiment_index=diagnostic.experiment_index)
+            elif isinstance(exc, StatementSemanticsError):
+                safe = StatementSemanticsError(exc.rule, numeric_location=exc.numeric_location,
                     numeric_context_reason=exc.numeric_context_reason, output_index=exc.output_index,
-                    numeric_context_index=exc.numeric_context_index) from None
-            raise ExecutorOutputError(stage=stage) from None
+                    numeric_context_index=exc.numeric_context_index)
+            else:
+                safe = ExecutorOutputError(stage=stage,
+                    wire_rule=exc.wire_rule if isinstance(exc, ExecutorOutputError) else None)
+            safe.module_id = self.module_id
+            raise safe from None
 
     def build_result(self, request, output, evidence, parents):
         if (len(output.outputs) != len(request.expected_outputs)

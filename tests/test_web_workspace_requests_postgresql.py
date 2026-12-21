@@ -178,8 +178,11 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
 
                     interpreter.side_effect = pause_after_intent
                 if kind == "module_rejection":
-                    from app.module_execution.executors import ExecutorOutputError
-                    failed = AsyncMock(side_effect=ExecutorOutputError())
+                    from app.module_execution.executors.common import SemanticRule, StatementSemanticsError
+                    from app.module_registry import ModuleId
+                    error = StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)
+                    error.module_id = ModuleId.MARKET_ANALYSIS
+                    failed = AsyncMock(side_effect=error)
                     monkeypatch.setattr(app.state.copilot_api.copilot, "execute", failed)
                     body = {"request_key": key, "revision": 1, "message": "Сделай два объявления."}
                     response = await owner.post(path, json=body)
@@ -190,6 +193,16 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     assert (await owner.post(path, json=body)).json()["state"] == "failed"
                     interpreter.assert_awaited_once()
                     failed.assert_awaited_once()
+                    async with mvp_database() as db:
+                        receipt = (await db.scalars(select(MarketingRun).where(
+                            MarketingRun.workflow_type == WORKSPACE_RECEIPT,
+                            MarketingRun.state_json["outcome"].astext == "rejected",
+                        ))).one()
+                        diagnostic = receipt.state_json["diagnostic"]
+                        assert diagnostic["module"] == "MARKET_ANALYSIS"
+                        assert diagnostic["failed_rule"] == "observation_support_required"
+                        assert diagnostic["correlation_id"] == receipt.run_id
+                        assert "observation_support_required" not in response.text
                     return
                 if kind in {"rejected", "provider_invalid"}:
                     rejected = AsyncMock(return_value=(json.dumps({"words": ["Недопустимый", "текст"]}), {}))

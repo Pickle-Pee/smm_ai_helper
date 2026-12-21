@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.db import AsyncSessionLocal
 from app.services.result_commit import fenced_result_write
+from app.module_execution.rejections import positioning_rejection, rejection
 from app.llm.provider_retry import retry_available_at
 from app.llm.telemetry import provider_execution_remaining
 from app.models import Job, JobExecution, JobStatus, MarketingArtifact, MarketingRun, OrchestrationPlanRecord, PositioningVerification, User, WorkflowDelivery
@@ -393,13 +394,13 @@ class GraphExecutionService:
             active = await self._active(session, item)
             if active is None:
                 raise RetryGovernanceError("inactive_graph_attempt")
-            run, job, _ = active
+            run, job, lease = active
             checkpointed = self._verification_required(run, job)
             if "responses_retry" not in run.input_json:
                 # A replacement has no durable evidence that the prior claim
                 # stopped before POST. Local work can still run without HTTP.
                 retry = run.input_json.get("legacy_safe_retry", {}).get(item.job_id)
-                if item.attempt > 1 and retry != item.attempt:
+                if lease.attempts > 1 and retry != lease.attempts:
                     async def deny_repost(*_):
                         raise RetryGovernanceError("legacy_attempt_without_receipt")
 
@@ -533,7 +534,7 @@ class GraphExecutionService:
                 if not legacy_retryable or not safe or lease.attempts >= self.max_attempts:
                     return False, "legacy_stop"
                 run.input_json = {**run.input_json, "legacy_safe_retry": {
-                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: item.attempt + 1,
+                    **run.input_json.get("legacy_safe_retry", {}), item.job_id: lease.attempts + 1,
                 }}
                 return True, reason
             retryable, reason = decision(exc)
@@ -633,13 +634,15 @@ class GraphExecutionService:
             await session.flush()
             return await self._advance_locked(session, run)
 
-    async def _terminal(self, session, run, job, lease, code, *, blocked=False, reasons=()):
+    async def _terminal(self, session, run, job, lease, code, *, blocked=False, reasons=(), diagnostic=None):
         if self._verification_required(run, job):
             checkpoint = await session.get(PositioningVerification, job.job_id)
             if checkpoint is None:
                 session.add(PositioningVerification(job_id=job.job_id, state="blocked",
                     checkpoint={"reason": code}, updated_at=self.clock()))
-            elif checkpoint.state not in {"rejected", "blocked"}:
+            elif not diagnostic:
+                diagnostic = positioning_rejection(checkpoint.checkpoint)
+            if checkpoint is not None and checkpoint.state not in {"rejected", "blocked"}:
                 checkpoint.state = "blocked"
                 checkpoint.checkpoint = {**checkpoint.checkpoint, "reason": code}
                 checkpoint.updated_at = self.clock()
@@ -649,7 +652,20 @@ class GraphExecutionService:
             _, plan = await self._plan(session, run.run_id)
         except (ValueError, LookupError, TypeError):
             plan = None  # Corrupt persisted contracts still fail the whole run closed.
+        if not diagnostic and code == "quality_rejected":
+            diagnostic = rejection(job.payload_json["module_id"], "quality", "quality_rejected",
+                                   "fully_accepted", "module_quality.v1", response=None, prompt=None)
+        if diagnostic:
+            diagnostic = {
+                **diagnostic, "correlation_id": job.job_id, "attempts": lease.attempts,
+            }
         if plan is not None and optional(next((n for n in plan.nodes if n.node_id == job.workflow_step), None)):
+            # Coverage is recomputed as the graph advances. Keep private
+            # terminal reasons outside that public projection.
+            if diagnostic:
+                run.input_json = {**run.input_json, "optional_rejections": {
+                    **run.input_json.get("optional_rejections", {}), job.job_id: diagnostic,
+                }}
             await session.flush()
             try:
                 return await self._advance_locked(session, run)
@@ -659,11 +675,13 @@ class GraphExecutionService:
                 code, blocked = "invalid_persisted_graph", False
         run.status, run.error = ("blocked" if blocked else "failed"), code
         run.state_json = {"failure": {"code": code, "node_id": job.workflow_step, "blocking_reasons": list(reasons)}}
+        if diagnostic:
+            run.state_json = {**run.state_json, "diagnostic": diagnostic}
         run.updated_at = self.clock().replace(tzinfo=None)
         await session.flush()
         await self._queue_run_notice(session, run)
 
-    async def fail(self, item, *, code, retryable=False, blocking_reasons=(), retry_after=None, remaining=None):
+    async def fail(self, item, *, code, retryable=False, blocking_reasons=(), retry_after=None, remaining=None, diagnostic=None):
         from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
         if code not in {"module_blocked", "quality_rejected", "provider_transient", "execution_invalid"}:
             raise RuntimeContractError("unknown failure code")
@@ -681,6 +699,7 @@ class GraphExecutionService:
                 lease.available_at = max(lease.available_at, available_at)
                 run.status = "queued"
             else:
-                wake = await self._terminal(session, run, job, lease, code, blocked=code == "module_blocked", reasons=reasons)
+                wake = await self._terminal(session, run, job, lease, code, blocked=code == "module_blocked",
+                                            reasons=reasons, diagnostic=diagnostic)
         await self._wake(wake or [])
         return True

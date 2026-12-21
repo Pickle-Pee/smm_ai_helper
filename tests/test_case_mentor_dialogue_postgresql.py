@@ -256,6 +256,10 @@ def test_invented_population_is_not_saved_or_retried_after_service_recreation(mv
                 assert saved.artifact_type == "case_mentor_execution.v1"
                 assert saved.payload_json["state"] == "rejected" and "value" not in saved.payload_json
                 assert saved.payload_json["rejection_source"] == "returned_answer.v1"
+                diagnostic = saved.payload_json["diagnostic"]
+                assert diagnostic["failed_rule"] == "quantity_grounding"
+                assert diagnostic["attempts"] == 1 and len(diagnostic["correlation_id"]) == 64
+                assert "участников" not in str(diagnostic)
                 # A legacy marker predates the validation boundary. Never upgrade it on read.
                 saved.payload_json = {k: v for k, v in saved.payload_json.items() if k != "rejection_source"}
                 await session.commit()
