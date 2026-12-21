@@ -10,10 +10,11 @@ from app.marketing_orchestrator.strategy import (
     explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables,
     explicitly_requests_lead_definition, parse_calendar_weeks,
 )
-from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks
+from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks, dialogue_payment_report
 from app.marketing_tools.business_quantity import quoted_prices
 from app.marketing_tools.strategy_resources import strategy_resource_limits
 
+from .channel_scope import explicit_channel_scope
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
 from .strategy_evidence import ResolvedStrategyEvidence
 
@@ -34,6 +35,8 @@ def _copy_requirements(message):
     if len(counts) == 1:
         requirements["ad_count"] = counts.pop()
         if re.search(r"\b(?:перв\w* (?:текст )?для|втор\w* для|(?:разн\w*|двух|тр[её]х|[23]) (?:сегмент\w*|аудитори\w*)"
+                     r"|для\s+[^.!?\n]{1,180}?(?:\s+и|[,;])\s+отдельно\s+для"
+                     r"|for\s+[^.!?\n]{1,180}?(?:\s+and|[,;])\s+separately\s+for"
                      r"|first for|second for|segments|audiences)\b", message, re.I):
             requirements["distinct_audiences"] = True
         prices = quoted_prices(message, explicit=True)
@@ -59,6 +62,38 @@ def explicit_calendar_weeks(intent):
     from .execution_policy import requested_calendar_duration
     explicit = requested_calendar_duration(intent.requested_output)
     return weeks if explicit and weeks == parse_calendar_weeks(explicit) else None
+
+
+def _brief_limits(context, message, limits):
+    """Keep complete owner-supplied scope in the existing bounded strategy report."""
+    fields = {fact.label: fact.value for fact in context.project_context
+              if fact.authorized and fact.sensitivity is not Sensitivity.SECRET
+              and fact.source == "CURRENT_REQUEST:Authenticated request business input; not independently verified"
+              and isinstance(fact.value, str)}
+    lines = []
+    prior = limits[-1] + " " if len(limits) == 4 else ""
+    for label, key in (("География", "geography"), ("Цель", "business_goal"), ("Ограничения", "economics")):
+        values = re.findall(rf"^{label}:[ \t]*(.*)$", message, re.M | re.I)
+        if len(values) != 1 or key not in fields:
+            continue
+        value = values[0].strip()
+        # A combined economics field may contain historical metrics before the
+        # constraints. Never report a partial sentence or a truncated number.
+        if not value or len(value) > 400:
+            continue
+        if key == "economics":
+            if fields[key] != value and not fields[key].endswith(". " + value):
+                continue
+        elif fields[key] != value:
+            continue
+        # Do not let a long field displace complete shorter fields or
+        # any previously calculated operating limits.
+        line = f"{label}: {value}"
+        if len(prior + "Из брифа. " + " ".join((*lines, line))) <= 800:
+            lines.append(line)
+    if not lines:
+        return limits
+    return (*limits[:3], prior + "Из брифа. " + " ".join(lines))
 
 
 class OrchestratorAdapter:
@@ -105,6 +140,8 @@ class OrchestratorAdapter:
             funnel_report = comparable_weekday_checks(message)
             if intent.funnel_metrics:
                 funnel_report += tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
+            elif not funnel_report:
+                funnel_report = dialogue_payment_report(message)
         weeks = explicit_calendar_weeks(intent) if strategy else None
         limits = ()
         requirements = ()
@@ -130,6 +167,11 @@ class OrchestratorAdapter:
                 schedule = schedule_terms
         elif strategy:
             limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel)
+        if strategy:
+            reported = _brief_limits(context, message, limits)
+            if reported != limits and "resources" not in requirements:
+                requirements = ("resources", *requirements)
+            limits = reported
         introductory_message, variants, brief = explicit_creator_deliverables(message) if strategy else (False, None, None)
         audience_messages = explicit_audience_message_count(message) if strategy else None
         interpretation = RequestInterpretation(
@@ -148,9 +190,14 @@ class OrchestratorAdapter:
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),
         )
-        copy_format = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ()
+        extra_facts = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ()
+        if strategy and (channels := explicit_channel_scope(message)):
+            # An optional owner restriction, never a new required slot or URL role.
+            extra_facts += (AuthorizedContextFact("request.strategy.channels", "channel_scope", channels,
+                source="Explicit channel restriction in the current request",
+                module_relevance=frozenset({ModuleId.VIRTUAL_CMO, ModuleId.CREATOR})),)
         resolved = PlanningContext(
-            project_context=(*context.project_context, *copy_format), known_facts=context.known_facts,
+            project_context=(*context.project_context, *extra_facts), known_facts=context.known_facts,
             upstream_findings=context.upstream_findings, assumptions=assumptions,
             constraints=constraints, available_tools=context.available_tools,
         )

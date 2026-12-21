@@ -208,11 +208,23 @@ def test_corrupted_persisted_mask_fails_closed():
         validate_interpretation(raw, MESSAGE)
 
 
-def test_explicitly_independent_business_does_not_inherit_missing_profile_facts():
-    text = "Для вымышленной мастерской составь стратегию продвижения. Бюджет 0 ₽."
+@pytest.mark.parametrize("text", [
+    "Для вымышленной мастерской составь стратегию продвижения. Бюджет 0 ₽.",
+    "Оцени работу витрины вымышленной торговой точки.",
+    "Вымышленная студия работает после обеда. Что проверить?",
+])
+def test_explicitly_independent_business_does_not_inherit_missing_profile_facts(text):
     context = ContextResolver().resolve(
         current_request=merge_projected_context((entry("product_truth", "Пошив одежды"),),
             NaturalLanguageContextProjection(facts=()), text),
         brand_profile=brand_entries({"product": "Электроника", "audience": "Программисты"}))
     assert not context.known_facts
     assert [fact.value for fact in context.project_context] == ["Пошив одежды"]
+
+
+def test_fictional_creative_element_does_not_discard_real_business_context():
+    text = "Напиши историю вымышленного персонажа для моего бренда."
+    context = ContextResolver().resolve(
+        current_request=merge_projected_context((), NaturalLanguageContextProjection(facts=()), text),
+        brand_profile=brand_entries({"product": "Керамика"}))
+    assert [fact.value for fact in context.known_facts] == ["Керамика"]

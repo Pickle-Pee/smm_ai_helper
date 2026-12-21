@@ -607,6 +607,40 @@ def test_production_composition_selects_closed_strategy_wire_only_for_durable_ro
     assert executor._strategy_selection is durable
 
 
+@pytest.mark.parametrize("product, audience", [
+    ("Консультации по подбору растений", "Начинающие цветоводы"),
+    ("Набор многоразовых сеток для покупок, 4 штуки в наборе.", "Покупатели 20–45 лет"),
+])
+def test_missing_customer_job_yields_a_cited_decision_hypothesis_subject_to_review(product, audience):
+    job = request(ModuleId.POSITIONING, facts=(
+        fact("product", product), fact("target_or_target_hypothesis", audience), fact("product_truth", product),
+    ), outputs=("JTBD_frame", "demand_context", "offer", "RTB"))
+    model = SelectionModel()
+    result = asyncio.run(PositioningExecutor(model_call=model, support_selection_wire=True,
+        strategy_selection=True, provider_schema_projection=True).execute(job))
+    evidence = verification_inputs(job)
+    rows = {r["output_name"]: dict(r) for r in result.payload["outputs"]}
+    for name in ("JTBD_frame", "demand_context"):
+        row = rows[name]
+        assert row["kind"] == "HYPOTHESIS"
+        assert set(row["evidence_ids"]) == set(evidence)
+        assert "решить свою задачу" not in row["text"]
+        if not any(c.isdigit() for c in product + audience):
+            assert audience in row["text"] and product in row["text"]
+        else:
+            assert not any(c.isdigit() for c in row["text"])
+        decision, capture = run_review([row], evidence)
+        assert capture["data"]["outputs"][name]["audit_scope"] == "authorized_prospective_proposal"
+        assert decision["status"] == "verified"
+
+        def unresolved(report, _):
+            report["reviews"][name]["output_fulfilled"] = False
+
+        assert run_review([row], evidence, unresolved)[0]["status"] == "blocked"
+        missing = dict(row, evidence_ids=list(row["evidence_ids"][:-1]))
+        assert run_review([missing], evidence)[0]["status"] != "verified"
+
+
 def test_numbered_product_hierarchy_preserves_owner_terms_in_closed_wire_and_review():
     product = "Выездная оцифровка семейных фотонегативов 35 мм с выдачей защищённой ссылки."
     job = request(ModuleId.POSITIONING, facts=(

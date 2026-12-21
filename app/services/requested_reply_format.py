@@ -10,6 +10,11 @@ _NUMBERS = {
     "три": 3, "тремя": 3, "четыре": 4, "пять": 5,
 }
 _NUMBER = r"[1-9][0-9]?|" + "|".join(_NUMBERS)
+_SENTENCE_LANGUAGE = re.compile(
+    r"(?:^|(?<=[.!?;\n]))[ \t]*(?:please[,]?\s+)?"
+    r"(?:(?:answer|reply|respond|explain|summarize)\s+in|in|write|give|use)"
+    rf"\s+({_NUMBER})\s+(?:short\s+)?(english|russian)\s+(sentences?)\b"
+)
 _SENTENCES = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|коротк\w*)\s+)?(?:sentences?|предложени\w*)\b")
 _ITEMS = re.compile(rf"\b({_NUMBER})\s+(?:(?:short|bullet|коротк\w*|кратк\w*)\s+)?(?:points?|bullets?|items?|пункт\w*)\b")
 _WORD_COUNTS = {
@@ -147,6 +152,8 @@ class RequestedReplyFormat:
     @classmethod
     def from_text(cls, text: str) -> "RequestedReplyFormat | None":
         text = text.casefold()
+        # Canonicalize explicit output instructions before counting sentences.
+        text = _SENTENCE_LANGUAGE.sub(r"in \1 \3 in \2", text)
         table = _ONLY_TABLE.search(text)
         dimensions = _TABLE_DIMENSIONS.match(text[table.end():]) if table else None
         sizes = dimensions.group(1) if dimensions else ""

@@ -422,7 +422,7 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
             source="server calculation over explicit historical request inputs", module_relevance=frozenset({module})))
     if module is ModuleId.VIRTUAL_CMO and interpretation.resource_limits:
         additions.append(AuthorizedContextFact("strategy.resource.limits", RESOURCE_LIMITS, interpretation.resource_limits,
-            source="server arithmetic over explicit limits and the user-reported historical funnel",
+            source="explicit owner limits and server arithmetic over reported inputs",
             module_relevance=frozenset({module})))
     if module is ModuleId.VIRTUAL_CMO and interpretation.strategy_requirements:
         additions.append(AuthorizedContextFact("strategy.operating.requirements", OPERATING_REQUIREMENTS,

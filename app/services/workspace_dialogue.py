@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 from app.config import settings
 from app.llm.staging_policy import live_staging_enabled
 from app.models import WorkspaceMessage, WorkspaceResultSnapshot
+from app.services.brand_context_scope import excludes_saved_brand
 from app.services.requested_reply_format import RequestedReplyFormat
 from app.services.workspace_execution import has_synthetic_record
 
@@ -84,6 +85,38 @@ def dialogue_reply_format(message):
     normalized = re.sub(r"\b(?:в виде|как)\s+таблиц\w*", "только таблицей", normalized, flags=re.IGNORECASE)
     normalized = re.sub(r"\bэто\s+таблицей\b", "это только таблицей", normalized, flags=re.IGNORECASE)
     return RequestedReplyFormat.from_text(normalized)
+
+
+_PRIOR_DELIVERABLE = re.compile(
+    r"^\s*(?:пожалуйста,?\s+)?(?:составь|подготовь|сделай|дай|напиши|предложи)(?:те)?\s+"
+    r"[^.!?;\n]{0,80}\b(?:календарь|контент[ -]?план|пост\w*|объявлени\w*|текст\w*|"
+    r"публикаци\w*|приглашени\w*|анонс\w*|сообщени\w*)\b", re.I)
+_SUBJECT = re.compile(r"^\s*(?:(уточняю|уточнение|поправка)\s*[:,—-]\s*)?([а-яё]{4,})\b", re.I)
+_QUANTITY = re.compile(
+    r"\b\d+(?:[,.]\d+)?\s*(?:[₽€$]|(?:руб\w*|евро|доллар\w*|кг|г|л|мл|литр\w*|грамм\w*|"
+    r"час\w*|мест\w*|окна|окон|штук\w*|дней|недел\w*)\b)", re.I)
+_NEW_TASK = re.compile(
+    r"\?|://|\b(?:сделай|дай|подготовь|перепиши|составь|покажи|напиши|предложи|посчитай|рассчитай|"
+    r"объясни|сравни|разработай|построй|проанализируй|отмени|отменяй|забудь|останови|оставь)(?:те)?\b|"
+    r"\b(?:новая задача|другой проект|стратеги\w*|отмена|стоп|без (?:изменений|правок)|"
+    r"не\s+(?:нуж\w*|надо|стоит|меня\w*|трога\w*|прав\w*|обновля\w*|переделыва\w*|переписыва\w*))\b", re.I)
+
+
+def factual_update_format(message, previous):
+    """Only carry an accepted bounded task across a same-subject factual amendment."""
+    if (previous.get("kind") != "CHAT_REPLY" or excludes_saved_brand(message) or _NEW_TASK.search(message)
+            or dialogue_reply_format(message) or not _PRIOR_DELIVERABLE.search(previous["user"])):
+        return None
+    subject = _SUBJECT.match(message)
+    if not subject or len(_QUANTITY.findall(message)) < (1 if subject[1] else 2):
+        return None
+    # Allow a Russian noun's case ending to differ between the two user turns.
+    # Never infer the subject from generated content or profile data.
+    stem = re.sub("[аяыиеоу]$", "", subject[2].casefold())
+    if not re.search(rf"\b{stem}(?:а|у|е|ом|ы|и|ой|я|ю|ов)?\b", previous["user"], re.I):
+        return None
+    shape = dialogue_reply_format(previous["user"])
+    return shape if shape and shape.accepts(previous["assistant"]) else None
 
 
 def _excerpt(text, maximum):

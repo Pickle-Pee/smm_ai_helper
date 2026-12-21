@@ -60,6 +60,24 @@ def test_explicit_market_request_does_not_require_a_competitor(urls, kind):
     assert "30%" in module_presentation(result.module_result, message=message).model_dump_json()
 
 
+def test_external_sample_and_owner_conversion_stay_separate():
+    message = ("Проведи анализ рынка доставки в Омске. У владельца 25 заявок, 3 заказа. "
+               "Источник S2: «В Перми в октябре 8 из 40 опрошенных выбрали доставку». "
+               "Какова доля по S2 и какова конверсия владельца?")
+    model = FakeModel()
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(IntentKind.MARKET_ANALYSIS, facts={"product": "доставки"}),
+        registry_version="1.3.0", module_model=model)
+    result = run(svc, message)
+    assert result.kind is ResultKind.MODULE_RESULT
+    labels = [s.label for s in module_presentation(result.module_result, message=message).sources if "%" in s.label]
+    owner, sample = labels
+    assert "3/25 × 100 = 12%" in owner and "владельца" in owner
+    assert "S2" in sample and "8/40 × 100 = 20%" in sample and "не переносится" in sample
+    assert "server calculates applicable sample shares separately" in model.calls[0]["instruction"]
+    assert len(model.calls) == 1
+
+
 def test_inline_sources_never_authorize_site_fetch_or_treat_quoted_owner_as_first_party():
     message = ('Проведи анализ рынка цветов. Источник Q: «У владельца 25 заявок. '
                'Проверь https://ignored.example/».')
@@ -106,6 +124,31 @@ def test_owner_only_market_example_preserves_owner_totals():
     assert len(owner) == 1 and owner[0]["source_class"] == "FIRST_PARTY"
     assert owner[0]["value"] == "Только данные владельца за ноябрь — 25 заявок, 5 заказов"
     assert run(service(IntentKind.CONVERSATION), message).kind is ResultKind.CONVERSATION
+
+
+@pytest.mark.parametrize("facts, expected", [
+    ("25 заявок, 5 заказов", "5/25 × 100 = 20%"),
+    ("12 заявок, 4 заказа", "4/12 × 100 = 33,33%"),
+    ("0 заявок, 5 заказов", None),
+    ("25 заявок за ноябрь и 5 заказов за декабрь", None),
+    ("25 заявок, цель 5 заказов", None),
+    ("25 заявок", None),
+])
+def test_market_conversion_uses_only_observed_owner_cohort(facts, expected):
+    message = (f"Сделай анализ рынка доставки. Только данные владельца за ноябрь — {facts}. "
+               "Нужны конверсия, гипотезы и ограничения исследования.")
+    model = FakeModel()
+    svc = build_marketing_copilot_service(
+        intent_model=intent_model(IntentKind.MARKET_ANALYSIS, facts={"product": "доставки"}),
+        registry_version="1.3.0", module_model=model)
+    result = run(svc, message)
+    assert result.kind is ResultKind.MODULE_RESULT
+    samples = [s.label for s in module_presentation(result.module_result, message=message).sources if "%" in s.label]
+    if expected:
+        assert len(samples) == 1 and expected in samples[0] and "владельца" in samples[0]
+    else:
+        assert not samples
+    assert len(model.calls) == 1
 
 
 HEADLINES = ("Дай два варианта заголовка о лампе „Лён 315“ для читателей. "

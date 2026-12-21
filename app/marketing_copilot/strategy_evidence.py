@@ -49,11 +49,17 @@ _COMBINED_LIMIT = re.compile(
     r"(?=[ \t]*(?:[.!;\n]|$))", re.I,
 )
 _TYPED_UNIT = re.compile(
-    r"\b(?:час\w*|минут\w*|дн\w*|день|дня|недел\w*|месяц\w*|руб\w*|доллар\w*|евро|запис\w*|мест\w*)\b", re.I,
+    r"\b(?:час\w*|минут\w*|дн\w*|день|дня|недел\w*|месяц\w*|руб\w*|доллар\w*|евро|запис\w*|мест\w*|"
+    r"сотрудник\w*|работник\w*|специалист\w*|человек\w*|мастер(?:а|ов)?)\b", re.I,
 )
 _VISIT_MENTION = re.compile(r"\b(?:выезд\w*|визит(?:ов|а|ы|ами)?|поезд(?:к\w*|ок)|посещени\w*|разъезд\w*|visits?|trips?|on-site)\b", re.I)
 _BOOKING_UNIT = r"(?:слот(?:а|ов|ы|у|е|ам|ами|ах)?|ок(?:но|он|на|не|нам|нах|нами)|slots?)"
 _BOOKING_MENTION = re.compile(rf"\b{_BOOKING_UNIT}\b", re.I)
+_SEAT_MENTION = re.compile(r"\bмест(?:о|а)?\b", re.I)
+_BOOKING_CONTEXT = re.compile(
+    rf"\b(?:{_BOOKING_UNIT}|мест(?:о|а|у|е|ом|ам|ами|ах)?|запис(?:ь|и|ей|ью|ям|ями|ях|аться|ыва\w*ся)|"
+    r"брон(?:ь|и|ей|ью|ировать|ировани\w*)|appointments?|bookings?|seats?)\b", re.I,
+)
 _CURRENT_BOOKING_CAPACITY = re.compile(
     rf"(?:^|[.!?;\n])\s*(?:(?:ограничения|ресурсы|constraints|limits|availability)\s*:\s*)?"
     rf"(?:в\s+(?:календаре|расписании)\s+(?:(?:доступно|есть)\s+)?"
@@ -190,16 +196,18 @@ class StrategyEvidence(_StrictContract):
         requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
         history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
         production = _production_capacity(message, history_ranges)
-        production_only = production and not _VISIT_MENTION.search(
-            message.replace(actual_funnel, " ") if actual_funnel else message
-        )
+        current = message.replace(actual_funnel, " ") if actual_funnel else message
         for field in _FIELDS:
             candidates = getattr(self, field)
-            if field == "weekly_visits" and production_only and not candidates:
-                # No visit unit in the brief. Retain the owner's production
-                # ceiling separately instead of requesting unrelated trips.
-                missing.discard(field)
-                continue
+            if production and field in {"weekly_visits", "booking_capacity"}:
+                # Only discard a proposed quantity when every occurrence lies
+                # inside the independently verified production ceiling.
+                candidates = tuple(candidate for candidate in candidates
+                                   if not _quotes_production(message, candidate, production))
+                context = _VISIT_MENTION if field == "weekly_visits" else _BOOKING_CONTEXT
+                if not candidates and not context.search(current):
+                    missing.discard(field)
+                    continue
             resolved = set()
             for candidate in candidates:
                 excerpts = list(_literal_matches(message, candidate.source))
@@ -230,7 +238,10 @@ class StrategyEvidence(_StrictContract):
                         if value is None:
                             missing.add(field)
                         elif field == "booking_capacity":
-                            slot = {"": field, "в неделю": "weekly_slots", "в месяц": "monthly_slots"}[period]
+                            if _SEAT_MENTION.search(text):
+                                slot = {"": "seats", "в неделю": "weekly_seats", "в месяц": "monthly_seats"}[period]
+                            else:
+                                slot = {"": field, "в неделю": "weekly_slots", "в месяц": "monthly_slots"}[period]
                             if slot_limits.setdefault(slot, value) != value:
                                 missing.add(field)
                         else:
@@ -239,12 +250,6 @@ class StrategyEvidence(_StrictContract):
                             if duration and (weeks := parse_resource_quantity("pilot_weeks", duration[1])) is not None:
                                 budget_periods.add(weeks)
                     continue
-                if field == "weekly_visits" and production:
-                    left, right = production.span("quantity")
-                    if all(left <= excerpt.start() + quantity.start()
-                           and excerpt.start() + quantity.end() <= right
-                           for quantity in current_quantities for excerpt in excerpts):
-                        continue
                 parsed = parse_resource_quantity(field, candidate.quantity)
                 if parsed is None:
                     missing.add(field)
@@ -321,6 +326,16 @@ def _grounded_quote(message, candidate):
     return (candidate.quantity == candidate.quantity.strip()
             and any(_literal_matches(message, candidate.source))
             and any(_literal_matches(candidate.source, candidate.quantity)))
+
+
+def _quotes_production(message, candidate, production):
+    if not _grounded_quote(message, candidate):
+        return False
+    left, right = production.span("quantity")
+    return all(left <= excerpt.start() + quantity.start()
+               and excerpt.start() + quantity.end() <= right
+               for excerpt in _literal_matches(message, candidate.source)
+               for quantity in _literal_matches(candidate.source, candidate.quantity))
 
 
 def _production_capacity(message, history_ranges):

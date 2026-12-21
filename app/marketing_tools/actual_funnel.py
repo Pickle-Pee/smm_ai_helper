@@ -4,6 +4,8 @@ from decimal import Decimal
 from enum import Enum
 import re
 
+from .observed_metrics import equation
+
 MAX_FUNNEL_METRICS = 8
 
 
@@ -317,6 +319,28 @@ def historical_cost_per_booking(text: str | None) -> tuple[Decimal, str] | None:
     if _inconsistent_stages(values):
         return None
     return values["spend"] / values["bookings"], currency
+
+
+_DIALOGUE_COHORT = re.compile(
+    rf"^(?:Исходные метрики:\s*)?(?P<period>{_RELATIVE_PERIOD}):\s*"
+    r"(?P<base>[1-9][0-9]{0,8})\s+(?:первичн(?:ый|ых|ые)\s+)?диалог(?:а|ов)?[,;]\s*"
+    r"(?P<link>из них\s+)?(?P<paid>[0-9]{1,9})\s+"
+    r"(?:оплат(?:а|ы)?|оплаченн(?:ая|ые|ых)\s+консультаци(?:я|и|й))"
+    r"(?(link)|\s+из этих диалогов)\.?[ \t]*$", re.I | re.M,
+)
+
+
+def dialogue_payment_report(message: str) -> tuple[str, ...]:
+    """Preserve a single explicit past cohort without inferring sales from bookings."""
+    matches = list(_DIALOGUE_COHORT.finditer(message))
+    if len(matches) != 1:
+        return ()
+    cohort, = matches
+    paid, base = Decimal(cohort["paid"]), Decimal(cohort["base"])
+    if paid > base:
+        return ()
+    value = equation(paid, base, "%")
+    return (f'{cohort["period"]}. Конверсия диалогов в оплату — {value}. Это не прогноз.',)
 
 
 _CLOCK = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"

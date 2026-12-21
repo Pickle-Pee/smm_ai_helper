@@ -508,3 +508,56 @@ def test_calendar_table_rejects_prose_without_changing_other_table_requests():
     assert RequestedReplyFormat.from_text("Проверь данные. " + directive) is None
     assert RequestedReplyFormat.from_text("Составь стратегию и календарь публикаций. " + directive) is None
     assert RequestedReplyFormat.from_text("Ответь только таблицей из двух строк.").table_rows == 2
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_short_metric_prompt_respects_the_actual_sales_environment(monkeypatch, workspace):
+    message = "Как оценить витрину уличной лавки? Ответь одним предложением."
+    provider = AsyncMock(return_value=(json.dumps({"reply": "Считайте долю остановившихся прохожих."}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    asyncio.run(ChatResponseService().generate(message, "", {}, [], workspace_dialogue=workspace))
+    system, wire = provider.await_args.kwargs["messages"]
+    assert "physical" in system["content"] and "clicks" in system["content"]
+    assert json.loads(wire["content"].removeprefix("INPUT_JSON:\n"))["last_user_message"] == message
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("English", "How many inquiries did you receive last week?"),
+    ("Russian", "Сколько обращений вы получили на прошлой неделе?"),
+])
+def test_sentence_language_is_a_bounded_answer_without_optional_shortening(monkeypatch, language, reply):
+    from app.services.requested_reply_format import RequestedReplyFormat
+    message = f"We sold three items. In one short {language} sentence ask for the missing figure."
+    shape = RequestedReplyFormat.from_text(message)
+    assert shape and shape.items is None and shape.sentences == 1 and shape.language == language
+    assert shape.accepts(reply) and not shape.accepts(reply + " " + reply)
+    assert not shape.accepts("Нет данных." if language == "English" else "No data.")
+    provider = AsyncMock(return_value=(json.dumps({"reply": reply}), {}))
+    monkeypatch.setattr(assistant_core, "openai_chat", provider)
+    shorten = AsyncMock(side_effect=AssertionError("unexpected extra call"))
+    monkeypatch.setattr("app.services.chat_response_service.qc_shorten", shorten)
+    output = asyncio.run(ChatResponseService().generate(message, "", {}, [], workspace_dialogue=True))
+    assert output["reply"] == reply
+    provider.assert_awaited_once()
+    shorten.assert_not_awaited()
+    assert f"entire answer in {language}" in provider.await_args.kwargs["messages"][0]["content"]
+    assert RequestedReplyFormat.from_text("Our brochure contains one English sentence.") is None
+
+
+@pytest.mark.parametrize("background", [
+    "We use one English sentence in the ad.",
+    "Our pitch is written in one English sentence.",
+    "Our ads give two Russian sentences as examples.",
+])
+def test_language_description_does_not_demote_a_strategy_to_a_short_reply(background):
+    from app.marketing_copilot import ExecutionPolicy
+    from app.marketing_copilot.contracts import ExecutionMode, IntentKind
+    from app.marketing_orchestrator import PlanningContext
+    from app.services.requested_reply_format import RequestedReplyFormat
+    from tests.test_marketing_copilot import intent
+
+    text = background + " Propose a marketing strategy with channels, stages and KPIs."
+    policy = ExecutionPolicy().decide(intent(IntentKind.MARKETING_STRATEGY), PlanningContext(), message=text)
+    assert policy.mode is ExecutionMode.WORKFLOW
+    assert not RequestedReplyFormat.requests_bounded_reply(text)
+    assert RequestedReplyFormat.from_text("Please reply in two short English sentences.").sentences == 2

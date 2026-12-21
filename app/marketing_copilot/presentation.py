@@ -22,6 +22,28 @@ SCHEMAS = {ModuleId.COMPETITOR_ANALYSIS: CompetitorOutput, ModuleId.POSITIONING:
     ModuleId.VIRTUAL_CMO: StrategyOutput, ModuleId.EXPERIMENTS: ExperimentsOutput}
 
 
+_BUSINESS_QUESTIONS = {
+    "product": "Какой продукт или услугу вы предлагаете?",
+    "business_goal": "Какого результата вы хотите достичь?",
+    "target_or_target_hypothesis": "Кто ваша целевая аудитория?",
+    "product_truth": "Какие свойства продукта или условия услуги вы можете подтвердить?",
+    "customer_job_or_need": "Какую задачу клиента решает продукт?",
+    "relevant_alternative": "Чем клиент может заменить продукт?",
+}
+
+
+def clarification_actions(clarification, message):
+    if clarification.code == "strategy_resources_unclear":
+        return list(clarification.blocking_reasons)
+    if re.search("[а-яё]", message, re.I):
+        if len(clarification.alternatives) == 1:
+            fields = clarification.alternatives[0]
+            if fields and all(key in _BUSINESS_QUESTIONS for key in fields):
+                return [_BUSINESS_QUESTIONS[key] for key in fields]
+        return ["Уточните задачу или дополните исходные данные."]
+    return ["Supply the missing business context or review the source observations."]
+
+
 def owned_result(acquired, *, candidates=False):
     snapshot = acquired.snapshot
     return dto.OwnedSiteResult(outcome=acquired.outcome.value,

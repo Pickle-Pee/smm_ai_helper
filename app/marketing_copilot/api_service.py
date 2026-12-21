@@ -26,6 +26,7 @@ from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
 from app.services.brand_context_scope import excludes_saved_brand
 from app.services.workspace_dialogue import (
+    factual_update_format,
     is_document_edit_request, provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
 )
 from app.web_workspace_dto import WebChatReply
@@ -35,7 +36,7 @@ from .api_errors import CopilotAPIError, ExecutionInvalid, ProviderUnavailable
 from .application_contracts import CopilotRequest, ResultKind
 from .contracts import IntentKind
 from .http_context import brand_entries, current_entries, entry
-from .presentation import owned_result, module_presentation, calculation_presentation
+from .presentation import owned_result, module_presentation, calculation_presentation, clarification_actions
 from .provider_adapters import expected_provider_failure, application_model_call
 from .run_reader import GraphRunReader
 from .observability import stage_timing
@@ -227,9 +228,16 @@ class CopilotAPIService:
                         and not interpreted.intent.deterministic_calculation_required
                         and not (payload.owned_site_url or payload.market_sources or payload.market_source_urls
                                  or payload.competitor_urls or interpreted.intent.provided_urls)
-                        and not RequestedReplyFormat.asks_for_full_strategy(payload.message)
-                        and references_dialogue(payload.message, has_strategy=any(turn["kind"] == "RUN" for turn in dialogue))):
-                    return await self._workspace_reply(payload, brand, conversation, dialogue)
+                        and not RequestedReplyFormat.asks_for_full_strategy(payload.message)):
+                    if references_dialogue(payload.message, has_strategy=any(turn["kind"] == "RUN" for turn in dialogue)):
+                        return await self._workspace_reply(payload, brand, conversation, dialogue)
+                    if ((interpreted.intent.kind is IntentKind.CONVERSATION or (
+                            interpreted.intent.kind is IntentKind.UNSUPPORTED and interpreted.intent.ambiguous))
+                            and not interpreted.intent.source_references and not payload.context.model_fields_set
+                            and (shape := factual_update_format(interpretation_message, dialogue[-1]))):
+                        if excludes_saved_brand(dialogue[-1]["user"]):
+                            brand, conversation = (), ()
+                        return await self._workspace_reply(payload, brand, conversation, dialogue[-1:], continued_format=shape)
                 with stage_timing("core_execute", request_key=payload.request_key, user_id=owner):
                     if interpreted.intent.kind is IntentKind.LEAD_FUNNEL_CALCULATION:
                         # No dispatch here. Even after a pause, retain the scoped local result.
@@ -268,19 +276,18 @@ class CopilotAPIService:
                 raise ProviderUnavailable()
             response = dto.NeedsInputResponse(code=clarification.code,
                 alternatives=[list(group) for group in clarification.alternatives],
-                actions=(list(clarification.blocking_reasons) if clarification.code == "strategy_resources_unclear"
-                         else ["Supply the missing business context or review the source observations."]),
+                actions=clarification_actions(clarification, payload.message),
                 owned_site=owned)
         log.info("Copilot request user_id=%s request_key=%s kind=%s run_id=%s duration_ms=%s",
                  owner, payload.request_key, response.kind, getattr(response, "run_id", None),
                  int((time.monotonic() - started) * 1000))
         return response
 
-    async def _workspace_reply(self, payload, brand, business_context, dialogue):
+    async def _workspace_reply(self, payload, brand, business_context, dialogue, *, continued_format=None):
         if not workspace_dialogue_enabled():
             raise ProviderUnavailable()
         await check_provider_admission()
-        if excludes_saved_brand(payload.message):
+        if excludes_saved_brand(payload.message, document_edit=is_document_edit_request(payload.message)):
             brand, business_context, dialogue = (), (), ()
         fields = {item.semantic_key: item.fact.value for item in (*business_context, *brand)}
         fields.update({item.semantic_key: item.fact.value for item in (
@@ -290,6 +297,7 @@ class CopilotAPIService:
         result = await self.chat_response.generate(
             user_message=redact_provider_text(payload.message), summary="", facts_json=facts,
             last_messages=provider_history(dialogue), workspace_dialogue=True,
+            **({"continued_format": continued_format} if continued_format else {}),
         )
         reply = result.get("reply")
         if not reply or len(reply) > 16000:

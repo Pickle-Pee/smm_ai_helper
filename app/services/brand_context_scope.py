@@ -7,7 +7,13 @@ _ISOLATED_BRIEF = re.compile(
     r"|(?:for|about)\s+(?:a |an |the )?(?:fictional|hypothetical|imaginary)\s+\w+"
     r"|не используй(?:те)? (?:мой )?(?:бренд|профиль)\b)", re.I,
 )
+_FICTIONAL_BUSINESS = re.compile(
+    r"\bвымышленн\w*\s+(?:бизнес\w*|компани\w*|мастерск\w*|студи\w*|киоск\w*|"
+    r"магазин\w*|торгов\w*\s+точк\w*|салон\w*|сервис\w*|бренд\w*|кафе)\b", re.I,
+)
 
 
-def excludes_saved_brand(text: str) -> bool:
-    return _ISOLATED_BRIEF.search(text) is not None
+def excludes_saved_brand(text: str, *, document_edit=False) -> bool:
+    # A fictional business mentioned inside a document may be quoted
+    # material. Preserve explicit opt-outs for every route.
+    return bool(_ISOLATED_BRIEF.search(text) or (not document_edit and _FICTIONAL_BUSINESS.search(text)))

@@ -205,6 +205,7 @@ def test_interpreter_uses_one_call_and_preserves_legacy_persisted_contract():
     assert "strategy" in calls[0]["response_schema"]["properties"]
     assert "This does not establish existing_proof" in calls[0]["instruction"]
     assert "service statement as product_truth" in calls[0]["instruction"]
+    assert "seats" in calls[0]["instruction"] and "staff" in calls[0]["instruction"]
     assert parsed.strategy.resolve(source, None).resources.budget == (Decimal("1200"), "EUR")
     legacy = InterpretedRequest.model_validate_json(json.dumps({"intent": intent.model_dump(mode="json"), "projection": {"facts": []}}))
     assert legacy.strategy is None
@@ -455,3 +456,63 @@ def test_combined_ceiling_normalizes_spacing_and_does_not_override_conflicting_h
     other = "Доступно 2 часа в неделю."
     evidence = StrategyEvidence(weekly_hours=quote(other, "2 часа в неделю"))
     assert evidence.resolve(line + " " + other, None).missing == ("weekly_hours",)
+
+
+@pytest.mark.parametrize("quantity", ["6 заказов в неделю", "12 изделий за неделю", "9 units per week"])
+@pytest.mark.parametrize("proposal", ["empty", "wrong_unit", "both"])
+def test_production_does_not_invent_an_appointment_requirement(quantity, proposal):
+    message = f"Потолок бюджета 0 ₽, время 2 часа в неделю, мощности хватает не более чем на {quantity}."
+    evidence = StrategyEvidence(
+        ambiguities=("booking_capacity",) if proposal != "wrong_unit" else (),
+        booking_capacity=quote(message, quantity) if proposal != "empty" else (),
+    )
+    result = evidence.resolve(message, None)
+    assert not result.questions
+    assert result.production_limit == quantity
+    assert result.resources.booking_capacity is None and result.resources.weekly_slots is None
+
+
+@pytest.mark.parametrize("uncertainty", ["Места в группе не подтверждены.", "Запись по согласованию.",
+                                          "Количество окон неизвестно.", "Slots to be confirmed.",
+                                          "Оставим место для записи.", "Бронирование по телефону."])
+def test_real_appointment_uncertainty_survives_an_order_limit(uncertainty):
+    result = StrategyEvidence(ambiguities=("booking_capacity",)).resolve(
+        "Лимит выпуска 4 заказа в неделю. " + uncertainty, None)
+    assert result.missing == ("booking_capacity",)
+
+
+@pytest.mark.parametrize("subject", ["Местный магазин.", "Аудитория — местные жители.", "Нужно записать видео."])
+def test_unrelated_local_and_media_terms_are_not_appointment_evidence(subject):
+    result = StrategyEvidence(ambiguities=("booking_capacity",)).resolve(
+        subject + " Лимит выпуска 4 заказа в неделю.", None)
+    assert not result.questions
+    assert result.production_limit == "4 заказа в неделю"
+
+
+def test_seats_do_not_multiply_historical_cost_per_appointment():
+    source = "Есть 6 мест в группе. Бюджет 24000 ₽."
+    result = StrategyEvidence(
+        booking_capacity=quote(source, "6 мест"), budget=quote(source, "24000 ₽"),
+    ).resolve(source, HISTORY)
+    assert not result.missing and result.resources.booking_capacity is None
+    report = " ".join(result.report(HISTORY))
+    assert "Места — 6" in report and "окон" not in report and "3600 ₽" not in report
+    assert result.schedule(HISTORY, ("budget_allocation",)).spending_limit == "12000"
+
+
+def test_concurrent_seat_slot_and_output_limits_stay_distinct():
+    source = "Доступно 6 мест в неделю и 4 окна в неделю. Лимит 8 заказов в неделю."
+    result = StrategyEvidence(booking_capacity=(
+        *quote(source, "6 мест в неделю"), *quote(source, "4 окна в неделю"), *quote(source, "8 заказов в неделю"),
+    )).resolve(source, None)
+    assert not result.questions
+    lines = result.report(None)
+    assert len(lines) <= 4
+    report = " ".join(lines)
+    assert all(v in report for v in ("Места — 6 в неделю", "Свободные окна — 4 в неделю", "8 заказов в неделю"))
+
+
+@pytest.mark.parametrize("unit", ["сотрудников", "недель", "работников", "специалистов", "мест"])
+def test_staff_and_calendar_are_not_weekly_output(unit):
+    result = StrategyEvidence().resolve(f"Ресурс 2 часа в неделю и не более 6 {unit} в неделю.", None)
+    assert result.production_limit is None
