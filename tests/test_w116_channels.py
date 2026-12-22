@@ -61,6 +61,8 @@ def test_second_predicate_owns_the_entire_fronted_list(negative):
                               "Только ТГ, ВК и Instagram.")
 
 @pytest.mark.parametrize("text,targets", [
+    ("Опубликуйте в Telegram и в ВК — не дублируйте в Facebook.", ["telegram", "vk"]),
+    ("В ТГ разместите фото, а в ВК — не публикуйте расписание.", ["telegram"]),
     ("Не публикуйте в Telegram и в ВК разместите объявление.", ["vk"]),
     ("Не копируйте из ВК и в Instagram выложите ролик.", ["instagram"]),
     ("Опубликуйте в Telegram и в ВК не размещайте объявление.", ["telegram"]),

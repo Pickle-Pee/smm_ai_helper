@@ -258,7 +258,9 @@ def _partition_arguments(between, *, negated):
             separators = list(_BOUNDARY.finditer(before))
             # With no leading boundary, opposing predicates can share
             # a conjunction between two independent prepositions.
-            if not separators and bool(_NEGATED.search(between)) != negated:
+            # A dash after the list closes it before the next predicate.
+            closed = re.match(r"\s*[—–-]", between[names[-1].end():])
+            if not separators and not closed and bool(_NEGATED.search(between)) != negated:
                 last_prefix = between[:names[-1].start()]
                 if _PLACEMENT.search(last_prefix):
                     separators = list(_BOUNDARY.finditer(last_prefix))
