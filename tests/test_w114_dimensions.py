@@ -129,9 +129,12 @@ def test_cpl_invariants(amount, leads, a, b):
     expected = f"{cents // 100},{cents % 100:02d}".rstrip("0").rstrip(",")
     whole, part = divmod(int(spend * 10**8), 10**8)
     literal = f"{whole}.{part:08d}"
+    total, remainder = divmod(int(spend * 7 * 10**8), 10**8)
     for text in (f"CPL: расход {literal} ₽, {count} лидов.",
                  f"CPL: {count} лидов, расход {literal} ₽.",
                  f"CPL: {count} лидов в день, расход {literal} ₽ в день.",
+                 f"CPL: расход {total}.{remainder:08d} ₽ за неделю, {7 * count} лидов всего.",
+                 f"CPL: расход {literal} ₽ ежедневно за неделю, всего {7 * count} лидов.",
                  f"CPL: расход {literal} ₽, {count} лидов. Офис 47.",
                  f"CPL: расход {literal} ₽ за 2 дня, всего {count} лидов."):
         with localcontext() as ctx:

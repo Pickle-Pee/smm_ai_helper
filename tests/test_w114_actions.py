@@ -75,4 +75,3 @@ CASES = [
 @pytest.mark.parametrize("blocks,actions,blocked", CASES, ids=[f"A{i:02}" for i in range(1, len(CASES) + 1)])
 def test_channel_roles(blocks, actions, blocked, structured):
     check(blocks, actions, blocked, structured=structured)
-
