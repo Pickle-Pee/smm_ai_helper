@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 
+from .observation_periods import align_periods
 from .business_quantity import currency_mentions
 from .observed_metrics import (
     ObservationsNeeded, ObservedMetrics, _COUNT, _MONEY_AMOUNT, _MONEY_UNIT, _NAMED_MONTH,
@@ -12,6 +13,7 @@ from .observed_metrics import (
 )
 
 QUESTIONS = {
+    "cohort_counts": "Укажите итоги для одного объекта и периода. Для среднего за день укажите число календарных или рабочих дней.",
     "cac_basis": "Укажите полные затраты на привлечение с валютой и число новых клиентов за тот же период.",
     "roas_basis": "Укажите расходы на рекламу и выручку, приписанную этой рекламе, в одной валюте.",
     "romi_basis": "Укажите расходы на маркетинг и инкрементальную валовую прибыль до этих расходов.",
@@ -118,7 +120,7 @@ _OPERAND = _operand_pattern()
 _FRAMING = re.compile(
     r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|вычисли(?:те)?|како[йв]|какая|какова|сколько|"
     r"и|если|при|за|в|а|тогда|пожалуйста|объясни(?:те)?|расч[её]т|поправка|исправление|уточнение|"
-    r"штук|таблиц[аеу]|units?|what is|what about|calculate|compute|and|explain|please|"
+    r"штук(?:а|и)?|таблиц[аеу]|units?|what is|what about|calculate|compute|and|explain|please|"
     r"correction|for|in|if|table)\b", re.I)
 _STANDALONE_RATIO = re.compile(
     rf"{_COUNT}\s+(?:оплат(?:а|ы)?|продаж(?:а|и)?|payments?|sales?)\s+(?:из|out of)\s+"
@@ -161,6 +163,7 @@ class Facts:
     values: dict[str, Decimal]
     currency: str | None
     assume_cogs: bool
+    timed: bool = False
 
 
 def _check_scope(text):
@@ -169,28 +172,34 @@ def _check_scope(text):
 
 
 def _facts(text):
-    _check_period(text)
     _check_scope(text)
-    if _NAMED_MONTH.search(text) and (_PERIOD.search(text) or _RELATIVE_PERIOD.search(text)):
+    operands = list(_OPERAND.finditer(text))
+    roles = {m.lastgroup for m in operands}
+    factors, remainder = align_periods(text, [m.span() for m in operands],
+                                       ratio=not roles.intersection({"cogs", "price"}))
+    timed = remainder != text
+    if timed and ("price" in roles or _RELATIVE_PERIOD.search(text)):
+        raise ObservationsNeeded("financial_scope")
+    _check_period(remainder)
+    if _NAMED_MONTH.search(text) and (timed or _PERIOD.search(text) or _RELATIVE_PERIOD.search(text)):
         raise ObservationsNeeded("financial_scope")
     values = {}
     units = currency_mentions(text)
     if len(units) > 1:
         raise ObservationsNeeded("financial_scope")
 
-    def read(match):
+    for match in operands:
         key = match.lastgroup
         if key in values:
             raise ObservationsNeeded("financial_scope")
-        values[key] = _observed_spend(_VALUE.search(match[0])[0])
-        return " "
+        values[key] = _observed_spend(_VALUE.search(match[0])[0]) * factors[match.span()]
 
-    remainder = _OPERAND.sub(read, text)
+    remainder = _OPERAND.sub(" ", remainder)
     for pattern in (*_TARGETS.values(), _NAMED_MONTH, _PERIOD, _RELATIVE_PERIOD, _FRAMING):
         remainder = pattern.sub(" ", remainder)
     if remainder.strip(" .,?!:—–"):
         raise ObservationsNeeded("financial_scope")
-    return Facts(values, next(iter(units), None), "прямые затраты" in text.casefold())
+    return Facts(values, next(iter(units), None), "прямые затраты" in text.casefold(), timed)
 
 
 def _with_previous(text, previous):
@@ -202,9 +211,10 @@ def _with_previous(text, previous):
     # History must be the immediately preceding scoped user input. Do not copy
     # model numbers or merge partial requests belonging to a different cohort.
     _check_period(previous + " " + text)
-    if _SCOPE.search(text) or _NAMED_MONTH.search(text) or _RELATIVE_PERIOD.search(text):
-        raise ObservationsNeeded("financial_scope")
     old = _facts(previous)
+    if (_SCOPE.search(text) or _NAMED_MONTH.search(text) or _RELATIVE_PERIOD.search(text)
+            or (_CORRECTION.match(text) and (old.timed or current.timed))):
+        raise ObservationsNeeded("financial_scope")
     if not current.values.keys() <= old.values.keys() or current.currency not in (None, old.currency):
         raise ObservationsNeeded("financial_scope")
     return Facts({**old.values, **current.values}, old.currency,

@@ -50,15 +50,31 @@ async def _active(db, owner, tag, now):
     return row is not None and row.expires_at >= now
 
 
+async def require_unprotected_owner(db, owner):
+    # With the flag off we lack the key to match a specific identity. Keep
+    # already protected owners closed, including across Telegram lane changes.
+    active = select(Marker.tag).where(Marker.owner_id == owner,
+        Marker.expires_at >= func.timezone("UTC", func.clock_timestamp())).exists()
+    if await db.scalar(select(active)):
+        raise ProviderUnavailable()
+
+
+async def _allow_admission(db, owner):
+    await db.scalar(select(func.set_config("brenvio.native_owner", str(owner), True)))
+
+
 async def blocks_other_lane(db, owner, request_key, *, conversation=None):
     """Preserve live Copilot -> chat delegation but fence delayed updates."""
     if not settings.NATIVE_OPERATION_MARKERS_ENABLED:
+        await require_unprotected_owner(db, owner)
         return False
     now = await utc_now(db)
+    key = await _verified_key(db)
+    await _allow_admission(db, owner)
     if conversation is not None:
         return conversation.created_at < now - RECEIPT_TTL
     rid = execution_record_id(COPILOT_EXECUTION, owner, request_key)
-    return await _active(db, owner, _tag(await _verified_key(db), rid), now)
+    return await _active(db, owner, _tag(key, rid), now)
 
 
 async def sweep(db, key, now, requested_id):
@@ -92,6 +108,7 @@ async def prepare(db, owner, rid):
     """Return admission time, tag and whether a previous admission survives."""
     now = await utc_now(db)
     key = await _verified_key(db)
+    await _allow_admission(db, owner)
     await sweep(db, key, now, rid)
     tag = _tag(key, rid)
     return now, tag, await _active(db, owner, tag, now)

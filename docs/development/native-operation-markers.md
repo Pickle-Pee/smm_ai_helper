@@ -50,8 +50,21 @@ reopening access. No cross-registration linkage is retained.
 Keep dispatch closed while restoring. Check WAL coverage through the last
 admission, reconcile the external privacy journal and financial evidence,
 verify the pinned key, then check replay before opening. Drain all old
-writers and readers before activation. Mixed versions, turning the flag off
-after activation and old application rollback can bypass the fence.
+writers and readers before activation. Revision 20261222_0044 requires
+a marker-aware transaction for new native admissions when that internal
+owner has any live marker. This covers Copilot claims and clarification
+revisions, keyed chat, project turns and Telegram image starts. The check
+uses a transaction-local owner setting after key verification. An older
+binary can still start but PostgreSQL rejects an incompatible write before
+dispatch. The current API with markers off refuses new claims for those
+owners even for unrelated keys. Other owners keep their original path.
+Read-only access and finishing prior claims retain their existing contracts.
+
+Apply the schema before the new readers. Both API and worker roles need
+the SELECT privileges used by the trigger functions. No keys are stored in
+session settings. These protocol checks protect against accidental version
+skew. They cannot cover unkeyed clients, in-flight work, an application
+that forges the setting, or a stale database missing its markers.
 Downgrade refuses to discard existing markers. Production activation,
 physical cleanup policy, key custody and residual replay risk require
 separate approval.

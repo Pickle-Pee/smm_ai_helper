@@ -190,7 +190,12 @@ def test_checkpoint(mvp_database, monkeypatch, ring, mode):
                     replacement.queue = queue
             retries = [ModuleGraphWorker(replacement).once(jid) for replacement in workers]
             assert sum(await asyncio.gather(*retries)) <= 1
-            accepted = mode in ("redis", "rotate", "race", "restart", "commit_ack", "artifact_ack")
+            if mode == "disabled":
+                assert (await state(db, rid))[0].status == "running"
+                assert await saved(db, jid) is not None
+                monkeypatch.setattr(settings, "GRAPH_CHECKPOINT_ENABLED", True)
+                assert await ModuleGraphWorker(restarted(db, service, clock)).once(jid)
+            accepted = mode in ("disabled", "redis", "rotate", "race", "restart", "commit_ack", "artifact_ack")
             await outcome(db, rid, accepted)
             if mode == "redis":
                 await queue.client.aclose()
@@ -378,4 +383,30 @@ def test_restart_checks_workspace_and_usage(mvp_database, monkeypatch, ring, mod
             async with db.begin() as session:
                 await session.execute(delete(Organization).where(Organization.id == org))
             await cleanup(db, rid, uid)
+    asyncio.run(exercise())
+
+
+def test_legacy_lease_fence_and_unprotected_work(mvp_database, monkeypatch, ring):
+    from sqlalchemy.exc import DBAPIError
+
+    async def exercise():
+        db = mvp_database
+        _, _, rid, owner = await setup(db, responses_governance=True)
+        jid = module_job_id(rid, 1, "competitor_analysis")
+        monkeypatch.setattr(settings, "GRAPH_CHECKPOINT_ENABLED", False)
+        service, clock, ordinary, other = await setup(db)
+        try:
+            with pytest.raises(DBAPIError, match="graph checkpoint reader required"):
+                async with db.begin() as session:
+                    await session.execute(text("UPDATE job_executions SET claim_token='legacy', "
+                        "lease_until=now() WHERE job_id=:id"), {"id": jid})
+            assert await service.claim(jid) is None
+            # Untargeted polling must still find a later unprotected graph.
+            item = await service.claim()
+            assert item.run_id == ordinary
+            monkeypatch.setattr(settings, "GRAPH_CHECKPOINT_ENABLED", True)
+            assert (await service.claim(jid)).attempt == 1
+        finally:
+            await cleanup(db, rid, owner)
+            await cleanup(db, ordinary, other)
     asyncio.run(exercise())

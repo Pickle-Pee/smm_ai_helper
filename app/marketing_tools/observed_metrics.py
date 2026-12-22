@@ -4,11 +4,7 @@ from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 import re
 
 from .business_quantity import currency_mentions
-
-
-class ObservationsNeeded(ValueError):
-    def __init__(self, field):
-        self.field = field
+from .observation_periods import ObservationsNeeded, align_periods
 
 
 @dataclass(frozen=True)
@@ -64,10 +60,6 @@ _DATE_RANGE = re.compile(
     rf"(?<![\w+−–—-])(?:{_DATE}\s*[-–—]\s*{_DATE}\b|"
     rf"{_DAY}\s*[-–—]\s*{_DAY}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
     rf"сентября|октября|ноября|декабря)\b)", re.I)
-_STANDALONE_COUNT = re.compile(
-    rf"\s*(?:(?:cpl|cpc)\s*:\s*)?(?:за (?:этот же|тот же) период\s+)?(?:(?:получено|получили|итого|результат)\s*:?\s*)?"
-    rf"{_COUNT}\s+(?:состоявшихся\s+)?(?:{_UNIT})\s*", re.I)
-_STANDALONE_SPEND = re.compile(r"\s*(?:расход[ыа]?|потрачено|потратили|затраты|spend|spent)\s*:?\s*", re.I)
 _CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи]|conversion)\b", re.I)
 _CONVERSION_TARGET = re.compile(rf"\bконверси\w*\s+в\s+({_UNIT})\b", re.I)
 _DIVISION = re.compile(_START + rf"({_AMOUNT})\s*[/÷]\s*({_COUNT})(?![\w-]|[., ][0-9])")
@@ -131,17 +123,98 @@ def _stage_key(name):
     return next(k for k, pattern in _UNITS.items() if re.fullmatch(pattern, name, re.I))
 
 
-def _stages(text):
+def _stages(text, factors=None):
     stages = []
     for match in _STAGE.finditer(text):
         if match[4] and (_NON_COUNT.match(text, match.end()) or _MONEY.match(text, match.start(4))):
             raise ObservationsNeeded("cohort_counts")
         count, name = (match[1], match[2]) if match[1] else (match[4], match[3])
         key = _stage_key(name)
-        stages.append((key, _number(count)))
+        stages.append((key, _number(count) * (factors[match.span()] if factors else 1)))
     if len(set(key for key, _ in stages)) != len(stages):
         raise ObservationsNeeded("cohort_counts")
     return stages
+
+
+_UNSAFE_BASIS = re.compile(
+    r"\b(?:возврат\w*|скидк\w*|refund\w*|returns?|discount\w*|(?<!не )прогноз\w*|планир\w*|ожида\w*|"
+    r"forecast\w*|projected|expected|планов\w*|до\s+\d+(?!\d|\s+знак)|up to|дополнительно|частичн\w*|"
+    r"на канал|на филиал|без уч[её]та|плюс|включая|including|excluding|"
+    r"понедельник\w*|вторник\w*|сред[ау]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*|"
+    r"будет(?! стоить)|будут|через день|по будням|по выходным|каждые|через каждые|"
+    r"с кажд\w*|на проект|в час|за смену|в смену|сут|смен[ау]|every other|on weekdays|"
+    r"друг(?:ого|ом|ой|ая|ие)|разн\w*|another|different|вчера|сегодня|yesterday|today|"
+    r"по\s+\d+\s+(?:лид\w*|заяв\w*)\s+на|(?:на|по|для|из)\s+(?:кажд\w*|одн\w*)\s+"
+    r"(?:канал\w*|филиал\w*|источник\w*)|(?:per|each)\s+(?:channel|branch|source))\b", re.I)
+_SCOPE = re.compile(r"\b(?:проект\w*|филиал\w*|когорт\w*|источник\w*|канал\w*|кампани\w*|магазин\w*|"
+                    r"projects?|branches|branch|cohorts?|sources?|channels?|campaigns?|"
+                    r"вк|вконтакте|телеграм\w*|telegram|vk|instagram|google|яндекс\w*|facebook)\b", re.I)
+_CHANNEL = re.compile(r"(?:канал|channel)\s+[\w-]+", re.I)
+_UNIT_SPEND = re.compile(r"\s*(?:за|на|per|/)\s*(?:(?:од\w+|one|1)\s+)?(?:лид\w*|заяв\w*|"
+                          r"запис\w*|визит\w*|клик\w*|продаж\w*|lead|booking|visit|click)\b", re.I)
+
+
+# Unconsumed qualifiers can change the basis just as much as another
+# currency. Only discard framing after removing the exact matched facts.
+_COST_FRAMING = re.compile(
+    r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|вычисли(?:те)?|покажи(?:те)?|сколько|како[йв]|"
+    r"какова|какая|стоит|стоить|(?<=сколько )будет|стоимост[ьи]|цена|средн(?:ий|яя)|"
+    r"пожалуйста|получили|получено|получив|получали|было|вышло|пришло|пришли|набралось|"
+    r"потратил[аи]?|потратили|потрачено|расход(?:ы|а|ов|ах)?|затрат[ыа]?|бюджет|"
+    r"рекламн(?:ые|ый)|на рекламу|на продвижение|общ(?:ий|ие)|итого|всего|за|в|и|если|при|"
+    r"этот же период|одинаковый период|тот же период|по|(?:офис|кабинет|office|отч[её]т|менеджер|код|номер) №?\s*\d+|вместо стратегии нужен (?:только )?расчёт|"
+    r"для тестовой мастерской|тестовом примере|синтетический пример|uat|составили|"
+    r"верни|ответь|ответ|одним предложением|деления|число|как|только|арифметик[ау]|арифметическое|"
+    r"таблиц[аеу]|округли|рублях|формул\w*|с|cpl|cpc|calculate|compute|what is|what's|"
+    r"spend|spent|ad spend|total|in total|and|got|received|please|in|if|for|table|same period)\b", re.I)
+
+
+def _check_cost_framing(text, spans, *, labeled):
+    chars = list(text)
+    for start, end in spans:
+        chars[start:end] = " " * (end - start)
+    rest = "".join(chars)
+    if labeled:
+        rest = rest.partition(":")[2]
+    units = currency_mentions(text)
+    if len(units) > 1:
+        raise ObservationsNeeded("observed_spend")
+    rest = re.sub(rf"\b(?:{_MONEY_UNIT})\b", " ", rest, flags=re.I)
+    rest = re.sub(rf"(?:{_DATE_RANGE.pattern})(?:\s+(?:19|20)\d{{2}}(?:\s+года)?)?", " ", rest, flags=re.I)
+    for pattern in (_NAMED_MONTH, _YEAR, _RELATIVE_PERIOD, _DIVISION,
+                    _PRECISION, _REQUESTED_ACTION, _COST_FRAMING):
+        rest = pattern.sub(" ", rest)
+    if rest.strip(" \t\n\r.,?!:;—–=()"):
+        raise ObservationsNeeded("cohort_counts")
+
+
+def _aligned_stages(text, amounts=(), *, labeled=False):
+    if len(_SCOPE.findall(re.sub("вымышленный проект", "", text, flags=re.I))) > 1:
+        raise ObservationsNeeded("cohort_counts")
+    masked = _MONEY.sub(lambda m: " " * len(m[0]), text)
+    spans = [m.span() for m in _STAGE.finditer(masked)] + [m.span() for m in amounts]
+    factors, remainder = align_periods(text, spans)
+    timed = remainder != text
+    if timed and (_NAMED_MONTH.search(text) or _RELATIVE_PERIOD.search(text)
+                  or _DATE_RANGE.search(text) or _YEAR.search(_MONEY.sub(" ", text))):
+        raise ObservationsNeeded("cohort_counts")
+    _check_period(remainder)
+    if amounts:
+        if _RATIO.search(text):
+            if not _CONVERSION.search(text):
+                raise ObservationsNeeded("cohort_counts")
+            # Compound reports may include an independent conversion fraction.
+            # Mask its clause, retaining all spend qualifiers at their offsets.
+            def framing(match):
+                clause = match[0]
+                if not _MONEY.search(clause) and (_RATIO.search(clause) or _REQUESTED_ACTION.search(clause)
+                                                  or not re.search(r"\d", clause)):
+                    return " " * len(clause)
+                return clause
+
+            remainder = re.sub(r"[^;.!?\n]+", framing, remainder)
+        _check_cost_framing(remainder, spans, labeled=labeled)
+    return _stages(masked, factors), factors, timed
 
 
 def _cost_rows(text, places):
@@ -158,30 +231,34 @@ def _cost_rows(text, places):
     detached = [i for i, part in enumerate(parts)
                 if part not in groups and _STAGE.search(part) and not _RATIO.search(part)]
     if detached:
-        # A plain adjacent count may come first. In that case the following
-        # spend must also stand alone, with no switch of project or period.
+        # Adjacent facts share the full-message scope and framing checks below.
         if (len(groups) != 1 or len(detached) != 1 or abs(detached[0] - parts.index(groups[0])) != 1
-                or _STAGE.search(_MONEY.sub(" ", groups[0]))
-                or not _STANDALONE_COUNT.fullmatch(parts[detached[0]])):
+                or _STAGE.search(_MONEY.sub(" ", groups[0]))):
             raise ObservationsNeeded("cohort_counts")
-        if detached[0] < parts.index(groups[0]) and not _STANDALONE_SPEND.fullmatch(_MONEY.sub(" ", groups[0])):
-            raise ObservationsNeeded("cohort_counts")
-        groups[0] += ". " + parts[detached[0]]
     targets = {_stage_key(match[1]) for match in _REQUESTED_ACTION.finditer(text)}
     cpl = re.search(r"\bcpl\b", text, re.I)
     if re.search(r"\bcpc\b", text, re.I):
         targets.add("клики")
+    channels = []
+    labels = set()
     for group in groups:
         amounts = list(_MONEY.finditer(group))
         if len(amounts) != 1 or re.search(
             r"\b(?:цена продукта|выручк\w*|прибыл\w*|доход\w*|чек|revenue|profit|income)\b", group, re.I
         ):
             raise ObservationsNeeded("cohort_counts")
-        _check_period(group if len(groups) > 1 else text)
-        amount, currency = amounts[0].groups()
+        if _UNIT_SPEND.match(group, amounts[0].end()):
+            raise ObservationsNeeded("observed_spend")
+        if len(groups) == 1:
+            group = text
+            amounts = list(_MONEY.finditer(group))
+        if (not targets and not cpl) or not _STAGE.search(_MONEY.sub(" ", group)):
+            raise ObservationsNeeded("observed_count")
+        stages, factors, timed = _aligned_stages(group, amounts, labeled=len(groups) > 1)
+        spend = _observed_spend(amounts[0][1]) * factors[amounts[0].span()]
+        currency = amounts[0][2]
         if currency.lower().startswith("руб"):
             currency = "₽"
-        stages = _stages(_MONEY.sub(" ", group))
         wanted = targets.copy()
         if cpl:
             wanted.add("лиды" if any(key == "лиды" for key, _ in stages) else "заявки")
@@ -192,14 +269,27 @@ def _cost_rows(text, places):
             prefix = group.partition(":")[0].strip()
             if ":" not in group or len(prefix) > 80 or not prefix:
                 raise ObservationsNeeded("cohort_counts")
+            if prefix.casefold() in labels:
+                raise ObservationsNeeded("cohort_counts")
+            labels.add(prefix.casefold())
             label = prefix + " · "
         for key, value in stages:
             if key in wanted:
-                yield label + _COST_NAMES[key], equation(_observed_spend(amount), value, currency, places)
+                yield label + _COST_NAMES[key], equation(spend, value, currency, places)
+                if cpl and label and _CHANNEL.fullmatch(prefix) and key == "лиды":
+                    if timed:
+                        raise ObservationsNeeded("cohort_counts")
+                    channels.append((spend, value, currency))
+    if len(channels) == len(groups) and len(groups) > 1:
+        _check_period(text)
+        if (len(currency_mentions(text)) != 1 or _NAMED_MONTH.search(text) or _RELATIVE_PERIOD.search(text)
+                or _DATE_RANGE.search(text) or _YEAR.search(text)):
+            raise ObservationsNeeded("cohort_counts")
+        yield "Общий CPL", equation(sum(x for x, _, _ in channels),
+                                   sum(y for _, y, _ in channels), channels[0][2], places)
 
 
 def _conversion_rows(text, places):
-    _check_period(text)
     if _PERCENTAGE_POINTS.search(text):
         raise ObservationsNeeded("cohort_counts")
     target = _CONVERSION_TARGET.search(text)
@@ -210,6 +300,10 @@ def _conversion_rows(text, places):
         if len(ratios) != 1:
             raise ObservationsNeeded("cohort_counts")
         ratio, = ratios
+        _check_period(text)
+        _, rest = align_periods(text, [ratio.span(1), ratio.span(3)])
+        if rest != text or len(_SCOPE.findall(text)) > 1:
+            raise ObservationsNeeded("cohort_counts")
         if (_NON_COUNT.match(text, ratio.end()) or _MONEY.match(text, ratio.start(1))
                 or _MONEY.match(text, ratio.start(3)) or _NON_COUNT.match(text, ratio.end(1))):
             raise ObservationsNeeded("cohort_counts")
@@ -226,7 +320,9 @@ def _conversion_rows(text, places):
             raise ObservationsNeeded("cohort_counts")
         yield "Конверсия", equation(numerator, denominator, "%", places)
         return
-    stages = _stages(text)
+    if len(list(_STAGE.finditer(text))) < 2:
+        raise ObservationsNeeded("conversion_base")
+    stages, _, _ = _aligned_stages(text)
     if len(stages) < 2:
         raise ObservationsNeeded("conversion_base")
     if target:
@@ -247,6 +343,11 @@ def _conversion_rows(text, places):
 
 
 def observed_metrics(message: str) -> ObservedMetrics | None:
+    with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
+        return _observed_metrics(message)
+
+
+def _observed_metrics(message):
     """Return None for the separate, whole-message forecasting grammar."""
     text = message.replace("\u00a0", " ").replace("\u202f", " ")
     # A user replacing a strategy with a standalone calculation supplies a new
@@ -262,7 +363,7 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
     cost = _COST.search(text) or (divisions and _REQUESTED_ACTION.search(text))
     if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return None
-    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)):
+    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (_UNSAFE_BASIS.search(text) and (_STAGE.search(text) or _RATIO.search(text))):
         raise ObservationsNeeded("cohort_counts")
     precision = _PRECISION.search(text)
     places = None
@@ -271,6 +372,9 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
         places = int(token) if token.isdigit() else ("", "одного", "двух", "трех", "четырех").index(token)
     rows = []
     if conversion:
+        locations = re.findall(r"\b(?:[вВ]|[иИ]з|[Ii]n|[Ff]rom)\s+([А-ЯЁA-Z]\w+)", text)
+        if len(set(locations)) > 1:
+            raise ObservationsNeeded("cohort_counts")
         rows.extend(_conversion_rows(text, places))
     if cost:
         rows.extend(_cost_rows(text, places))
