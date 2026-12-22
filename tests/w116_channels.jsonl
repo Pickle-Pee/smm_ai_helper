@@ -1,0 +1,120 @@
+{"id": 1, "group": "delivery", "prose": ["Расскажите о распродаже в группе ВКонтакте."], "actions": [], "valid": false}
+{"id": 2, "group": "delivery", "prose": ["На странице VK сообщите о старте набора."], "actions": [], "valid": false}
+{"id": 3, "group": "delivery", "prose": ["Дайте короткий анонс в Instagram."], "actions": [], "valid": false}
+{"id": 4, "group": "delivery", "prose": ["Предлагаю дать объявление на нашей странице Facebook."], "actions": [], "valid": false}
+{"id": 5, "group": "delivery", "prose": ["Напомните о промокоде через WhatsApp."], "actions": [], "valid": false}
+{"id": 6, "group": "delivery", "prose": ["Выложим меню в сообществе ВК."], "actions": [], "valid": false}
+{"id": 7, "group": "delivery", "prose": ["Анонсируйте открытие на YouTube."], "actions": [], "valid": false}
+{"id": 8, "group": "delivery", "prose": ["Объявите о встрече в ВК!"], "actions": [], "valid": false}
+{"id": 9, "group": "delivery", "prose": ["Напишите в ВК о предзаказах."], "actions": [], "valid": false}
+{"id": 10, "group": "delivery", "prose": ["Разошлём афишу в чат WhatsApp."], "actions": [], "valid": false}
+{"id": 11, "group": "allowed", "prose": ["Расскажите в ТГ о новой коллекции."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 12, "group": "allowed", "prose": ["Дайте в Telegram объявление о поиске курьера."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 13, "group": "allowed", "prose": ["На канале Телеграма опубликуйте расписание."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 14, "group": "allowed", "prose": ["В Telegram сообщите адрес выдачи."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 15, "group": "allowed", "prose": ["Анонсируйте лекцию в Телеграме."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 16, "group": "allowed", "prose": ["Поделитесь в Telegram рецептом лимонада."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 17, "group": "allowed", "prose": ["Выложите приглашение в свой канал Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 18, "group": "allowed", "prose": ["Объявите о бонусе в канале ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 19, "group": "allowed", "prose": ["Напомните в Telegram о встрече."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 20, "group": "allowed", "prose": ["Запостите фотографию в Телеграм."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 21, "group": "topic", "prose": ["В Telegram опубликуйте анализ цен ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 22, "group": "topic", "prose": ["Разместите разбор тарифов ВК в Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 23, "group": "topic", "prose": ["Опубликуйте в ТГ обзор новой рекламы VK."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 24, "group": "topic", "prose": ["Опубликуйте в ТГ памятку о правилах размещения в ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 25, "group": "topic", "prose": ["Опубликуйте в Telegram исследование аудитории ВКонтакте."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 26, "group": "topic", "prose": ["Выложите в ТГ статистику посещений ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 27, "group": "topic", "prose": ["В ТГ разместите разбор алгоритмов YouTube."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["youtube"]}], "valid": true}
+{"id": 28, "group": "topic", "prose": ["В Telegram расскажите о продвижении в ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 29, "group": "topic", "prose": ["Поделитесь в Telegram результатами опроса ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 30, "group": "topic", "prose": ["Опубликуйте в Телеграме статью про аудиторию ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 31, "group": "source", "prose": ["Перепостите из ВК в ТГ объявление о субботнике."], "actions": [{"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": true}
+{"id": 32, "group": "source", "prose": ["Из группы ВКонтакте скопируйте фото в Telegram."], "actions": [{"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": true}
+{"id": 33, "group": "source", "prose": ["Перенесите в ТГ заметку со страницы ВК."], "actions": [{"block_index": 0, "action": "move", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": true}
+{"id": 34, "group": "source", "prose": ["Опубликуйте в ТГ статью по данным из ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 35, "group": "source", "prose": ["Опубликуйте в ТГ разбор отзывов из ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 36, "group": "source", "prose": ["В Telegram поделитесь выводами на основе статистики ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 37, "group": "source", "prose": ["Скопируйте карточку из Telegram на страницу ВК."], "actions": [{"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": false}
+{"id": 38, "group": "source", "prose": ["Перенесите описание из ВК в ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 39, "group": "source", "prose": ["Из ВК в YouTube перенесите запись."], "actions": [], "valid": false}
+{"id": 40, "group": "source", "prose": ["ВК — источник цифр для расчёта."], "actions": [], "valid": true}
+{"id": 41, "group": "audience", "prose": ["Разместите в ТГ статью для подписчиков ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 42, "group": "audience", "prose": ["В Telegram опубликуйте инструкцию для пользователей ВКонтакте."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 43, "group": "audience", "prose": ["Для аудитории ВК подготовьте в ТГ пост."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 44, "group": "audience", "prose": ["Опубликуйте в Telegram заметку для читателей ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 45, "group": "audience", "prose": ["Подписчикам ВК важна скорость ответа."], "actions": [], "valid": true}
+{"id": 46, "group": "audience", "prose": ["Отправьте пользователям ВК приглашение."], "actions": [], "valid": false}
+{"id": 47, "group": "audience", "prose": ["Участникам группы ВК разошлите ссылку."], "actions": [], "valid": false}
+{"id": 48, "group": "audience", "prose": ["Опубликуйте в Telegram и отправьте подписчикам ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 49, "group": "audience", "prose": ["Покажите подписчикам ВКонтакте новое меню."], "actions": [], "valid": false}
+{"id": 50, "group": "audience", "prose": ["Сообщите аудитории ВК о смене адреса."], "actions": [], "valid": false}
+{"id": 51, "group": "comparison", "prose": ["Разместите в Telegram сопоставление тарифов ВК и ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 52, "group": "comparison", "prose": ["В ТГ выложите сравнение рекламы ВК и Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 53, "group": "comparison", "prose": ["Опубликуйте в ТГ сравнение форматов Telegram и VK."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 54, "group": "comparison", "prose": ["Опубликуйте в ТГ пост о различиях между ВК и Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 55, "group": "comparison", "prose": ["Сравните охваты в Telegram с показателями ВК."], "actions": [], "valid": true}
+{"id": 56, "group": "comparison", "prose": ["Опубликуйте в ТГ заметку о преимуществах Telegram перед ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 57, "group": "comparison", "prose": ["Разместите в ТГ обзор YouTube и Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["youtube"]}], "valid": true}
+{"id": 58, "group": "comparison", "prose": ["В Telegram опубликуйте сравнение, а в ВК — таблицу."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 59, "group": "comparison", "prose": ["В ВК опубликуйте анализ Telegram."], "actions": [], "valid": false}
+{"id": 60, "group": "comparison", "prose": ["Какую аудиторию удалось собрать в ВК по сравнению с ТГ?"], "actions": [], "valid": true}
+{"id": 61, "group": "polarity", "prose": ["Не рассказывайте об открытии на странице ВК."], "actions": [], "valid": true}
+{"id": 62, "group": "polarity", "prose": ["Не надо давать рекламу в ВК."], "actions": [], "valid": true}
+{"id": 63, "group": "polarity", "prose": ["Публиковать на странице ВК запрещено."], "actions": [], "valid": true}
+{"id": 64, "group": "polarity", "prose": ["Запрещено размещать ссылки в ВКонтакте."], "actions": [], "valid": true}
+{"id": 65, "group": "polarity", "prose": ["В ВК объявление давать не следует."], "actions": [], "valid": true}
+{"id": 66, "group": "polarity", "prose": ["Выложите приглашение только в ТГ, не в ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 67, "group": "polarity", "prose": ["Не отправляйте в ВК, а разместите в Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 68, "group": "polarity", "prose": ["Не в Telegram, а в группе ВК опубликуйте итоги."], "actions": [], "valid": false}
+{"id": 69, "group": "polarity", "prose": ["Не откладывая, разместите в ВК."], "actions": [], "valid": false}
+{"id": 70, "group": "polarity", "prose": ["В ВК разместите письмо не утром, а вечером."], "actions": [], "valid": false}
+{"id": 71, "group": "multiple", "prose": ["В ТГ опубликуйте опрос и в ТГ разместите ответы."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}, {"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 72, "group": "multiple", "prose": ["В Telegram опубликуйте опрос и там же разместите ответы в ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 73, "group": "multiple", "prose": ["Опубликуйте в ТГ итоги и дайте объявление в VK."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 74, "group": "multiple", "prose": ["Запостите в ТГ превью, затем расскажите о скидке в VK."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 75, "group": "multiple", "prose": ["Опубликуйте меню в ТГ и не копируйте его в ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 76, "group": "multiple", "prose": ["Опубликуйте меню в ТГ и в ВК не забудьте выложить цены."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 77, "group": "multiple", "prose": ["Выложите меню в ТГ. Скопируйте из ВК в ТГ список цен."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}, {"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": true}
+{"id": 78, "group": "multiple", "prose": ["Разместите в ТГ новость и опубликуйте в ТГ афишу."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 79, "group": "multiple", "prose": ["В ВК не отправляйте и в ТГ опубликуйте фото."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 80, "group": "multiple", "prose": ["Опубликуйте в ТГ адрес и в ВК сообщите время."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}, {"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 81, "group": "blocks", "prose": ["Расскажите о скидке", "на странице ВКонтакте."], "actions": [], "valid": false}
+{"id": 82, "group": "blocks", "prose": ["В группу ВК", "отправьте приглашения."], "actions": [], "valid": false}
+{"id": 83, "group": "blocks", "prose": ["Площадка для публикации — ВК.", "Дайте там объявление."], "actions": [], "valid": false}
+{"id": 84, "group": "blocks", "prose": ["Опубликуйте превью в Telegram.", "А в ВК — репост."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 85, "group": "blocks", "prose": ["Опубликуйте превью в Telegram.", "ВК можно сравнить с ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 86, "group": "blocks", "prose": ["Охват ВК снизился.", "Опубликуйте план в ТГ."], "actions": [{"block_index": 1, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 87, "group": "blocks", "prose": ["В Telegram заказов пока нет.", "Разместите анонс в ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 88, "group": "blocks", "prose": ["Дайте", "объявление", "в группе ВК."], "actions": [], "valid": false}
+{"id": 89, "group": "blocks", "prose": ["Не размещайте афишу", "на странице ВК."], "actions": [], "valid": true}
+{"id": 90, "group": "blocks", "prose": ["Опубликуйте в ТГ инструкцию", "и в сообществе ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 91, "group": "claims", "prose": ["В ТГ все довольны."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 92, "group": "claims", "prose": ["Не публикуйте эту историю в Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 93, "group": "claims", "prose": ["Опубликуйте в Телеграме разбор цен."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": false}
+{"id": 94, "group": "claims", "prose": ["Разместите только одну статью в ТГ."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}, {"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 95, "group": "claims", "prose": ["Опубликуйте в Telegram пост про ВК."], "actions": [{"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": false}
+{"id": 96, "group": "claims", "prose": ["Перешлите в ТГ объявление из ВК."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": false}
+{"id": 97, "group": "claims", "prose": ["Опубликуйте фото в ТГ немедленно."], "actions": [{"block_index": 0, "action": "schedule", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 98, "group": "claims", "prose": ["Запланируйте в Telegram интервью."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 99, "group": "claims", "prose": ["Запланируйте в ТГ пост ко дню города."], "actions": [{"block_index": 0, "action": "schedule", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 100, "group": "claims", "prose": ["Дайте объявление о встрече в ВК. В ТГ его не будет."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 101, "group": "english", "prose": ["Publish a guide to VK on Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 102, "group": "english", "prose": ["Announce the sale on VK."], "actions": [], "valid": false}
+{"id": 103, "group": "english", "prose": ["Post the program on Telegram tonight."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 104, "group": "english", "prose": ["Tell your customers about the offer on Facebook."], "actions": [], "valid": false}
+{"id": 105, "group": "english", "prose": ["Do not announce the new price on VK."], "actions": [], "valid": true}
+{"id": 106, "group": "english", "prose": ["Publish a report about VK on Telegram."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 107, "group": "english", "prose": ["Publish on Telegram and share on VK."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": false}
+{"id": 108, "group": "english", "prose": ["Copy the poster from VK to Telegram."], "actions": [{"block_index": 0, "action": "copy", "target_channels": ["telegram"], "source_channels": ["vk"], "mentioned_channels": []}], "valid": true}
+{"id": 109, "group": "english", "prose": ["On Telegram publish an analysis of VK ads."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": ["vk"]}], "valid": true}
+{"id": 110, "group": "english", "prose": ["Send a coupon to VK subscribers."], "actions": [], "valid": false}
+{"id": 111, "group": "nominal", "prose": ["В ВК — анонс распродажи."], "actions": [], "valid": false}
+{"id": 112, "group": "nominal", "prose": ["Пост для ВК запланируйте на пятницу."], "actions": [], "valid": false}
+{"id": 113, "group": "nominal", "prose": ["Анонс — на страницу ВК."], "actions": [], "valid": false}
+{"id": 114, "group": "nominal", "prose": ["Копию приглашения — в ВК."], "actions": [], "valid": false}
+{"id": 115, "group": "nominal", "prose": ["Канал для размещения — ВК. Не публикуйте там фото."], "actions": [], "valid": true}
+{"id": 116, "group": "nominal", "prose": ["Вчера в ВК вышла статья о бонусах."], "actions": [], "valid": true}
+{"id": 117, "group": "nominal", "prose": ["Раньше рекомендовали «Дайте объявление в ВК»."], "actions": [], "valid": true}
+{"id": 118, "group": "nominal", "prose": ["Опубликуйте в Telegram текст «Мы ушли из ВК»."], "actions": [{"block_index": 0, "action": "publish", "target_channels": ["telegram"], "source_channels": [], "mentioned_channels": []}], "valid": true}
+{"id": 119, "group": "nominal", "prose": ["«Расскажите об акции на странице ВК»."], "actions": [], "valid": false}
+{"id": 120, "group": "nominal", "prose": ["Отчёт о рекламе ВК уже готов."], "actions": [], "valid": true}

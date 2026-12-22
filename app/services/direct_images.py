@@ -16,9 +16,14 @@ from app.workflows.service import MarketingWorkflowService, WorkflowError, IMAGE
 def _verify(actor, manifest, count):
     try:
         ids = manifest["image_ids"]
-        if len(ids) != count:
+        digests = manifest["digests"]
+        # A damaged receipt must not authorize completion with one file
+        # counted twice or with missing fields needed to rebuild the response.
+        if (not isinstance(ids, list) or not isinstance(digests, list)
+                or len(ids) != count or len(set(ids)) != count
+                or any(not isinstance(manifest[k], str) or not manifest[k] for k in ("mode", "preset_id"))):
             raise ValueError
-        for image_id, digest in zip(ids, manifest["digests"], strict=True):
+        for image_id, digest in zip(ids, digests, strict=True):
             path = resolve_telegram_image_path(image_id, str(actor))
             if path is None or hashlib.sha256(read_image(path)).hexdigest() != digest:
                 raise ValueError
@@ -59,7 +64,9 @@ async def generate(db, orchestrator, actor, payload, brand, reference):
             if (row.user_id != owner or row.workflow_type != IMAGE_WORKFLOW or row.current_step != "direct_image"
                     or row.input_json != {"fingerprint": mark}):
                 raise WorkflowError("request_conflict")
-            token = row.state_json["token"]
+            token = row.state_json.get("token") if isinstance(row.state_json, dict) else None
+            if not isinstance(token, str) or not token:
+                raise WorkflowError(IMAGE_OUTCOME_UNKNOWN)
             manifest = row.state_json.get("manifest")
             completed = row.status == "completed"
 

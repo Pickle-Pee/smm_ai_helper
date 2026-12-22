@@ -109,13 +109,20 @@ def equation(numerator, denominator, unit, places=None):
 
 def _check_period(text):
     text = _MONEY.sub(" ", text.casefold())
+    # A range already owns its month. A second named month outside it
+    # (even the same month) can denote a different reporting window.
+    ranges = set(_DATE_RANGE.findall(text))
+    if ranges:
+        outside = _DATE_RANGE.sub(" ", text)
+        if len(ranges) > 1 or _NAMED_MONTH.search(outside) or _RELATIVE_PERIOD.search(outside):
+            raise ObservationsNeeded("cohort_counts")
     dates = _NAMED_MONTH.findall(text)
     years = {year for _, year in dates if year} | set(_YEAR.findall(text))
     relative = set(_RELATIVE_PERIOD.findall(text))
     units = {unit[:4] for unit in _PERIOD.findall(text)}
     units.update((ru or en)[:4] for _, ru, _, en in relative)
     if (len({month for month, _ in dates}) > 1 or len(years) > 1 or len(units) > 1
-            or len(set(_DATE_RANGE.findall(text))) > 1 or len(relative) > 1):
+            or len(relative) > 1 or (relative and dates)):
         raise ObservationsNeeded("cohort_counts")
 
 
@@ -136,8 +143,16 @@ def _stages(text, factors=None):
     return stages
 
 
+_NO_DATA = r"(?:нет (?:данных|сведений)|(?:данных|сведений) нет)"
+_EXTERNAL_CONTEXT = r"(?:о|об|про) (?:конкурент\w*|поставщик\w*|рынке|рынок|отрасл\w*)"
+_EXTERNAL_GAP = re.compile(
+    rf"(?:^|(?<=[.!?;\n]))\s*(?:{_EXTERNAL_CONTEXT} {_NO_DATA}|{_NO_DATA} {_EXTERNAL_CONTEXT})"
+    r"\s*(?=[.!?;\n]|$)", re.I,
+)
 _UNSAFE_BASIS = re.compile(
     r"\b(?:возврат\w*|скидк\w*|refund\w*|returns?|discount\w*|(?<!не )прогноз\w*|планир\w*|ожида\w*|"
+    rf"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|{_NO_DATA}|неизвестн\w*|отсутству\w*|"
+    r"missing|incomplete|unknown|не вошл\w*|(?<!вместо )план(?:а|у|ом|е|ы|ов)?|цел(?:ь|ью|и|ей)|planned|plan|target|"
     r"forecast\w*|projected|expected|планов\w*|до\s+\d+(?!\d|\s+знак)|up to|дополнительно|частичн\w*|"
     r"на канал|на филиал|без уч[её]та|плюс|включая|including|excluding|"
     r"понедельник\w*|вторник\w*|сред[ау]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*|"
@@ -146,7 +161,7 @@ _UNSAFE_BASIS = re.compile(
     r"друг(?:ого|ом|ой|ая|ие)|разн\w*|another|different|вчера|сегодня|yesterday|today|"
     r"по\s+\d+\s+(?:лид\w*|заяв\w*)\s+на|(?:на|по|для|из)\s+(?:кажд\w*|одн\w*)\s+"
     r"(?:канал\w*|филиал\w*|источник\w*)|(?:per|each)\s+(?:channel|branch|source))\b", re.I)
-_SCOPE = re.compile(r"\b(?:проект\w*|филиал\w*|когорт\w*|источник\w*|канал\w*|кампани\w*|магазин\w*|"
+_SCOPE = re.compile(r"\b(?:проект\w*|воронк\w*|funnels?|филиал\w*|когорт\w*|источник\w*|канал\w*|кампани\w*|магазин\w*|"
                     r"projects?|branches|branch|cohorts?|sources?|channels?|campaigns?|"
                     r"вк|вконтакте|телеграм\w*|telegram|vk|instagram|google|яндекс\w*|facebook)\b", re.I)
 _CHANNEL = re.compile(r"(?:канал|channel)\s+[\w-]+", re.I)
@@ -188,6 +203,32 @@ def _check_cost_framing(text, spans, *, labeled):
         raise ObservationsNeeded("cohort_counts")
 
 
+# Only an unqualified sequence establishes an implicit funnel. Keep the
+# question and shared context outside it, but never silently skip an
+# unknown qualifier between two stages (a cohort, location, partial count).
+_STAGE_LINK = re.compile(
+    r"\b(?:из них|из которых|из этих заявок|только|по факту|за|в|года?|получили|получено|было|стали|всего|из|и|"
+    r"пришл[ои]|закрыли|получали|вышло|состоялось|в том числе|затем|далее|"
+    r"in|for|and|of|total|got|received|then)\b", re.I)
+
+
+_CUSTOMER_GROUP = re.compile(
+    r"\b(нов|постоянн|повторн|стар|действующ|new|existing|returning)\w*"
+    r"(?=\s+(?:клиент\w*|покупател\w*|customers?)\b|(?:ым|им)\b)", re.I)
+
+
+def _check_stage_links(remainder, spans):
+    # A different population may also frame the chain from both ends.
+    if len(set(_CUSTOMER_GROUP.findall(remainder.casefold()))) > 1:
+        raise ObservationsNeeded("cohort_counts")
+    for (_, end), (start, _) in zip(spans, spans[1:]):
+        gap = remainder[end:start]
+        for pattern in (_DATE_RANGE, _NAMED_MONTH, _YEAR, _RELATIVE_PERIOD, _STAGE_LINK):
+            gap = pattern.sub(" ", gap)
+        if gap.replace("->", " ").strip(" \t\r\n.,;=():—–→"):
+            raise ObservationsNeeded("cohort_counts")
+
+
 def _aligned_stages(text, amounts=(), *, labeled=False):
     if len(_SCOPE.findall(re.sub("вымышленный проект", "", text, flags=re.I))) > 1:
         raise ObservationsNeeded("cohort_counts")
@@ -214,6 +255,8 @@ def _aligned_stages(text, amounts=(), *, labeled=False):
 
             remainder = re.sub(r"[^;.!?\n]+", framing, remainder)
         _check_cost_framing(remainder, spans, labeled=labeled)
+    else:
+        _check_stage_links(remainder, spans)
     return _stages(masked, factors), factors, timed
 
 
@@ -389,7 +432,12 @@ def _observed_metrics(message):
     cost = _COST.search(text) or (divisions and _REQUESTED_ACTION.search(text))
     if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return None
-    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (_UNSAFE_BASIS.search(text) and (_STAGE.search(text) or _RATIO.search(text))):
+    # A standalone absence of market research does not qualify the
+    # owner's counts. Preserve every mixed or unscoped missing-data warning.
+    basis = _EXTERNAL_GAP.sub(" ", text)
+    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
+        _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
+    ):
         raise ObservationsNeeded("cohort_counts")
     precision = _PRECISION.search(text)
     places = None
@@ -399,7 +447,13 @@ def _observed_metrics(message):
     rows = []
     if conversion:
         locations = re.findall(r"\b(?:[вВ]|[иИ]з|[Ii]n|[Ff]rom)\s+([А-ЯЁA-Z]\w+)", text)
-        if len(set(locations)) > 1:
+        # Capitalization alone cannot identify locations in chat input.
+        context = _NAMED_MONTH.sub("…", _CONVERSION_TARGET.sub("…", text.casefold()))
+        location_words = set(re.findall(r"\b(?:в|in)\s+([^\W\d_]+)", context)) - {
+            "день", "рабочий", "календарный", "неделю", "месяц", "сутки", "течение",
+            "процентах", "среднем", "таблице", "таблицу", "a", "the",
+        }
+        if len(set(locations)) > 1 or len(location_words) > 1:
             raise ObservationsNeeded("cohort_counts")
         rows.extend(_conversion_rows(text, places))
     if cost:
