@@ -48,14 +48,21 @@ _OBSERVED_REQUEST = re.compile(
     r"\b(?:cpl|cpc|конверси\w*|conversion|(?:стоимость|стоит|цена) (?:одно\w* )?"
     r"(?:запис\w*|заявк\w*|визит\w*|лид\w*|покупк\w*|продаж\w*|клик\w*)|cost per (?:visit|booking))\b", re.I)
 _NON_CALCULATION = re.compile(
-    r"\b(?:стратеги\w*|план|пост(?:а|ов|ы)?|напиши\w*|что такое|креатив\w*|"
-    r"write|strategy|draft|translate|forecast)\b", re.I)
+    r"\b(?:стратеги\w*|пост(?:а|ов|ы)?|напиши\w*|что такое|креатив\w*|"
+    r"write|strategy|draft|translate)\b", re.I)
 
 
 def asks_for_observations(text: str) -> bool:
     """Keep content, forecasting and conceptual requests on the conversation path."""
     if _NON_CALCULATION.search(text) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return False
+    # Keep mixed observations and projections on the deterministic path
+    # so both chat surfaces can request an unambiguous factual basis.
+    if re.search(r"\b(?:план|forecast)\b", text, re.I):
+        observed = re.search(r"\b(?:факт(?:у|ически)?|actual|потратили|получили|получено)\b", text, re.I)
+        numeric_plan = re.search(r"\b(?:план|forecast)\s*[:=—-]?\s*\d", text, re.I)
+        if not (observed or numeric_plan and _OBSERVATION.search(text)):
+            return False
     if standalone_question(text) is not None:
         return True
     requested = [key for key, pattern in _TARGETS.items() if pattern.search(text)]

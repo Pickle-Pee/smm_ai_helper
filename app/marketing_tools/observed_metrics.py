@@ -109,13 +109,20 @@ def equation(numerator, denominator, unit, places=None):
 
 def _check_period(text):
     text = _MONEY.sub(" ", text.casefold())
+    # A range already owns its month. A second named month outside it
+    # (even the same month) can denote a different reporting window.
+    ranges = set(_DATE_RANGE.findall(text))
+    if ranges:
+        outside = _DATE_RANGE.sub(" ", text)
+        if len(ranges) > 1 or _NAMED_MONTH.search(outside) or _RELATIVE_PERIOD.search(outside):
+            raise ObservationsNeeded("cohort_counts")
     dates = _NAMED_MONTH.findall(text)
     years = {year for _, year in dates if year} | set(_YEAR.findall(text))
     relative = set(_RELATIVE_PERIOD.findall(text))
     units = {unit[:4] for unit in _PERIOD.findall(text)}
     units.update((ru or en)[:4] for _, ru, _, en in relative)
     if (len({month for month, _ in dates}) > 1 or len(years) > 1 or len(units) > 1
-            or len(set(_DATE_RANGE.findall(text))) > 1 or len(relative) > 1):
+            or len(relative) > 1 or (relative and dates)):
         raise ObservationsNeeded("cohort_counts")
 
 
@@ -138,6 +145,8 @@ def _stages(text, factors=None):
 
 _UNSAFE_BASIS = re.compile(
     r"\b(?:возврат\w*|скидк\w*|refund\w*|returns?|discount\w*|(?<!не )прогноз\w*|планир\w*|ожида\w*|"
+    r"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|нет данных|данных нет|неизвестн\w*|отсутству\w*|"
+    r"missing|incomplete|unknown|план|цель|planned|plan|target|"
     r"forecast\w*|projected|expected|планов\w*|до\s+\d+(?!\d|\s+знак)|up to|дополнительно|частичн\w*|"
     r"на канал|на филиал|без уч[её]та|плюс|включая|including|excluding|"
     r"понедельник\w*|вторник\w*|сред[ау]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*|"
@@ -146,7 +155,7 @@ _UNSAFE_BASIS = re.compile(
     r"друг(?:ого|ом|ой|ая|ие)|разн\w*|another|different|вчера|сегодня|yesterday|today|"
     r"по\s+\d+\s+(?:лид\w*|заяв\w*)\s+на|(?:на|по|для|из)\s+(?:кажд\w*|одн\w*)\s+"
     r"(?:канал\w*|филиал\w*|источник\w*)|(?:per|each)\s+(?:channel|branch|source))\b", re.I)
-_SCOPE = re.compile(r"\b(?:проект\w*|филиал\w*|когорт\w*|источник\w*|канал\w*|кампани\w*|магазин\w*|"
+_SCOPE = re.compile(r"\b(?:проект\w*|воронк\w*|funnels?|филиал\w*|когорт\w*|источник\w*|канал\w*|кампани\w*|магазин\w*|"
                     r"projects?|branches|branch|cohorts?|sources?|channels?|campaigns?|"
                     r"вк|вконтакте|телеграм\w*|telegram|vk|instagram|google|яндекс\w*|facebook)\b", re.I)
 _CHANNEL = re.compile(r"(?:канал|channel)\s+[\w-]+", re.I)
@@ -188,6 +197,24 @@ def _check_cost_framing(text, spans, *, labeled):
         raise ObservationsNeeded("cohort_counts")
 
 
+# Only an unqualified sequence establishes an implicit funnel. Keep the
+# question and shared context outside it, but never silently skip an
+# unknown qualifier between two stages (a cohort, location, partial count).
+_STAGE_LINK = re.compile(
+    r"\b(?:из них|из этих заявок|за|в|года?|получили|получено|было|стали|всего|из|и|"
+    r"пришл[ои]|закрыли|получали|вышло|состоялось|в том числе|затем|далее|"
+    r"in|for|and|of|total|got|received|then)\b", re.I)
+
+
+def _check_stage_links(remainder, spans):
+    for (_, end), (start, _) in zip(spans, spans[1:]):
+        gap = remainder[end:start]
+        for pattern in (_DATE_RANGE, _NAMED_MONTH, _YEAR, _RELATIVE_PERIOD, _STAGE_LINK):
+            gap = pattern.sub(" ", gap)
+        if gap.strip(" \t\r\n.,;=():—–→"):
+            raise ObservationsNeeded("cohort_counts")
+
+
 def _aligned_stages(text, amounts=(), *, labeled=False):
     if len(_SCOPE.findall(re.sub("вымышленный проект", "", text, flags=re.I))) > 1:
         raise ObservationsNeeded("cohort_counts")
@@ -214,6 +241,8 @@ def _aligned_stages(text, amounts=(), *, labeled=False):
 
             remainder = re.sub(r"[^;.!?\n]+", framing, remainder)
         _check_cost_framing(remainder, spans, labeled=labeled)
+    else:
+        _check_stage_links(remainder, spans)
     return _stages(masked, factors), factors, timed
 
 
