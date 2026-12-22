@@ -194,7 +194,10 @@ def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
         # An explicit page or recipient is delivery evidence. A bare
         # platform after a content noun modifies that noun. Never infer
         # a topic from the mere presence of a second platform.
-        if topic and not _VENUE.search(gap):
+        # In a report about a process, "via" can describe the
+        # process itself. A separate delivery arm still wins below.
+        via = content and topic and content.start() < topic.start() and re.search(r"\b(?:через|via)\s+$", gap, re.I)
+        if topic and (via or not _VENUE.search(gap)):
             arm = _NEW_ARM.search(gap[topic.end():])
             if not arm or _TOPIC_PAIR.fullmatch(arm[0]):
                 return "topic"

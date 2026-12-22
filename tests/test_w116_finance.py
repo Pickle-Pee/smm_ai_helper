@@ -100,3 +100,23 @@ def test_labeled_funnels_are_independent():
 ])
 def test_planning_and_content_stay_on_the_conversation_path(text):
     assert not asks_for_observations(text)
+
+
+@pytest.mark.parametrize("context,complete", [
+    ("Про конкурентов данных нет.", True),
+    ("Нет сведений о поставщиках.", True),
+    ("О рынке данных нет.", True),
+    ("Про заявки данных нет.", False),
+    ("Про конкурентов и наши продажи данных нет.", False),
+    ("Данных нет за выходные.", False),
+    ("Нет сведений.", False),
+])
+def test_separate_context_vs_incomplete_funnel(context, complete):
+    from app.marketing_tools.observed_metrics import observed_metrics
+
+    text = f"Данные владельца за ноябрь — 25 заявок, 5 заказов. {context} Нужна конверсия."
+    if complete:
+        assert observed_metrics(text).rows[0][1] == "5/25 × 100 = 20%"
+    else:
+        with pytest.raises(ObservationsNeeded):
+            observed_metrics(text)

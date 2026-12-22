@@ -143,10 +143,15 @@ def _stages(text, factors=None):
     return stages
 
 
+_NO_DATA = r"(?:нет (?:данных|сведений)|(?:данных|сведений) нет)"
+_EXTERNAL_CONTEXT = r"(?:о|об|про) (?:конкурент\w*|поставщик\w*|рынке|рынок|отрасл\w*)"
+_EXTERNAL_GAP = re.compile(
+    rf"(?:^|(?<=[.!?;\n]))\s*(?:{_EXTERNAL_CONTEXT} {_NO_DATA}|{_NO_DATA} {_EXTERNAL_CONTEXT})"
+    r"\s*(?=[.!?;\n]|$)", re.I,
+)
 _UNSAFE_BASIS = re.compile(
     r"\b(?:возврат\w*|скидк\w*|refund\w*|returns?|discount\w*|(?<!не )прогноз\w*|планир\w*|ожида\w*|"
-    r"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|нет (?:данных|сведений)|"
-    r"(?:данных|сведений) нет|неизвестн\w*|отсутству\w*|"
+    rf"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|{_NO_DATA}|неизвестн\w*|отсутству\w*|"
     r"missing|incomplete|unknown|не вошл\w*|(?<!вместо )план(?:а|у|ом|е|ы|ов)?|цел(?:ь|ью|и|ей)|planned|plan|target|"
     r"forecast\w*|projected|expected|планов\w*|до\s+\d+(?!\d|\s+знак)|up to|дополнительно|частичн\w*|"
     r"на канал|на филиал|без уч[её]та|плюс|включая|including|excluding|"
@@ -427,7 +432,12 @@ def _observed_metrics(message):
     cost = _COST.search(text) or (divisions and _REQUESTED_ACTION.search(text))
     if not (conversion or cost) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return None
-    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (_UNSAFE_BASIS.search(text) and (_STAGE.search(text) or _RATIO.search(text))):
+    # A standalone absence of market research does not qualify the
+    # owner's counts. Preserve every mixed or unscoped missing-data warning.
+    basis = _EXTERNAL_GAP.sub(" ", text)
+    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
+        _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
+    ):
         raise ObservationsNeeded("cohort_counts")
     precision = _PRECISION.search(text)
     places = None
