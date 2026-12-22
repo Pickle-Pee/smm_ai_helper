@@ -30,6 +30,8 @@ PROJECT_COPILOT_IMPORTS = {
         "app.marketing_copilot.service.identity"},
     "app/routers/projects.py": {
         "app.marketing_copilot.api_contracts.ErrorResponse", "app.marketing_copilot.api_contracts.StrictDTO"},
+    # HTTP translation of invalid fingerprints and unavailable marker keys only.
+    "app/routers/images.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/routers/chat_router.py": {"app.marketing_copilot.api_errors.CopilotAPIError"},
     "app/services/web_telegram_archive.py": {
         "app.marketing_copilot.api_errors.CopilotAPIError",
