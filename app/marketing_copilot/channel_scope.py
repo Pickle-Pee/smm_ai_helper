@@ -43,20 +43,21 @@ _LIGHT = (
     r"с?дела(?:й(?:те)?|ть|ем)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|"
     r"да(?:й(?:те)?|ть|дим|ва(?:й(?:те)?|ть))|подать|подай(?:те)?"
 )
+_MEDIA_OBJECT = re.compile(rf"\b(?:{_MEDIA})\b", re.I)
 _ACTION = re.compile(
     r"\b(?:о?публиковать|разместить|размещать|выложить|запустить|запускать|использовать|добавить|"
     r"выложим|выкладывать|выкладывай(?:те)?|загруз(?:и(?:те)?|ить)|загружа(?:й(?:те)?|ть)|"
     r"запланируй(?:те)?|запланировать|запостим|разместим|опубликуем|"
     r"поставь(?:те)? в очередь|" + "|".join(_OMISSIONS) + "|"
     rf"запостить|поделиться|{_COMMUNICATE}|"
-    r"(?:разошл(?:и(?:те)?|[её]м)|разослать|рассыла(?:ть|й(?:те)?)|копируй(?:те)?|отправ(?:ь(?:те)?|ляй(?:те)?|ить|лять|им)|send|"
+    r"(?P<transfer>разошл(?:и(?:те)?|[её]м)|разослать|рассыла(?:ть|й(?:те)?)|копируй(?:те)?|отправ(?:ь(?:те)?|ляй(?:те)?|ить|лять|им)|send|"
     r"(?:про)?дублируй(?:те)?|продублировать|скопировать|перенести|перепостить|репостнуть|переслать|перекинуть|"
     r"(?:скопируй|перенеси|перепости|перешли|репостни|перекинь)(?:те)?|"
     r"(?:с?дела(?:й(?:те)?|ть)|настройте|запланируйте)\s+(?:кросс[- ]?постинг|(?:пе)?репост)|"
     r"copy|transfer|move|forward|cross-?post|repost)|"
     r"(?:опубликуй|публикуй|размести|размещай|выложи|запусти|запускай|используй|добавь|"
     r"запости)(?:те)?|поделись|поделитесь|"
-    rf"(?:{_LIGHT})(?=\s+(?:\w+\s+){{0,5}}(?:{_MEDIA})\b)|"
+    rf"(?P<light>{_LIGHT})|"
     r"publish|(?<!the )(?<!a )(?<!this )(?<!your )(?:post|schedule)|share|upload|launch|use)\b", re.I,
 )
 _NEGATED = re.compile(
@@ -88,7 +89,7 @@ _CONTENT = re.compile(
 _PROHIBITION = re.compile(r"\b(?:запрещено|запрещается|нельзя|не допускается|is forbidden)\s*$", re.I)
 _ORIGIN = rf"(?:из|с|со|from)(?:\s+{_CONTAINER})?"
 _ROLE = re.compile(
-    rf"\b(?:{_ORIGIN}|от|об?|про|насч[её]т|без|кроме|вместо|не|по сравнению с|сравнени[ея]|"
+    rf"\b(?:{_ORIGIN}|от|об?|про|перед|насч[её]т|без|кроме|вместо|не|по сравнению с|сравнени[ея]|"
     rf"about|without|except|instead of|compared to|comparison of|not|versus|vs)"
     rf"(?:\s+{_LOCATION})?\s*$", re.I,
 )
@@ -97,7 +98,7 @@ _COORDINATION = re.compile(
 )
 _HOW_TO = r"(?:о том|про то|инструкци(?:[юяи]|ей)|памятк(?:[ауи]|ой)|расскажите),?\s+как"
 _TOPIC = re.compile(
-    rf"\b(?:о|об|про|about|regarding|перед|сравнени[ея]|comparison of|{_HOW_TO}|"
+    rf"\b(?:о|об|про|about|regarding|сравнени[ея]|comparison of|{_HOW_TO}|"
     r"(?:памятк[ауи]|инструкци[юяи]|руководство)\s+по\s+(?:работе\s+с|ведению|настройке)\s+"
     r"(?:рекламы(?=\s+в\b)|групп(?:ами|ой|ы)?|сообществ(?:ами|ом|а)?|канал(?:ами|ом|ов|а)|страниц(?:ами|ей|ы)?)|"
     r"overview of|guide (?:to|on))\s+", re.I,
@@ -146,16 +147,17 @@ class _Publication:
     prefix: str
     tail: str
     verb: str
+    transfer: bool
 
     def roles(self):
         # Resolve against the other side of the verb without using model
         # annotations. A title can precede its publication destination.
-        trailing = tuple(_arguments(self.tail))
-        leading = tuple(_arguments(self.prefix, fronted=True, placed=any(
+        trailing = tuple(_arguments(self.tail, transfer=self.transfer))
+        leading = tuple(_arguments(self.prefix, transfer=self.transfer, fronted=True, placed=any(
             role == "target" for _, role in trailing
         )))
         if any(role == "target" for _, role in leading):
-            trailing = tuple(_arguments(self.tail, placed=True))
+            trailing = tuple(_arguments(self.tail, transfer=self.transfer, placed=True))
         return leading + trailing
 
     def kind(self, sources):
@@ -172,11 +174,13 @@ class _Publication:
         return "publish"
 
 
-def _argument_role(gap, after, *, fronted, placed, standalone):
+def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
     if _AUDIENCE.search(gap):
         return "audience"
     if _ROLE.search(gap):
-        if re.search(rf"\b{_ORIGIN}\s+$", gap, re.I) and not (_TOPIC.search(gap) or _CONTENT.search(gap)):
+        if re.search(rf"\b{_ORIGIN}\s+$", gap, re.I) and (
+            transfer or not (_TOPIC.search(gap) or _CONTENT.search(gap))
+        ):
             return "source"
         return "mention"
     location = _PLACEMENT.search(gap)
@@ -201,7 +205,7 @@ def _argument_role(gap, after, *, fronted, placed, standalone):
     return "target"
 
 
-def _arguments(fragment, *, fronted=False, placed=False):
+def _arguments(fragment, *, transfer, fronted=False, placed=False):
     previous_end = None
     role = None
     for name in _NAME.finditer(fragment):
@@ -213,7 +217,7 @@ def _arguments(fragment, *, fronted=False, placed=False):
         elif not (role and _COORDINATION.fullmatch(gap) and not _PLACEMENT.search(gap)):
             role = _argument_role(
                 gap, fragment[name.end():], fronted=fronted, placed=placed,
-                standalone=name[0].casefold() == "вконтакте",
+                transfer=transfer, standalone=name[0].casefold() == "вконтакте",
             )
         previous_end = name.end()
         placed |= role == "target"
@@ -233,9 +237,18 @@ def _fronted_argument(prefix):
     return prefix
 
 
+_BOUNDARY = re.compile(r"[,\n]|\b(?:а|но|и|and|but)\b", re.I)
+
+
 def _publications(clause):
     actions = []
     for candidate in _ACTION.finditer(clause):
+        if candidate["light"]:
+            left = actions[-1].end() if actions else 0
+            before = re.split(r"[,;]", clause[left:candidate.start()])[-1]
+            after = clause[candidate.end():].split(",", 1)[0]
+            if not _MEDIA_OBJECT.search(before) and not _MEDIA_OBJECT.search(after):
+                continue
         if actions and candidate[0].lower() in {"post", "schedule"}:
             # "Publish a Telegram post" contains a nominal object, not
             # another imperative. Preserve the platform on the first action.
@@ -260,7 +273,18 @@ def _publications(clause):
         tail = clause[action.end():right]
         if action[0].lower() == "расскажите" and re.match(r",?\s+как\b", tail, re.I):
             tail = action[0] + tail  # The verb is also the title introducer.
-        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail) or _PROHIBITION.search(tail):
+        # A fronted complement after a boundary belongs only to the
+        # next predicate, including when that predicate is negated.
+        if index + 1 < len(actions):
+            separators = list(_BOUNDARY.finditer(tail))
+            if separators and _NAME.search(tail[separators[-1].end():]):
+                tail = tail[:separators[-1].start()]
+        prohibited = (
+            action[0].lower().endswith("ть") and "," not in tail
+            and not re.search(r"\bне\s+(?:запрещено|запрещается)\b", tail, re.I)
+            and _PROHIBITION.search(tail)
+        )
+        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail) or prohibited:
             # "Don't post on X, but on Y" has an affirmative second arm.
             contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
             if not contrast:
@@ -271,13 +295,13 @@ def _publications(clause):
             if index + 1 < len(actions) and re.fullmatch(rf"{_LOCATION}\s+{_NAME.pattern}\s*", tail, re.I):
                 continue
         if _NEGATED.search(tail):
-            separators = list(re.finditer(r"[,\n]|\b(?:и|а|но|and|but)\b", tail, re.I))
+            separators = list(_BOUNDARY.finditer(tail))
             if separators:
                 tail = tail[:separators[-1].start()]
         if index:
             # Don't reassign a prior (possibly negated) action's arguments.
-            prefix = re.split(r"[,\n]|\b(?:а|но|и|and|but)\b", prefix, flags=re.I)[-1]
-        yield _Publication(_fronted_argument(prefix), tail, action[0].casefold())
+            prefix = _BOUNDARY.split(prefix)[-1]
+        yield _Publication(_fronted_argument(prefix), tail, action[0].casefold(), bool(action["transfer"]))
 
 
 # Nominal assignment and anaphora can be in separate blocks. Retain the

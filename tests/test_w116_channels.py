@@ -28,3 +28,22 @@ CASES = [json.loads(line) for line in Path(__file__).with_name("w116_channels.js
 def test_semantic_corpus(case):
     actions = [PublicationAction(**item) for item in case["actions"]]
     assert valid_publications(case["prose"], actions, "Только Telegram.") is case["valid"]
+
+@pytest.mark.parametrize("text,actions,valid", [
+    ("Опубликуйте объявление в ВК, в Telegram нельзя.", [], False),
+    ("Опубликуйте анонс в ВК, это не запрещено.", [], False),
+    ("Опубликуйте в ТГ, а перед выходными в ВК.", [action("telegram", topics=["vk"])], False),
+    ("Скопируйте обзор из ВК в Telegram.", [action("telegram", kind="copy")], False),
+    ("Скопируйте пост о скидках из ВК в Telegram.",
+     [action("telegram", kind="copy", sources=["vk"])], True),
+    ("Объявление дайте в ВК.", [], False),
+    ("Разместить анонс в ВК не запрещено.", [], False),
+    ("В ВК размещать объявления запрещается.", [], True),
+    ("В ТГ разместите фото, а в ВК не публикуйте.", [action("telegram")], True),
+    ("В ТГ разместите фото, в ВК опубликуйте расписание.",
+     [action("telegram"), action("vk")], True),
+    ("Опубликуйте в ТГ и ВК анонс.", [action("telegram"), action("vk")], False),
+])
+def test_review_role_boundaries(text, actions, valid):
+    claims = [PublicationAction(**item) for item in actions]
+    assert valid_publications([text], claims, "Только Telegram и ВК.") is valid
