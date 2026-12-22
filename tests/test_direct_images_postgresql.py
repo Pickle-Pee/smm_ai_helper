@@ -98,13 +98,55 @@ def test_concurrent_replay_and_media_loss(direct, actors, mvp_database, monkeypa
                 assert a.status_code == 200 and a.content == b.content
                 assert (await api.get(url, headers=actor_headers(other))).status_code == 404
             path = next(tmp_path.rglob("*.png"))
+            original = path.read_bytes()
             path.write_bytes(png("blue"))
             assert (await post(variants=2)).status_code == 409
             path.unlink()
             assert (await post(variants=2)).status_code == 409
+            path.write_bytes(original)
+            assert (await post(variants=2)).json() == accepted.json()
             replacement.brief_agent.run.assert_not_awaited()
+            replacement._get_background.assert_not_awaited()
             direct.brief_agent.run.assert_awaited_once()
             assert direct._get_background.await_count == 2
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "mode", "preset_id", "token"])
+def test_damaged_receipt_cannot_complete_on_replay(direct, actors, mvp_database, tmp_path, damage):
+    async def exercise():
+        actor = actors[0]
+        payload = ImageGenerateRequest(**BODY, variants=2)
+
+        async def submit(service):
+            async with mvp_database() as db:
+                return await direct_images.generate(db, service, actor, payload, None, None)
+
+        result = await submit(direct)
+        async with mvp_database.begin() as db:
+            owner = select(User.id).where(User.telegram_id == actor).scalar_subquery()
+            row = (await db.scalars(select(MarketingRun).where(MarketingRun.user_id == owner))).one()
+            state = dict(row.state_json)
+            manifest = dict(state["manifest"])
+            if damage == "duplicate":
+                # Only one PNG survived. A repeated entry is not a second file.
+                (tmp_path / str(actor) / f"{result['image_ids'][1]}.png").unlink()
+                for field in ("image_ids", "digests"):
+                    manifest[field] = manifest[field][:1] * 2
+            elif damage == "token":
+                del state["token"]
+            else:
+                del manifest[damage]
+            row.state_json = {**state, "manifest": manifest}
+            row.status = "running"
+
+        replacement = fake()
+        with pytest.raises(WorkflowError) as error:
+            await submit(replacement)
+        assert error.value.status == 409
+        replacement.brief_agent.run.assert_not_awaited()
+        replacement._get_background.assert_not_awaited()
 
     asyncio.run(exercise())
 
