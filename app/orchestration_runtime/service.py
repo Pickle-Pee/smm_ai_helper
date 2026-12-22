@@ -12,7 +12,7 @@ import uuid
 
 import httpx
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
@@ -355,10 +355,15 @@ class GraphExecutionService:
             )
             if job_id:
                 due = due.where(Job.job_id == job_id)
-            run = await session.scalar(select(MarketingRun).where(
+            candidates = select(MarketingRun).where(
                 MarketingRun.workflow_type == WORKFLOW_TYPE, MarketingRun.status.in_(["queued", "running"]),
                 exists(due),
-            ).order_by(MarketingRun.created_at, MarketingRun.run_id).with_for_update(skip_locked=True).limit(1))
+            )
+            if not settings.GRAPH_CHECKPOINT_ENABLED:
+                # A reader without checkpoint support must not consume a lease,
+                # exhaust retries or terminalize work on a configuration flip.
+                candidates = candidates.where(~MarketingRun.input_json.has_key(checkpoints.FLAG))
+            run = await session.scalar(candidates.order_by(MarketingRun.created_at, MarketingRun.run_id).with_for_update(skip_locked=True).limit(1))
             if run is None:
                 return None
             query = select(JobExecution).join(Job).where(
@@ -372,6 +377,8 @@ class GraphExecutionService:
                                          .with_for_update(of=JobExecution, skip_locked=True).limit(1))
             if lease is None:
                 return None
+            if checkpoints.FLAG in run.input_json:
+                await session.scalar(select(func.set_config("brenvio.graph_job", lease.job_id, True)))
             job = await session.get(Job, lease.job_id)
             if job.status is JobStatus.PENDING:
                 job = await self.jobs.transition_job(session, job.job_id, job.version, JobStatus.RUNNING)

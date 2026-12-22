@@ -160,6 +160,16 @@ def test_cross_lane_and_key_pin(mvp_database, monkeypatch):
             await context.switch(actor, actor, 0, sources[0])
             with pytest.raises(CopilotAPIError, match="request_conflict"):
                 await context.message(actor, actor, 1, key, "new question")
+            from app.models import ProjectDiscussionTurn, ProjectSession
+            from sqlalchemy.exc import DBAPIError
+            with pytest.raises(DBAPIError, match="native marker reader required"):
+                async with mvp_database.begin() as db:
+                    session_id = await db.scalar(select(ProjectSession.session_id).where(ProjectSession.owner_id == owner))
+                    db.add(ProjectDiscussionTurn(turn_id=uuid4().hex, session_id=session_id,
+                        actor_id=actor, request_key=key, fingerprint="legacy", question="legacy", status="running"))
+            context.model_call.return_value = '{"reply":"Scoped answer"}'
+            reply = await context.message(actor, actor, 1, f"tg:{actor}:{actor}:2", "fresh question")
+            assert reply["reply"] == "Scoped answer"
             for bad in ("", token_hex(32)):
                 monkeypatch.setattr(settings, "NATIVE_OPERATION_MARKER_KEY", SecretStr(bad))
                 with pytest.raises(ProviderUnavailable):
@@ -250,6 +260,57 @@ def test_revision_renews_receipt_and_abandon_restores_clock(mvp_database, monkey
             await store.claim(other_owner, req)
             await store.finish(owner, revised, token, ConversationResponse())
             assert (await store.get(owner, req.request_key)).kind == "CONVERSATION"
+        finally:
+            await remove_actor(mvp_database, actor)
+            await remove_actor(mvp_database, other)
+    asyncio.run(run())
+
+
+def test_mixed_reader_and_key_restore(mvp_database, monkeypatch, synthetic_key):
+    from sqlalchemy.exc import DBAPIError
+    from app.telegram_request_identity import COPILOT_EXECUTION, CHAT_EXECUTION, IMAGE_WORKFLOW
+
+    async def run():
+        actor, other = actor_id(), actor_id()
+        model = FakeModel()
+        api = configured(mvp_database, IntentKind.POST_GENERATION, module_model=model)
+        owner, _ = await api._identity_context(actor)
+        request = ExecuteRequest.model_validate(payload(request_key=f"tg:{actor}:{actor}:1"))
+        rid = api.executions.identity(owner, request.request_key)
+        try:
+            await api.execute(actor, request)
+            async with mvp_database.begin() as db:
+                await db.execute(delete(MarketingRun).where(MarketingRun.run_id == rid))
+
+            # A pre-marker binary has no transaction capability. Raw writes
+            # emulate that protocol even if its own checks are absent.
+            for lane in (COPILOT_EXECUTION, CHAT_EXECUTION, IMAGE_WORKFLOW):
+                with pytest.raises(DBAPIError, match="native marker reader required"):
+                    async with mvp_database.begin() as db:
+                        db.add(MarketingRun(run_id=rid, user_id=owner, workflow_type=lane,
+                            status="queued" if lane == IMAGE_WORKFLOW else "running"))
+
+            monkeypatch.setattr(settings, "NATIVE_OPERATION_MARKERS_ENABLED", False)
+            with pytest.raises(ProviderUnavailable):
+                await api.execute(actor, request)
+            with pytest.raises(ProviderUnavailable):
+                await ChatExecutionService(mvp_database)._claim(actor, request.request_key, "mark", f"tg:{actor}")
+            other_owner, _ = await api._identity_context(other)
+            assert (await api.executions.claim(other_owner, request))[0]
+
+            monkeypatch.setattr(settings, "NATIVE_OPERATION_MARKERS_ENABLED", True)
+            monkeypatch.setattr(settings, "NATIVE_OPERATION_MARKER_KEY", SecretStr(""))
+            with pytest.raises(ProviderUnavailable):
+                await api.execute(actor, request)
+            monkeypatch.setattr(settings, "NATIVE_OPERATION_MARKER_KEY", synthetic_key)
+            with pytest.raises(CopilotAPIError, match="request_conflict"):
+                await api.execute(actor, request)
+            assert len(model.calls) == 1
+            images = MarketingWorkflowService(mvp_database)
+            result = await images.start_image(actor, StartImageRequest(
+                request_key=f"tg:{actor}:{actor}:2", message="Synthetic banner"), {})
+            # Worker status updates are not new Telegram admissions.
+            assert await images.claim(result["jobs"][0]["job_id"])
         finally:
             await remove_actor(mvp_database, actor)
             await remove_actor(mvp_database, other)

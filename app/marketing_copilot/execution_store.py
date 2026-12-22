@@ -118,6 +118,8 @@ class ExecutionStore:
                     # Commit expired receipt cleanup, including any legacy marker.
                     admission_error = CopilotAPIError(409, "request_conflict")
                 elif existing is None or (existing.status == "needs_input" and existing.input_json != {"fingerprint": mark}):
+                    if tag is None:
+                        await markers.require_unprotected_owner(session, owner)
                     try:
                         await self._validate_admission(session, owner, payload, actor, reference)
                     except CopilotAPIError as exc:
