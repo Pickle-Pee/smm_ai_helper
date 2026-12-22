@@ -240,7 +240,7 @@ def _fronted_argument(prefix):
 _BOUNDARY = re.compile(r"[,\n]|\b(?:а|но|и|and|but)\b", re.I)
 
 
-def _partition_arguments(between):
+def _partition_arguments(between, *, negated):
     """Split once for both predicates. Never split inside a coordinated list."""
     names = list(_NAME.finditer(between))
     if names:
@@ -256,6 +256,12 @@ def _partition_arguments(between):
             or first[0].casefold() == "вконтакте"
         ):
             separators = list(_BOUNDARY.finditer(before))
+            # With no leading boundary, opposing predicates can share
+            # a conjunction between two independent prepositions.
+            if not separators and bool(_NEGATED.search(between)) != negated:
+                last_prefix = between[:names[-1].start()]
+                if _PLACEMENT.search(last_prefix):
+                    separators = list(_BOUNDARY.finditer(last_prefix))
             if separators:
                 cut = separators[-1]
                 return between[:cut.start()], between[cut.end():]
@@ -297,7 +303,9 @@ def _publications(clause):
     prefixes = [clause[:actions[0].start()]]
     tails = []
     for left, right in zip(actions, actions[1:]):
-        tail, prefix = _partition_arguments(clause[left.end():right.start()])
+        tail, prefix = _partition_arguments(
+            clause[left.end():right.start()], negated=bool(_NEGATED.search(prefixes[-1])),
+        )
         tails.append(tail)
         prefixes.append(prefix)
     tails.append(clause[actions[-1].end():])

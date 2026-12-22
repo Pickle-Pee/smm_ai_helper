@@ -59,3 +59,13 @@ def test_second_predicate_owns_the_entire_fronted_list(negative):
         items.append(action("vk", "instagram"))
     assert valid_publications([text], [PublicationAction(**item) for item in items],
                               "Только ТГ, ВК и Instagram.")
+
+@pytest.mark.parametrize("text,targets", [
+    ("Не публикуйте в Telegram и в ВК разместите объявление.", ["vk"]),
+    ("Не копируйте из ВК и в Instagram выложите ролик.", ["instagram"]),
+    ("Опубликуйте в Telegram и в ВК не размещайте объявление.", ["telegram"]),
+])
+def test_predicate_polarity(text, targets):
+    from app.marketing_copilot.channel_scope import publication_targets
+
+    assert list(publication_targets(text)) == targets
