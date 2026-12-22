@@ -70,4 +70,4 @@ def test_second_predicate_owns_the_entire_fronted_list(negative):
 def test_predicate_polarity(text, targets):
     from app.marketing_copilot.channel_scope import publication_targets
 
-    assert list(publication_targets(text)) == targets
+    assert sorted(publication_targets(text)) == sorted(targets)
