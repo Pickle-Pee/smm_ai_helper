@@ -56,12 +56,12 @@ def asks_for_observations(text: str) -> bool:
     """Keep content, forecasting and conceptual requests on the conversation path."""
     if _NON_CALCULATION.search(text) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return False
-    # Keep mixed observations and projections on the deterministic path
-    # so both chat surfaces can request an unambiguous factual basis.
+    # A heading or an explicit calculation request can introduce a
+    # fact/plan comparison. Keep planning instructions conversational.
     if re.search(r"\b(?:план|forecast)\b", text, re.I):
         observed = re.search(r"\b(?:факт(?:у|ически)?|actual|потратили|получили|получено)\b", text, re.I)
-        numeric_plan = re.search(r"\b(?:план|forecast)\s*[:=—-]?\s*\d", text, re.I)
-        if not (observed or numeric_plan and _OBSERVATION.search(text)):
+        requested = re.search(r"\b(?:посчитай\w*|рассчитай\w*|calculate|compute)\b|[:?]", text, re.I)
+        if not (observed or requested and re.search(r"\b(?:план|forecast)\s*[:=—-]?\s*\d", text, re.I)):
             return False
     if standalone_question(text) is not None:
         return True

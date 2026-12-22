@@ -145,8 +145,9 @@ def _stages(text, factors=None):
 
 _UNSAFE_BASIS = re.compile(
     r"\b(?:возврат\w*|скидк\w*|refund\w*|returns?|discount\w*|(?<!не )прогноз\w*|планир\w*|ожида\w*|"
-    r"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|нет данных|данных нет|неизвестн\w*|отсутству\w*|"
-    r"missing|incomplete|unknown|план|цель|planned|plan|target|"
+    r"кроме|исключ(?:ени|и|ая)\w*|except|не\s?полн\w*|нет (?:данных|сведений)|"
+    r"(?:данных|сведений) нет|неизвестн\w*|отсутству\w*|"
+    r"missing|incomplete|unknown|не вошл\w*|(?<!вместо )план(?:а|у|ом|е|ы|ов)?|цел(?:ь|ью|и|ей)|planned|plan|target|"
     r"forecast\w*|projected|expected|планов\w*|до\s+\d+(?!\d|\s+знак)|up to|дополнительно|частичн\w*|"
     r"на канал|на филиал|без уч[её]та|плюс|включая|including|excluding|"
     r"понедельник\w*|вторник\w*|сред[ау]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*|"
@@ -201,17 +202,25 @@ def _check_cost_framing(text, spans, *, labeled):
 # question and shared context outside it, but never silently skip an
 # unknown qualifier between two stages (a cohort, location, partial count).
 _STAGE_LINK = re.compile(
-    r"\b(?:из них|из этих заявок|за|в|года?|получили|получено|было|стали|всего|из|и|"
+    r"\b(?:из них|из которых|из этих заявок|только|по факту|за|в|года?|получили|получено|было|стали|всего|из|и|"
     r"пришл[ои]|закрыли|получали|вышло|состоялось|в том числе|затем|далее|"
     r"in|for|and|of|total|got|received|then)\b", re.I)
 
 
+_CUSTOMER_GROUP = re.compile(
+    r"\b(нов|постоянн|повторн|стар|действующ|new|existing|returning)\w*"
+    r"(?=\s+(?:клиент\w*|покупател\w*|customers?)\b|(?:ым|им)\b)", re.I)
+
+
 def _check_stage_links(remainder, spans):
+    # A different population may also frame the chain from both ends.
+    if len(set(_CUSTOMER_GROUP.findall(remainder.casefold()))) > 1:
+        raise ObservationsNeeded("cohort_counts")
     for (_, end), (start, _) in zip(spans, spans[1:]):
         gap = remainder[end:start]
         for pattern in (_DATE_RANGE, _NAMED_MONTH, _YEAR, _RELATIVE_PERIOD, _STAGE_LINK):
             gap = pattern.sub(" ", gap)
-        if gap.strip(" \t\r\n.,;=():—–→"):
+        if gap.replace("->", " ").strip(" \t\r\n.,;=():—–→"):
             raise ObservationsNeeded("cohort_counts")
 
 
@@ -428,7 +437,13 @@ def _observed_metrics(message):
     rows = []
     if conversion:
         locations = re.findall(r"\b(?:[вВ]|[иИ]з|[Ii]n|[Ff]rom)\s+([А-ЯЁA-Z]\w+)", text)
-        if len(set(locations)) > 1:
+        # Capitalization alone cannot identify locations in chat input.
+        context = _NAMED_MONTH.sub("…", _CONVERSION_TARGET.sub("…", text.casefold()))
+        location_words = set(re.findall(r"\b(?:в|in)\s+([^\W\d_]+)", context)) - {
+            "день", "рабочий", "календарный", "неделю", "месяц", "сутки", "течение",
+            "процентах", "среднем", "таблице", "таблицу", "a", "the",
+        }
+        if len(set(locations)) > 1 or len(location_words) > 1:
             raise ObservationsNeeded("cohort_counts")
         rows.extend(_conversion_rows(text, places))
     if cost:
