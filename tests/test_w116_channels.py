@@ -71,3 +71,13 @@ def test_predicate_polarity(text, targets):
     from app.marketing_copilot.channel_scope import publication_targets
 
     assert sorted(publication_targets(text)) == sorted(targets)
+
+
+@pytest.mark.parametrize("text,valid", [
+    ("Post a report about conversions via VK on Telegram.", True),
+    ("Publish on Telegram an analysis about orders via VK.", True),
+    ("Publish a report about orders on Telegram and via VK.", False),
+])
+def test_report_subject_and_independent_delivery(text, valid):
+    claims = [PublicationAction(**action("telegram", topics=["vk"]))]
+    assert valid_publications([text], claims, "Only Telegram.") is valid

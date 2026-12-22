@@ -84,7 +84,7 @@ _AUDIENCE = re.compile(
 _CONTENT = re.compile(
     r"\b(?:разбор\w*|анализ\w*|обзор\w*|исследовани\w*|сопоставлени\w*|статистик\w*|"
     r"результат\w*|данны[мех]|отч[её]т\w*|вывод\w*|отзыв\w*|сравнени\w*|"
-    r"(?:analysis|review|overview|report|comparison) of)\b", re.I,
+    r"(?:analysis|review|overview|report|comparison)(?= (?:of|about|regarding)\b))\b", re.I,
 )
 _PROHIBITION = re.compile(r"\b(?:запрещено|запрещается|нельзя|не допускается|is forbidden)\s*$", re.I)
 _ORIGIN = rf"(?:из|с|со|from)(?:\s+{_CONTAINER})?"
