@@ -29,37 +29,64 @@ _SEPARATOR = re.compile(
 # Limit spelling tolerance to a single internal omission in a long imperative.
 _IMPERATIVES = ("разместите", "опубликуйте", "выложите", "запланируйте", "продублируйте")
 _OMISSIONS = sorted({word[:i] + word[i+1:] for word in _IMPERATIVES for i in range(1, len(word)-2)})
+# Communication predicates take either a message or an audience. Light
+# verbs only denote publication with a media object in the same clause.
+_COMMUNICATE = (
+    r"рассказать|расскаж(?:и(?:те)?|ем)|рассказыва(?:ть|й(?:те)?)|"
+    r"сообщ(?:и(?:те|ть)?|им)|сообща(?:ть|й(?:те)?)|объяв(?:и(?:те|ть)?|им)|"
+    r"напомн(?:и(?:те|ть)?|им)|покаж(?:и(?:те)?|ем)|показать|"
+    r"напиш(?:и(?:те)?|ем)|написать|анонсир(?:уй(?:те)?|овать|уем)|"
+    r"оповест(?:и(?:те|ть)?|им)|предлож(?:и(?:те|ть)?|им)|announce|tell|notify|remind"
+)
+_MEDIA = r"пост(?:а|ы|ов)?|публикаци\w*|анонс\w*|объявлени\w*|опрос|сторис|ролик|реклам[ауые]|афиш[ауые]"
+_LIGHT = (
+    r"с?дела(?:й(?:те)?|ть|ем)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|"
+    r"да(?:й(?:те)?|ть|дим|ва(?:й(?:те)?|ть))|подать|подай(?:те)?"
+)
 _ACTION = re.compile(
     r"\b(?:о?публиковать|разместить|размещать|выложить|запустить|запускать|использовать|добавить|"
     r"выложим|выкладывать|выкладывай(?:те)?|загруз(?:и(?:те)?|ить)|загружа(?:й(?:те)?|ть)|"
-    r"запланируй(?:те)?|запланировать|запостим|разместим|опубликуем|анонсируем|"
+    r"запланируй(?:те)?|запланировать|запостим|разместим|опубликуем|"
     r"поставь(?:те)? в очередь|" + "|".join(_OMISSIONS) + "|"
-    r"запостить|поделиться|"
-    r"(?P<transfer>разошли(?:те)?|рассылай(?:те)?|отправ(?:ь(?:те)?|ляй(?:те)?|ить|лять|им)|send|"
+    rf"запостить|поделиться|{_COMMUNICATE}|"
+    r"(?:разошл(?:и(?:те)?|[её]м)|разослать|рассыла(?:ть|й(?:те)?)|копируй(?:те)?|отправ(?:ь(?:те)?|ляй(?:те)?|ить|лять|им)|send|"
     r"(?:про)?дублируй(?:те)?|продублировать|скопировать|перенести|перепостить|репостнуть|переслать|перекинуть|"
     r"(?:скопируй|перенеси|перепости|перешли|репостни|перекинь)(?:те)?|"
     r"(?:с?дела(?:й(?:те)?|ть)|настройте|запланируйте)\s+(?:кросс[- ]?постинг|(?:пе)?репост)|"
-    r"copy|transfer|move|forward|cross-?post|repost)|расскажите(?=,?\s+как\b)|"
+    r"copy|transfer|move|forward|cross-?post|repost)|"
     r"(?:опубликуй|публикуй|размести|размещай|выложи|запусти|запускай|используй|добавь|"
     r"запости)(?:те)?|поделись|поделитесь|"
-    r"(?:сдела(?:й(?:те)?|ть)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|напиш(?:и(?:те)?|ем))"
-    r"(?=\s+(?:\w+\s+){0,4}(?:пост(?:а|ы|ов)?|публикаци\w*|анонс|объявлени\w*|опрос|сторис|ролик)\b)|"
+    rf"(?:{_LIGHT})(?=\s+(?:\w+\s+){{0,5}}(?:{_MEDIA})\b)|"
     r"publish|(?<!the )(?<!a )(?<!this )(?<!your )(?:post|schedule)|share|upload|launch|use)\b", re.I,
 )
 _NEGATED = re.compile(
     r"\b(?:не|нельзя|не стоит|не следует|не нужно|не надо|не рекоменду(?:ю|ем)|не совету(?:ю|ем)|не получится|"
-    r"not|never|avoid|don['’]t)(?:\s+(?:сейчас|пока|также|ever|to))?\s*$", re.I,
+    r"запрещено|запрещается|воздержитесь от|необходимо исключить|not|never|avoid|don['’]t)(?:\s+(?:сейчас|пока|также|ever|to))?\s*$", re.I,
 )
 _NEGATED_AFTER = re.compile(r"^\s+(?:(?:пока|сейчас)\s+)?не\s+(?:стоит|следует|нужно|надо|рекомендуется)\b", re.I)
 # Each name has a local role. Only a coordinated list inherits the previous
 # role, so 'без скидки в VK' cannot act like 'без VK'.
 _CONTAINER = (
     r"(?:(?:(?:[нв]аш(?:у|ей|ем|его|е)?|сво(?:ю|ей|[её]м|его|[её]|й))\s+)?"
-    r"(?:групп[уеы]|сообществ[оеа]|канал[ае]?|страниц[уеы])|(?:(?:the|our|your)\s+)?(?:group|channel))"
+    r"(?:групп[уеы]|сообществ[оеа]|канал[ае]?|страниц[уеы]|чат[ае]?|лент[уеы]|паблик[ае]?|профил[ьея]|стен[уеы])|(?:(?:the|our|your)\s+)?(?:group|channel))"
 )
-_LOCATION = rf"(?:в|во|на|для|через|подписчикам|on|in|to|via|for)(?:\s+{_CONTAINER})?"
+_RECIPIENT = r"(?:подписчикам|пользователям|читателям|участникам|аудитории|клиентам)"
+_LOCATION = rf"(?:в|во|на|для|через|{_RECIPIENT}|on|in|to|via|for)(?:\s+{_CONTAINER})?"
+_PLACEMENT = re.compile(rf"\b{_LOCATION}\s+$", re.I)
+_VENUE = re.compile(rf"\b(?:(?:в|во|на|on|in)\s+{_CONTAINER}|через|via|подписчикам|пользователям|читателям|участникам)\s+$", re.I)
+_AUDIENCE = re.compile(
+    rf"\b(?:для|среди)\s+(?:подписчиков|пользователей|читателей|участников|аудитории|клиентов)"
+    rf"(?:\s+{_CONTAINER})?\s+$", re.I,
+)
+# Noun phrases attributing a property to a platform, as distinct from
+# locative complements. They must never swallow a new publication arm.
+_CONTENT = re.compile(
+    r"\b(?:разбор\w*|анализ\w*|обзор\w*|исследовани\w*|сопоставлени\w*|статистик\w*|"
+    r"результат\w*|данны[мех]|отч[её]т\w*|вывод\w*|отзыв\w*|сравнени\w*|"
+    r"(?:analysis|review|overview|report|comparison) of)\b", re.I,
+)
+_PROHIBITION = re.compile(r"\b(?:запрещено|запрещается|нельзя|не допускается|is forbidden)\s*$", re.I)
 _ORIGIN = rf"(?:из|с|со|from)(?:\s+{_CONTAINER})?"
-_SOURCE = re.compile(rf"\b{_ORIGIN}\s+{_NAME.pattern}", re.I)
 _ROLE = re.compile(
     rf"\b(?:{_ORIGIN}|от|об?|про|насч[её]т|без|кроме|вместо|не|по сравнению с|сравнени[ея]|"
     rf"about|without|except|instead of|compared to|comparison of|not|versus|vs)"
@@ -70,10 +97,10 @@ _COORDINATION = re.compile(
 )
 _HOW_TO = r"(?:о том|про то|инструкци(?:[юяи]|ей)|памятк(?:[ауи]|ой)|расскажите),?\s+как"
 _TOPIC = re.compile(
-    rf"\b(?:о|об|про|about|regarding|сравнени[ея]|comparison of|{_HOW_TO}|"
+    rf"\b(?:о|об|про|about|regarding|перед|сравнени[ея]|comparison of|{_HOW_TO}|"
     r"(?:памятк[ауи]|инструкци[юяи]|руководство)\s+по\s+(?:работе\s+с|ведению|настройке)\s+"
     r"(?:рекламы(?=\s+в\b)|групп(?:ами|ой|ы)?|сообществ(?:ами|ом|а)?|канал(?:ами|ом|ов|а)|страниц(?:ами|ей|ы)?)|"
-    r"обзор(?:ом|а)?(?=\s+\w+\s)|overview of|guide (?:to|on))\s+", re.I,
+    r"overview of|guide (?:to|on))\s+", re.I,
 )
 _NEW_ARM = re.compile(
     rf"(?:[;:—–]|\b(?:дубль|копи[яю]|дубликат|плюс|copy|duplicate|plus)\b|(?:,(?!\s+как\b)|\b(?:и|или|а|но|также|and|or|but|also))\s+"
@@ -118,47 +145,79 @@ class _Publication:
 
     prefix: str
     tail: str
-    transfer: bool
+    verb: str
 
-    def destinations(self):
-        # A leading destination can govern content that follows the verb.
-        # Carry that role across the verb but never into a different action.
-        trailing = any(_destinations(self.tail))
-        leading = tuple(_destinations(self.prefix, fronted=True, has_destination=trailing))
-        yield from leading
-        yield from _destinations(self.tail, has_destination=bool(leading))
+    def roles(self):
+        # Resolve against the other side of the verb without using model
+        # annotations. A title can precede its publication destination.
+        trailing = tuple(_arguments(self.tail))
+        leading = tuple(_arguments(self.prefix, fronted=True, placed=any(
+            role == "target" for _, role in trailing
+        )))
+        if any(role == "target" for _, role in leading):
+            trailing = tuple(_arguments(self.tail, placed=True))
+        return leading + trailing
+
+    def kind(self, sources):
+        if re.search(r"кросс|cross", self.verb):
+            return "crosspost"
+        if re.match(r"перекин|transfer|forward|перешл|пересл", self.verb):
+            return "transfer"
+        if re.match(r"перен|move", self.verb):
+            return "move"
+        if sources or re.search(r"копир|дублир|репост|copy|repost", self.verb):
+            return "copy"
+        if re.match(r"заплан|поставь|schedule", self.verb):
+            return "schedule"
+        return "publish"
 
 
-def _destinations(fragment, *, fronted=False, has_destination=False):
+def _argument_role(gap, after, *, fronted, placed, standalone):
+    if _AUDIENCE.search(gap):
+        return "audience"
+    if _ROLE.search(gap):
+        if re.search(rf"\b{_ORIGIN}\s+$", gap, re.I) and not (_TOPIC.search(gap) or _CONTENT.search(gap)):
+            return "source"
+        return "mention"
+    location = _PLACEMENT.search(gap)
+    if fronted and not location and not standalone:
+        return "mention"
+    if placed or _FOLLOWING_LOCATION.match(after):
+        if _HISTORY.search(gap):
+            return "mention"
+        topic = _TOPIC.search(gap)
+        content = _CONTENT.search(gap)
+        # An explicit page or recipient is delivery evidence. A bare
+        # platform after a content noun modifies that noun. Never infer
+        # a topic from the mere presence of a second platform.
+        if topic and not _VENUE.search(gap):
+            arm = _NEW_ARM.search(gap[topic.end():])
+            if not arm or _TOPIC_PAIR.fullmatch(arm[0]):
+                return "topic"
+        # "аудитории" can also be the genitive complement of a noun.
+        complement = not location or re.search(r"\bаудитории\s+$", gap, re.I)
+        if content and complement and not _NEW_ARM.search(gap[content.end():]):
+            return "topic"
+    return "target"
+
+
+def _arguments(fragment, *, fronted=False, placed=False):
     previous_end = None
-    mentioned = False
+    role = None
     for name in _NAME.finditer(fragment):
-        before = fragment[:name.start()]
-        after = fragment[name.end():]
         gap = fragment[previous_end:name.start()]
-        coordinated = previous_end is not None and _COORDINATION.fullmatch(gap)
-        if not coordinated:
-            # "post about X on VK" alone is ambiguous. Only a separate,
-            # explicit destination licenses an embedded topic location.
-            topic = _TOPIC.search(gap)
-            embedded = False
-            if topic and (has_destination or _FOLLOWING_LOCATION.match(after)):
-                content = gap[topic.end():]
-                arm = _NEW_ARM.search(content)
-                # A coordinated topic in the Russian prepositional case
-                # ("о рекламе и продажах") is still part of the title.
-                embedded = not arm or _TOPIC_PAIR.fullmatch(arm[0])
-            mentioned = _ROLE.search(before) or embedded or (has_destination and _HISTORY.search(before))
-            if fronted and not re.search(rf"\b{_LOCATION}\s+$", before, re.I):
-                # "ВКонтакте" can include the preposition itself, unlike
-                # bare "ВК". Do not reinterpret a source or a title.
-                if name[0].casefold() != "вконтакте":
-                    mentioned = True
+        # A coordinated nominal list shares a role. A new preposition
+        # introduces its own argument ("из ВК и в Facebook").
+        if re.match(r"\s+(?:исключите|исключаем|нельзя|exclude|is excluded)\b", fragment[name.end():], re.I):
+            role = "excluded"
+        elif not (role and _COORDINATION.fullmatch(gap) and not _PLACEMENT.search(gap)):
+            role = _argument_role(
+                gap, fragment[name.end():], fronted=fronted, placed=placed,
+                standalone=name[0].casefold() == "вконтакте",
+            )
         previous_end = name.end()
-        if mentioned or re.match(r"\s+(?:исключите|исключаем|нельзя|exclude|is excluded)\b", after, re.I):
-            continue
-        has_destination = True
-        yield name.lastgroup
+        placed |= role == "target"
+        yield name.lastgroup, role
 
 
 def _fronted_argument(prefix):
@@ -199,9 +258,9 @@ def _publications(clause):
         right = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
         prefix = clause[left:action.start()]
         tail = clause[action.end():right]
-        if action[0].lower() == "расскажите":
+        if action[0].lower() == "расскажите" and re.match(r",?\s+как\b", tail, re.I):
             tail = action[0] + tail  # The verb is also the title introducer.
-        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail):
+        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail) or _PROHIBITION.search(tail):
             # "Don't post on X, but on Y" has an affirmative second arm.
             contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
             if not contrast:
@@ -212,11 +271,13 @@ def _publications(clause):
             if index + 1 < len(actions) and re.fullmatch(rf"{_LOCATION}\s+{_NAME.pattern}\s*", tail, re.I):
                 continue
         if _NEGATED.search(tail):
-            tail = re.split(r"[,\n](?=[^,\n]*$)", tail)[0]
+            separators = list(re.finditer(r"[,\n]|\b(?:и|а|но|and|but)\b", tail, re.I))
+            if separators:
+                tail = tail[:separators[-1].start()]
         if index:
             # Don't reassign a prior (possibly negated) action's arguments.
             prefix = re.split(r"[,\n]|\b(?:а|но|и|and|but)\b", prefix, flags=re.I)[-1]
-        yield _Publication(_fronted_argument(prefix), tail, action.lastgroup == "transfer")
+        yield _Publication(_fronted_argument(prefix), tail, action[0].casefold())
 
 
 # Nominal assignment and anaphora can be in separate blocks. Retain the
@@ -234,6 +295,11 @@ _REVERSE_BINDING = re.compile(rf"^\s*({_NAME.pattern})\s*[:—–-]\s*{_SLOT}\b"
 _REFERENCE = re.compile(r"\b(?:там|туда|на н[её]м|на ней|there)\b", re.I)
 _COPY = re.compile(
     rf"^\s*(?:а\s+)?{_LOCATION}\s+({_NAME.pattern})\s*[—–:-]\s*(?:копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
+)
+
+
+_ASSIGNMENT = re.compile(
+    rf"^\s*(?:{_MEDIA}|копи[юя]|дубль|репост)(?:\s+\w+){{0,3}}\s*[—–:-]\s+{_LOCATION}\s+({_NAME.pattern})\b", re.I,
 )
 
 
@@ -255,25 +321,21 @@ def _recommendations(text):
         for line in clause.splitlines():
             if assignment := _BINDING.match(line) or _REVERSE_BINDING.match(line):
                 binding = channel_names(assignment[1])
-        if duplicate := _COPY.match(clause):
-            yield channel_names(duplicate[1]), frozenset()
+        if assignment := _COPY.match(clause) or _ASSIGNMENT.match(clause):
+            yield channel_names(assignment[1]), frozenset(), "publish"
         for action in _publications(clause):
-            targets = set(action.destinations())
+            roles = action.roles()
+            targets = {name for name, role in roles if role == "target"}
             arguments = action.prefix + " " + action.tail
             if binding and _REFERENCE.search(arguments):
                 targets.update(binding)
             if targets:
-                # A publication may imply a transfer ("пост из ВК"), but
-                # a story *about* moving from VK has no such source.
-                sources = frozenset(
-                    m.lastgroup for m in _SOURCE.finditer(arguments)
-                    if action.transfer or not _TOPIC.search(arguments[:m.start()])
-                )
-                yield targets, sources
+                sources = frozenset(name for name, role in roles if role == "source")
+                yield targets, sources, action.kind(sources)
 
 
 def publication_targets(text):
-    for targets, _ in _recommendations(text):
+    for targets, _, _ in _recommendations(text):
         yield from targets
 
 
@@ -284,7 +346,24 @@ def outside_channels(text, scope):
 
 
 def _roles(text):
-    return Counter((target, sources) for targets, sources in _recommendations(text) for target in targets)
+    return Counter((frozenset(targets), sources, kind) for targets, sources, kind in _recommendations(text))
+
+
+def _consistent(observed, claims):
+    # Some transfer verbs leave copying versus moving unspecified.
+    # Match the unambiguous actions first, preserving multiplicity.
+    unmatched = claims - observed
+    for (targets, sources, kind), count in (observed - claims).items():
+        if kind != "transfer":
+            return False
+        for _ in range(count):
+            key = (targets, sources, "copy")
+            if not unmatched[key]:
+                key = (targets, sources, "move")
+            if not unmatched[key]:
+                return False
+            unmatched[key] -= 1
+    return not +unmatched
 
 
 def valid_publications(prose, actions, scope):
@@ -311,19 +390,14 @@ def valid_publications(prose, actions, scope):
         if not text:
             continue
         observed = _roles(text)
-        # Keep source validation for declared transfers even when their
-        # wording is unknown. A single block can describe several origins.
-        transfers = [item for item in items if item.action in {"copy", "move", "crosspost"}]
-        if transfers:
-            origins = {match.lastgroup for match in _SOURCE.finditer(text)}
-            if {source for item in transfers for source in item.source_channels} != origins:
-                return False
-        if not observed:
-            continue
+        # Promotion and publication can use the same verb. Transfers,
+        # scheduling and individual action boundaries carry distinct claims.
         claims = Counter(
-            (target, frozenset(item.source_channels)) for item in items for target in set(item.target_channels)
+            (frozenset(item.target_channels), frozenset(item.source_channels),
+             "publish" if item.action == "promote" else item.action)
+            for item in items
         )
-        if observed != claims:
+        if not _consistent(observed, claims):
             return False
         verified.update(observed)
 
