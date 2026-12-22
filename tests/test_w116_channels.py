@@ -37,6 +37,8 @@ def test_semantic_corpus(case):
     ("Скопируйте пост о скидках из ВК в Telegram.",
      [action("telegram", kind="copy", sources=["vk"])], True),
     ("Объявление дайте в ВК.", [], False),
+    ("Разместите пост в ТГ и ВК — отправьте мне ссылку.",
+     [action("telegram", topics=["vk"])], False),
     ("Разместить анонс в ВК не запрещено.", [], False),
     ("В ВК размещать объявления запрещается.", [], True),
     ("В ТГ разместите фото, а в ВК не публикуйте.", [action("telegram")], True),
@@ -47,3 +49,13 @@ def test_semantic_corpus(case):
 def test_review_role_boundaries(text, actions, valid):
     claims = [PublicationAction(**item) for item in actions]
     assert valid_publications([text], claims, "Только Telegram и ВК.") is valid
+
+@pytest.mark.parametrize("negative", [True, False])
+def test_second_predicate_owns_the_entire_fronted_list(negative):
+    qualifier = "не " if negative else ""
+    text = f"В ТГ разместите фото, а в ВК и Instagram {qualifier}опубликуйте расписание."
+    items = [action("telegram")]
+    if not negative:
+        items.append(action("vk", "instagram"))
+    assert valid_publications([text], [PublicationAction(**item) for item in items],
+                              "Только ТГ, ВК и Instagram.")

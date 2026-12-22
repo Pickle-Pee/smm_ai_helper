@@ -240,6 +240,32 @@ def _fronted_argument(prefix):
 _BOUNDARY = re.compile(r"[,\n]|\b(?:а|но|и|and|but)\b", re.I)
 
 
+def _partition_arguments(between):
+    """Split once for both predicates. Never split inside a coordinated list."""
+    names = list(_NAME.finditer(between))
+    if names:
+        first = names[-1]
+        for prior in reversed(names[:-1]):
+            join = between[prior.end():first.start()]
+            if not _COORDINATION.fullmatch(join) or ("," in join and _PLACEMENT.search(join)):
+                break
+            first = prior
+        before = between[:first.start()]
+        if not _BOUNDARY.search(between[names[-1].end():]) and (
+            _PLACEMENT.search(before) or re.search(rf"\b{_ORIGIN}\s+$", before, re.I)
+            or first[0].casefold() == "вконтакте"
+        ):
+            separators = list(_BOUNDARY.finditer(before))
+            if separators:
+                cut = separators[-1]
+                return between[:cut.start()], between[cut.end():]
+    # The next predicate can have its own negation even without a comma.
+    negation = _NEGATED.search(between)
+    if negation:
+        return between[:negation.start()], between[negation.start():]
+    return between, ""
+
+
 def _publications(clause):
     actions = []
     for candidate in _ACTION.finditer(clause):
@@ -266,19 +292,18 @@ def _publications(clause):
             ):
                 continue
         actions.append(candidate)
-    for index, action in enumerate(actions):
-        left = actions[index - 1].end() if index else 0
-        right = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
-        prefix = clause[left:action.start()]
-        tail = clause[action.end():right]
+    if not actions:
+        return
+    prefixes = [clause[:actions[0].start()]]
+    tails = []
+    for left, right in zip(actions, actions[1:]):
+        tail, prefix = _partition_arguments(clause[left.end():right.start()])
+        tails.append(tail)
+        prefixes.append(prefix)
+    tails.append(clause[actions[-1].end():])
+    for action, prefix, tail in zip(actions, prefixes, tails, strict=True):
         if action[0].lower() == "расскажите" and re.match(r",?\s+как\b", tail, re.I):
             tail = action[0] + tail  # The verb is also the title introducer.
-        # A fronted complement after a boundary belongs only to the
-        # next predicate, including when that predicate is negated.
-        if index + 1 < len(actions):
-            separators = list(_BOUNDARY.finditer(tail))
-            if separators and _NAME.search(tail[separators[-1].end():]):
-                tail = tail[:separators[-1].start()]
         prohibited = (
             action[0].lower().endswith("ть") and "," not in tail
             and not re.search(r"\bне\s+(?:запрещено|запрещается)\b", tail, re.I)
@@ -290,17 +315,6 @@ def _publications(clause):
             if not contrast:
                 continue
             prefix, tail = "", tail[contrast.end():]
-            # In "не публикуйте, а в ТГ разместите" the next verb owns
-            # this destination. Do not invent a second recommendation.
-            if index + 1 < len(actions) and re.fullmatch(rf"{_LOCATION}\s+{_NAME.pattern}\s*", tail, re.I):
-                continue
-        if _NEGATED.search(tail):
-            separators = list(_BOUNDARY.finditer(tail))
-            if separators:
-                tail = tail[:separators[-1].start()]
-        if index:
-            # Don't reassign a prior (possibly negated) action's arguments.
-            prefix = _BOUNDARY.split(prefix)[-1]
         yield _Publication(_fronted_argument(prefix), tail, action[0].casefold(), bool(action["transfer"]))
 
 
