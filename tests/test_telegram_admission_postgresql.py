@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, select
 from app.config import settings
 from app.db import get_session
 from app.main import app
-from app.models import BrandProfile, Job, Task, TaskSessionRecord, User
+from app.models import BrandProfile, Job, MarketingRun, Task, TaskSessionRecord, User
 from app.routers.agents import agent_runner
 from app.routers.images import image_orchestrator
 from app.routers.tasks import task_pipeline
@@ -118,7 +118,7 @@ def test_valid_generation_reaches_fake_only_for_ready_or_out_of_cohort_users(mvp
     async def run():
         async with client() as bot:
             async def request(actor):
-                return await bot.post("/images/generate", headers=actor_headers(actor), json={"message": "Sample"})
+                return await bot.post("/images/generate", headers=actor_headers(actor), json={"message": "Sample", "request_key": "sample"})
 
             assert (await request(owner)).status_code == 409
             generate.assert_not_awaited()
@@ -133,6 +133,8 @@ def test_valid_generation_reaches_fake_only_for_ready_or_out_of_cohort_users(mvp
                 assert generate.await_count == 2
             finally:
                 async with mvp_database.begin() as db:
+                    await db.execute(delete(MarketingRun).where(
+                        MarketingRun.user_id.in_(select(User.id).where(User.telegram_id.in_(actors)))))
                     await db.execute(delete(BrandProfile).where(BrandProfile.user_id == uid))
 
     asyncio.run(run())
@@ -208,11 +210,11 @@ def test_legacy_generation_uses_only_current_owner_brand_as_prompt_defaults(mvp_
                 assert task_image.await_args.kwargs["brand"] == updated
 
                 for actor, expected in ((owner, updated), (other, other_brand)):
-                    response = await bot.post("/images/generate", headers=actor_headers(actor), json={"message": "Sample"})
+                    response = await bot.post("/images/generate", headers=actor_headers(actor), json={"message": "Sample", "request_key": "sample"})
                     assert response.status_code == 200, response.text
                     assert image.await_args.kwargs["brand"] == expected
                 monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://alternative.example/v1")
-                response = await bot.post("/images/generate", headers=actor_headers(owner), json={"message": "Sample"})
+                response = await bot.post("/images/generate", headers=actor_headers(owner), json={"message": "Sample", "request_key": "external"})
                 assert response.status_code == 200, response.text
                 assert image.await_args.kwargs["brand"] is None
 
@@ -226,6 +228,7 @@ def test_legacy_generation_uses_only_current_owner_brand_as_prompt_defaults(mvp_
             network.assert_not_awaited()
         finally:
             async with mvp_database.begin() as db:
+                await db.execute(delete(MarketingRun).where(MarketingRun.user_id.in_([owner_id, other_id])))
                 if session_id:
                     await db.execute(delete(TaskSessionRecord).where(TaskSessionRecord.session_id == session_id))
                 await db.execute(delete(Task).where(Task.user_id == owner_id))

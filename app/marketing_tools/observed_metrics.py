@@ -289,6 +289,27 @@ def _cost_rows(text, places):
                                    sum(y for _, y, _ in channels), channels[0][2], places)
 
 
+# A payment log alone says nothing about which leads converted. Accept
+# the new pair only when the entire remaining clause binds it to the base.
+_PAYMENT = re.compile(_START + rf"({_COUNT})\s+оплат(?:а|ы)?\b", re.I)
+_ATTRIBUTED = re.compile(
+    r"(?:конверсия\s*:\s*)?(?:получено|получили)?\s*BASE\s*[.,;]\s*"
+    r"из (?:этих заявок|них)\s+(?:закрывали\s+)?PAID\s*[.,;]?\s*"
+    r"(?:(?:посчитай|рассчитай)(?:те)?\s+(?:итоговую\s+)?конверсию)?[.?!]?", re.I)
+
+
+def _payment_conversion(text, places):
+    base = _STAGE.search(text)
+    paid = _PAYMENT.search(text)
+    if not base or not base[2] or _stage_key(base[2]) != "заявки" or base.end() > paid.start():
+        raise ObservationsNeeded("conversion_base")
+    factors, rest = align_periods(text, [base.span(), paid.span()])
+    rest = rest[:base.start()] + "BASE" + rest[base.end():paid.start()] + "PAID" + rest[paid.end():]
+    if not _ATTRIBUTED.fullmatch(" ".join(rest.split())):
+        raise ObservationsNeeded("cohort_counts")
+    return equation(_number(paid[1]) * factors[paid.span()], _number(base[1]) * factors[base.span()], "%", places)
+
+
 def _conversion_rows(text, places):
     if _PERCENTAGE_POINTS.search(text):
         raise ObservationsNeeded("cohort_counts")
@@ -319,6 +340,11 @@ def _conversion_rows(text, places):
         if any(value not in (numerator, denominator) for _, value in _stages(facts)):
             raise ObservationsNeeded("cohort_counts")
         yield "Конверсия", equation(numerator, denominator, "%", places)
+        return
+    if _PAYMENT.search(text):
+        if target:
+            raise ObservationsNeeded("cohort_counts")
+        yield "заявки → оплаты", _payment_conversion(text, places)
         return
     if len(list(_STAGE.finditer(text))) < 2:
         raise ObservationsNeeded("conversion_base")

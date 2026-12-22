@@ -383,7 +383,7 @@ def test_telegram_link_http_preserves_boundaries_and_revokes_session(email_api, 
             image = AsyncMock(return_value={"image_ids": ["a" * 32], "mode": "simple", "preset_id": "telegram_post"})
             monkeypatch.setattr(images_router.image_orchestrator, "generate", image)
             assert browser.post("/images/generate", headers=bot_headers, json={
-                "platform": "telegram", "use_case": "post", "message": "Make a visual",
+                "platform": "telegram", "use_case": "post", "message": "Make a visual", "request_key": "visual",
                 "brand": {"audience": "Native Telegram audience"},
             }).status_code == 200
             assert image.await_args.kwargs["brand"]["audience"] == "Audience"
