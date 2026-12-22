@@ -84,7 +84,8 @@ class MarketingWorkflowService:
         self.sessions, self.queue, self.clock = sessions, queue, clock
         self.jobs = JobPersistenceService(clock)
 
-    async def _user(self, session, actor):
+    @staticmethod
+    async def _user(session, actor):
         await session.execute(insert(User).values(telegram_id=actor).on_conflict_do_nothing(index_elements=[User.telegram_id]))
         return await session.scalar(select(User).where(User.telegram_id == actor).with_for_update())
 
@@ -177,6 +178,20 @@ class MarketingWorkflowService:
     async def wake_workspace_image(self, job_id):
         await self._wake(job_id)
 
+    @staticmethod
+    async def check_image_admission(session, actor, user, key, reference):
+        """Both image entry points hold the same owner lock before dispatch."""
+        receipts = (execution_record_id(COPILOT_EXECUTION, user.id, key),
+                    execution_record_id(CHAT_EXECUTION, actor, key))
+        prior_run = await session.scalar(select(MarketingRun.run_id).where(
+            MarketingRun.user_id == user.id, MarketingRun.run_id.in_(receipts)).limit(1))
+        prior_turn = await session.scalar(select(ProjectDiscussionTurn.turn_id).where(
+            ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == key).limit(1))
+        if (prior_run is not None or prior_turn is not None
+                or await blocks_other_lane(session, user.id, key)):
+            raise WorkflowError("Ключ запроса уже использован для другого действия.")
+        await require_generation_reference(session, actor, reference)
+
     async def start_image(self, actor: int, request: StartImageRequest, brand: dict | SelectedBrandContext):
         job_id = None
         async with self.sessions() as session, session.begin():
@@ -188,16 +203,7 @@ class MarketingWorkflowService:
             raw = request.model_dump(mode="json", exclude={"request_key"}, exclude_none=True)
             run = await session.get(MarketingRun, run_id)
             if run is None:
-                receipts = (execution_record_id(COPILOT_EXECUTION, user.id, key),
-                            execution_record_id(CHAT_EXECUTION, actor, key))
-                prior_run = await session.scalar(select(MarketingRun.run_id).where(
-                    MarketingRun.user_id == user.id, MarketingRun.run_id.in_(receipts)).limit(1))
-                prior_turn = await session.scalar(select(ProjectDiscussionTurn.turn_id).where(
-                    ProjectDiscussionTurn.actor_id == actor, ProjectDiscussionTurn.request_key == key).limit(1))
-                if (prior_run is not None or prior_turn is not None
-                        or await blocks_other_lane(session, user.id, key)):
-                    raise WorkflowError("Ключ запроса уже использован для другого действия.")
-                await require_generation_reference(session, actor, reference)
+                await self.check_image_admission(session, actor, user, key, reference)
                 snapshot = {"telegram_id": actor, "brand": selected.fields if selected else brand, **raw}
                 state = {"request": raw, **({"web_brand_reference": reference} if reference else {})}
                 run = MarketingRun(run_id=run_id, user_id=user.id, workflow_type=IMAGE_WORKFLOW,
@@ -310,6 +316,7 @@ class MarketingWorkflowService:
         async with self.sessions() as session:
             runs = (await session.scalars(select(MarketingRun).join(User).where(
                 User.telegram_id == actor, MarketingRun.workflow_type.in_((FIXED_WORKFLOW, IMAGE_WORKFLOW)),
+                MarketingRun.current_step.is_distinct_from("direct_image"),
             ).order_by(MarketingRun.created_at.desc()).limit(10))).all()
             return [{"run_id": r.run_id, "status": r.status, "step": r.current_step} for r in runs]
 

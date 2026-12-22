@@ -17,7 +17,7 @@ _UNIT = (r"(?P<work>(?:рабоч\w*|business|working)\s+(?:день|дн\w*|day
          r"|(?P<year>год(?:а|ов)?|лет|years?)")
 _DURATION = re.compile(
     rf"\b(?:за|на протяжении|в течение|over|during|for|in)\s+"
-    rf"(?:(?P<count>\d+|[а-яёa-z]+(?:[ -][а-яёa-z]+)??)\s+)?(?:{_UNIT})\b", re.I)
+    rf"(?:(?:всех\s+)?(?P<count>\d+|[а-яёa-z]+(?:[ -][а-яёa-z]+)??)\s+)?(?:{_UNIT})\b", re.I)
 _RATE = re.compile(
     rf"(?:\b(?:в|кажд\w*|per|a|each|every)\s+|/\s*)(?:{_UNIT})\b"
     r"|\b(?:(?P<daily>ежедневно|ежесуточно|daily)|(?P<weekly>еженедельно|weekly)"
@@ -95,6 +95,12 @@ def align_periods(text, spans, *, ratio=True):
             else:
                 item[key] = True
             clean[match.start():match.end()] = " " * len(match[0])
+    # "по 3 заказа" is distributive, never an unqualified total.
+    for (start, _), item in zip(spans, attrs):
+        if prefix := re.search(r"\bпо\s+$", text[:start], re.I):
+            if "frequency" not in item:
+                raise ObservationsNeeded("cohort_counts")
+            clean[prefix.start():start] = " " * len(prefix[0])
     remainder = "".join(clean)
     if _UNBOUND.search(remainder):
         raise ObservationsNeeded("cohort_counts")

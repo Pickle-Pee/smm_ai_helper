@@ -1,6 +1,7 @@
 # app/services/image_orchestrator.py
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import re
@@ -70,11 +71,11 @@ class ImageOrchestrator:
         img.save(out, format="PNG")
         return out.getvalue()
 
-    def _save_image(self, image_bytes: bytes, user_id: str) -> str:
+    def _save_image(self, image_bytes: bytes, user_id: str, *, image_id: str | None = None) -> str:
         """
         Сохраняет png на диск и возвращает image_id.
         """
-        image_id = uuid.uuid4().hex
+        image_id = image_id or uuid.uuid4().hex
         owner = user_id.removeprefix("tg:")
         if not owner.isascii() or not owner.isdecimal():
             owner = opaque_owner_directory(user_id)
@@ -82,7 +83,8 @@ class ImageOrchestrator:
         base_path.mkdir(parents=True, exist_ok=True)
 
         image_path = base_path / f"{image_id}.png"
-        image_path.write_bytes(image_bytes)
+        with image_path.open("xb") as stream:
+            stream.write(image_bytes)
 
         # индекс для быстрого доступа
         self.image_index[image_id] = image_path
@@ -137,6 +139,7 @@ class ImageOrchestrator:
         user_id: str = "anonymous",
         request_id: str | None = None,
         render_overlay: bool = False,
+        before_last_save: Callable[[dict], Awaitable[None]] | None = None,
         before_generation: Callable[[], Awaitable[None]] | None = None,
     ) -> Dict[str, Any]:
         await check_provider_admission()
@@ -166,6 +169,7 @@ class ImageOrchestrator:
             prompt = f"{prompt}\nNegative prompt: {negative_prompt}"
 
         image_ids: List[str] = []
+        digests = []
         max_variants = max(1, min(int(variants or 1), 3))
 
         if before_generation is not None:
@@ -186,8 +190,18 @@ class ImageOrchestrator:
                 bg = await self._get_background(hybrid_prompt, generation_size, user_id=user_id)
                 image_bytes = self._resize_cover(bg, target_size)
 
-            image_id = self._save_image(image_bytes, user_id)
-            image_ids.append(image_id)
+            if before_last_save is None:
+                image_ids.append(self._save_image(image_bytes, user_id))
+                continue
+
+            # Commit the manifest before the final file can become readable.
+            # No extra PNG copies. A partial set can never authorize a retry.
+            image_ids.append(uuid.uuid4().hex)
+            digests.append(hashlib.sha256(image_bytes).hexdigest())
+            if len(image_ids) == max_variants:
+                await before_last_save({"mode": mode, "preset_id": preset_id,
+                                        "image_ids": image_ids, "digests": digests})
+            self._save_image(image_bytes, user_id, image_id=image_ids[-1])
 
         logger.info(
             "image_generated",

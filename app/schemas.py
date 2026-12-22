@@ -84,6 +84,7 @@ class TaskDoneResponse(BaseModel):
 
 
 class ImageGenerateRequest(BaseModel):
+    request_key: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     platform: str = "auto"
     use_case: str = "auto"
     message: str
