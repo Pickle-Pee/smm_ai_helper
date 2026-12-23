@@ -443,8 +443,7 @@ def _observed_metrics(message):
     # A standalone absence of market research does not qualify the
     # owner's counts. Preserve every mixed or unscoped missing-data warning.
     basis = _EXTERNAL_GAP.sub(" ", text)
-    # Verbal retractions can follow the last count, outside the stage links.
-    if _RETRACTED_STAGE.search(basis) or _CORRECTION.search(text) or _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
+    if _CORRECTION.search(text) or _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
         _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
     ):
         raise ObservationsNeeded("cohort_counts")
@@ -467,7 +466,8 @@ def _observed_metrics(message):
         rows.extend(_conversion_rows(text, places))
     if cost:
         rows.extend(_cost_rows(text, places))
-    if not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
+    # Verbal retractions can follow the last count, outside the stage links.
+    if _RETRACTED_STAGE.search(basis) or not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
         raise ObservationsNeeded("cohort_counts")
     # An explicit equation must agree with the independently extracted stage counts.
     for division in divisions:
