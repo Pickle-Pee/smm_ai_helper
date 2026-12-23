@@ -19,18 +19,17 @@ _CHANNELS = {
 _NAME = re.compile(r"\b(?:" + "|".join(f"(?P<{key}>{name})" for key, name in _CHANNELS.items()) + r")\b", re.I)
 _WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|now)\s+)?"
 _CHANNEL_NOUN = r"(?:наш[аи]?\s+)?(?:канал(?:ы)?|площадк[аи])(?: продвижения)?"
+_OWNER = rf"(?:мы\s+{_WHEN})?"
 _OWNER_VERB = (
-    r"(?:мы\s+)?(?:работаем|используем|оставляем|выбираем|публикуем|продвигаемся|"
+    rf"{_OWNER}(?:работаем|используем|оставляем|выбираем|публикуем|продвигаемся|"
     r"будем\s+(?:работать|использовать|публиковать(?:ся)?|продвигаться))"
 )
+_SINGLE = r"(?:наша?\s+)?(?:единственный канал|единственная площадка)(?: продвижения)?\b\s*[:—–-]?\s*"
 _LIST = re.compile(
-    rf"(?:^|(?<=[.!?;\n]))\s*(?P<scope>{_WHEN}(?:"
-    rf"(?:(?:(?:доступны|разрешены)\s+)?{_CHANNEL_NOUN}|{_OWNER_VERB}|используй(?:те)?|channels|use)\b\s*[:—–-]?\s*)?"
-    rf"{_WHEN}(?:только|исключительно|only)\s+(?P<items>[^.!?;\n]{{1,240}})(?:[.!;]|(?=\n)|$))(?=\s|$)", re.I,
-)
-_SINGLE = re.compile(
-    rf"{_WHEN}(?:наш[а]?\s+)?(?:единственный канал|единственная площадка)(?: продвижения)?"
-    r"\s*[:—–-]?\s*(.+?)[.!]?", re.I,
+    rf"(?:^|(?<=[.!?;\n]))\s*(?P<scope>{_WHEN}(?:(?P<single>{_SINGLE})|"
+    rf"(?:(?:(?:(?:доступны|разрешены)\s+)?{_CHANNEL_NOUN}|{_OWNER_VERB}|используй(?:те)?|channels|use)\b\s*[:—–-]?\s*)?"
+    rf"{_WHEN}(?:только|исключительно|only)\s+)"
+    r"(?P<items>[^.!?;\n]{1,240})(?:[.!;]|(?=\n)|$))(?=\s|$)", re.I,
 )
 _SEPARATOR = re.compile(
     r"(?:\s|,|\b(?:и|или|в|во|на|and|or|on|органическ(?:ие|ая)|бесплатн(?:ые|ая)|"
@@ -39,10 +38,10 @@ _SEPARATOR = re.compile(
 # Only whole owner clauses can alter permissions. In particular a question
 # or an instruction quoted inside a question does not grant access.
 _DENY = re.compile(
-    r"(?:(?:теперь|сейчас|отныне|now)\s+)?(?:(?:без|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
+    rf"{_WHEN}{_OWNER}(?:(?:без|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
     r"нельзя использовать|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
     r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из плана)?|"
-    r"(?P<subject>.+?)\s+(?:запрещ[её]н[аы]?|под запретом|нельзя|исключите|исключаем|исключ[её]н[аы]?|(?:больше )?не (?:используем|будем использовать)|не использовать|is forbidden))",
+    rf"(?P<subject>.+?)\s+{_OWNER}(?:запрещ[её]н[аы]?|под запретом|нельзя|исключите|исключаем|исключ[её]н[аы]?|(?:больше )?не (?:используем|будем использовать)|не использовать|is forbidden))",
     re.I,
 )
 
@@ -219,11 +218,7 @@ def _owner_sentence(match):
             continue
         if result:
             clause = re.sub(r"^(?:а|но)\s+", "", clause, flags=re.I)
-        if single := _SINGLE.fullmatch(clause.strip()):
-            if not _names_only(single[1]):
-                return sentence
-            clause = "Только " + single[1]
-        elif not any(_exclusions(clause)):
+        if not any(_exclusions(clause)):
             choice = _LIST.fullmatch(clause)
             if not choice or not _names_only(choice["items"]):
                 return sentence
@@ -238,6 +233,8 @@ def explicit_channel_scope(text, *, clarify=False):
     # a question or treat the consequent of a condition as a new decision.
     clean = re.sub(r"[^.!?;\n]+[.!?]?", _owner_sentence, clean)
     found = [m for m in _LIST.finditer(clean) if _names_only(m["items"])]
+    if any(m["single"] and len(channel_names(m["items"])) != 1 for m in found):
+        return _UNRESOLVED if clarify else None
     if len({frozenset(channel_names(m["items"])) for m in found}) > 1:
         return _UNRESOLVED if clarify else None
     clauses = list(_exclusions(clean))

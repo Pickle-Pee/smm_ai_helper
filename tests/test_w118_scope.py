@@ -102,6 +102,13 @@ def test_conditional_exclusion_does_not_change_permissions(conditional):
 
 
 @pytest.mark.parametrize("text,expected", [
+    ("Мы теперь работаем только в ВК.", {"vk"}),
+    ("Единственная площадка — Telegram, ВК.", set()),
+    ("Единственный канал — ВК и YouTube.", set()),
+    ("Мы больше не будем использовать Telegram.", set()),
+    ("Впредь не используем Telegram.", set()),
+    ("Telegram мы больше не используем.", set()),
+    ("Мы теперь работаем только в ВК?", {"telegram"}),
     ("Только ВК, YouTube, Telegram исключаем.", {"vk", "youtube"}),
     ("Telegram больше не будем использовать.", set()),
     ("Будем публиковать только в YouTube.", {"youtube"}),
