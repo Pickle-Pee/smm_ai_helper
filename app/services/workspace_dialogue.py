@@ -173,13 +173,22 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
         source["org_id"].astext == str(scope.org_id),
         source["brand_version"].astext == str(scope.brand_version),
         source["membership_version"].astext == str(scope.membership_version),
-        WorkspaceResultSnapshot.kind.in_(_CHAT_KINDS),
-        WorkspaceResultSnapshot.state.in_(("completed", "completed_with_limitations")),
+        or_(
+            and_(WorkspaceResultSnapshot.kind.in_(_CHAT_KINDS),
+                 WorkspaceResultSnapshot.state.in_(("completed", "completed_with_limitations"))),
+            and_(WorkspaceResultSnapshot.kind == "NEEDS_INPUT",
+                 WorkspaceResultSnapshot.state == "needs_input",
+                 WorkspaceResultSnapshot.payload["code"].astext == "observed_metrics_incomplete"),
+        ),
     ).order_by(WorkspaceResultSnapshot.seq.desc()).limit(MAX_TURNS)
     dialogue = []
     for request, snapshot in (await db.execute(query)).all():
         if live_staging_enabled() and not has_synthetic_record(request):
             continue
+        # A partial correction can invalidate the last completed result.
+        # Do not expose an unaccepted answer or replay facts from before it.
+        if snapshot.kind == "NEEDS_INPUT":
+            return dialogue
         try:
             answer = _accepted_text(snapshot)
         except WebFailure:
