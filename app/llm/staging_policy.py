@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+
+from app.llm.provider_retry import ambiguous_response
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
@@ -32,24 +34,34 @@ MAX_VIRTUAL_CMO_INPUT_TOKEN_ESTIMATE = 202_000
 # GPT-6 Luna Standard, 202k default-cache writes and 16k output plus 10% regional premium.
 MIN_VIRTUAL_CMO_EXPANDED_MICROUSD = 38_000
 MAX_OUTPUT_TOKENS = 16_000
+# Additional per-POST ceilings for the isolated Wave 12 plan, not price estimates.
+_OPERATION_UNIT_CAP = {"text": 250_000, "image": 1_000_000}
 _TEXT_FIELDS = {"model", "input", "store", "reasoning", "max_output_tokens", "temperature", "text", "service_tier"}
 _IMAGE_FIELDS = {"model", "prompt", "size", "quality", "response_format"}
 log = logging.getLogger(__name__)
 
 _RESERVE = """
 if redis.call('HEXISTS', KEYS[1], 'blocked') == 1 or redis.call('HEXISTS', KEYS[1], 'in_flight') == 1 then return 0 end
+local mode = redis.call('HGET', KEYS[1], 'operations')
+if (mode and mode ~= '1') or (mode == '1') ~= (ARGV[7] ~= '') then return 0 end
 local fields = {'text', 'image', 'microusd'}
-local remaining = {}
-for i, field in ipairs(fields) do
-    local value = redis.call('HGET', KEYS[1], field)
-    if not value or not string.match(value, '^%d+$') or
-       (#value > 1 and string.sub(value, 1, 1) == '0') or
-       tonumber(value) > tonumber(ARGV[i]) then return 0 end
-    remaining[field] = tonumber(value)
+local prefixes = {''}
+if mode then table.insert(prefixes, ARGV[7]) end
+for index, prefix in ipairs(prefixes) do
+    for i, field in ipairs(fields) do
+        local value = redis.call('HGET', KEYS[1], prefix .. field)
+        local limit = tonumber(ARGV[i + (index - 1) * 7])
+        if not value or not string.match(value, '^%d+$') or
+           (#value > 1 and string.sub(value, 1, 1) == '0') or
+           tonumber(value) > limit then return 0 end
+        if field == ARGV[4] and tonumber(value) <= 0 then return -1 end
+        if field == 'microusd' and tonumber(value) < tonumber(ARGV[5]) then return -1 end
+    end
 end
-if remaining[ARGV[4]] <= 0 or remaining.microusd < tonumber(ARGV[5]) then return -1 end
-redis.call('HINCRBY', KEYS[1], ARGV[4], -1)
-redis.call('HINCRBY', KEYS[1], 'microusd', -tonumber(ARGV[5]))
+for _, prefix in ipairs(prefixes) do
+    redis.call('HINCRBY', KEYS[1], prefix .. ARGV[4], -1)
+    redis.call('HINCRBY', KEYS[1], prefix .. 'microusd', -tonumber(ARGV[5]))
+end
 redis.call('HSET', KEYS[1], 'in_flight', ARGV[6])
 return 1
 """
@@ -174,10 +186,18 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
 
 async def reserve_staging_post(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None):
     kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget)
-    await check_provider_admission()
+    digest = await check_provider_admission()
+    operations = settings.WEB_WORKSPACE_STAGING_OPERATION_LIMITS
+    prefix, row = "", ()
+    if operations is not None:
+        if (not has_synthetic_workspace_admission() or digest not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256
+                or digest not in operations):
+            raise StagingProviderDenied("Staging operation is unapproved")
+        prefix, row = digest + ":", operations[digest]
     limits = budget_limits()
     charge = settings.WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD.get(payload["model"])
-    if charge is None or charge > limits["microusd"]:
+    if (charge is None or charge > limits["microusd"]
+            or (operations is not None and charge > _OPERATION_UNIT_CAP[kind])):
         raise StagingProviderDenied("Staging model has no reviewed cost ceiling")
     # Reserve every network attempt before sending, conservatively including
     # failed connections. Never initialize or reset an allowance in application code.
@@ -185,7 +205,7 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
     try:
         async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
             admitted = await redis.eval(_RESERVE, 1, BUDGET_KEY, limits["text"], limits["image"],
-                                        limits["microusd"], kind, charge, reservation)
+                                        limits["microusd"], kind, charge, reservation, prefix, *row)
     except RedisError:
         raise StagingProviderDenied("Staging budget unavailable") from None
     if admitted == -1:
@@ -195,27 +215,39 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
     try:
         # The final gate is still inside the reservation owner, before the
         # transport receives authority to send. No refund on network errors.
-        await check_provider_admission()
+        confirmed = await check_provider_admission()
+        if prefix and confirmed != digest:
+            raise StagingProviderDenied("Staging operation changed")
     except BaseException:
-        await asyncio.shield(_release_before_send(reservation, kind, charge, limits))
+        await asyncio.shield(_release_before_send(reservation, kind, charge, limits, prefix, row))
         raise
     return reservation
 
 
-async def _release_before_send(reservation, kind, charge, limits):
+async def _release_before_send(reservation, kind, charge, limits, prefix, row):
     script = """
     if redis.call('HGET', KEYS[1], 'in_flight') ~= ARGV[1] then return 0 end
-    local slots = redis.call('HGET', KEYS[1], ARGV[2])
-    local money = redis.call('HGET', KEYS[1], 'microusd')
-    if not slots or not money or not string.match(slots, '^%d+$') or not string.match(money, '^%d+$')
-       or tonumber(slots) >= tonumber(ARGV[4]) or tonumber(money) + tonumber(ARGV[3]) > tonumber(ARGV[5])
-       then return 0 end
-    redis.call('HSET', KEYS[1], ARGV[2], tonumber(slots) + 1, 'microusd', tonumber(money) + tonumber(ARGV[3]))
+    local prefixes = {''}
+    if ARGV[6] ~= '' then table.insert(prefixes, ARGV[6]) end
+    for index, prefix in ipairs(prefixes) do
+        local slots = redis.call('HGET', KEYS[1], prefix .. ARGV[2])
+        local money = redis.call('HGET', KEYS[1], prefix .. 'microusd')
+        local pos = (index - 1) * 3
+        if not slots or not money or not string.match(slots, '^%d+$') or not string.match(money, '^%d+$')
+           or tonumber(slots) >= tonumber(ARGV[4+pos])
+           or tonumber(money) + tonumber(ARGV[3]) > tonumber(ARGV[5+pos]) then return 0 end
+    end
+    for _, prefix in ipairs(prefixes) do
+        redis.call('HINCRBY', KEYS[1], prefix .. ARGV[2], 1)
+        redis.call('HINCRBY', KEYS[1], prefix .. 'microusd', ARGV[3])
+    end
     return redis.call('HDEL', KEYS[1], 'in_flight')
     """
     try:
         async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
-            if await redis.eval(script, 1, BUDGET_KEY, reservation, kind, charge, limits[kind], limits["microusd"]):
+            extra = (row[0 if kind == "text" else 1], row[2]) if row else ()
+            if await redis.eval(script, 1, BUDGET_KEY, reservation, kind, charge,
+                                limits[kind], limits["microusd"], prefix, *extra):
                 return
     except RedisError:
         pass
@@ -228,6 +260,11 @@ def log_staging_post(request, reservation):
 
 
 async def record_staging_response(response, reservation):
+    if ambiguous_response(response):
+        # The provider may already have accepted the request. Reconciliation
+        # owns the outstanding reservation, even across a process restart.
+        log.error("Staging response unresolved reservation=%s", reservation)
+        return
     if not region_rejected(response):
         try:
             async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:

@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Tuple
 
 import httpx
 
+from app.llm.provider_retry import ambiguous_response
+
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm import monetary_guard, usage_observer
@@ -274,7 +276,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                 # Malformed provider data must not escape the bounded diagnostics contract.
                 reason = ModelResponseFailureReason.INVALID_ENVELOPE
                 outcome = "rejected"
-        if reservation is not None:
+        if reservation is not None and outcome != "rejected":
+            # Retain the staging fence on an unusable 2xx envelope.
             # Preserve the observed envelope and counters even on cancellation.
             await record_staging_response(response, reservation)
         if hooks:
@@ -304,7 +307,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             response_received=response is not None,
             # Reported zero is a counter, never proof that a POST was free.
             billing_outcome="unknown",
-            outcome_unknown=response is None or response.status_code == 408 or response.status_code >= 500,
+            outcome_unknown=response is None or ambiguous_response(response),
         )
         fields.update(_response_metadata(data, payload["max_output_tokens"]))
         if response is None:
@@ -530,7 +533,7 @@ async def chat(
             # Do not catch transport errors: a lost response has an unknown outcome.
             resp = await _post_response(client, url, headers=headers, payload=payload,
                                         single_attempt=single_attempt, output_budget=output_budget)
-            if not single_attempt and resp.status_code == 400 and "temperature" in payload:
+            if not single_attempt and resp.status_code == 400 and "temperature" in payload and not ambiguous_response(resp):
                 try:
                     error = resp.json().get("error")
                 except (ValueError, AttributeError):
@@ -543,7 +546,7 @@ async def chat(
                     continue
             # A server error can arrive after upstream acceptance even when
             # no local spending envelope is configured.
-            if not single_attempt and resp.status_code == 429 and attempt + 1 < posts:
+            if not single_attempt and resp.status_code == 429 and attempt + 1 < posts and not ambiguous_response(resp):
                 await asyncio.sleep(settings.HTTP_BACKOFF * (2**attempt))
                 continue
             resp.raise_for_status()

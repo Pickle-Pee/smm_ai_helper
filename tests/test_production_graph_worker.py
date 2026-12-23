@@ -146,7 +146,7 @@ def test_model_response_reason_controls_retry_even_with_transient_cause(reason):
     error.__cause__ = httpx.ReadTimeout("private provider text")
     wrapper = RuntimeError()
     wrapper.__cause__ = error
-    retryable = reason is ModelResponseFailureReason.INCOMPLETE_EMPTY_MAX_OUTPUT_TOKENS
+    retryable = False
     assert transient(error) is retryable and transient(wrapper) is retryable
     item = SimpleNamespace(run_id="run.test", job_id="job.test", plan_revision=1,
                            node_id="node.test", claim_token="test-claim", attempt=1)

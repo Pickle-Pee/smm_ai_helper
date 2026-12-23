@@ -13,6 +13,7 @@ import httpx
 from app.config import settings
 from app.llm import monetary_guard, usage_observer
 from app.services.result_commit import complete_before_cancel
+from app.llm.provider_retry import ambiguous_response
 from app.llm.provider_admission import check_provider_admission
 from app.llm.provider_payload import reject_service_credentials
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
@@ -56,6 +57,18 @@ async def _download_image(url: str) -> bytes:
     return response.content
 
 
+def _staging_image_received(response, model):
+    if not response.is_success:
+        return True  # HTTP failures go through the shared uncertainty check.
+    try:
+        data = response.json()
+        return monetary_guard.confirmed_image(model, data) and bool(
+            base64.b64decode(data["data"][0]["b64_json"], validate=True)
+        )
+    except (ValueError, TypeError, LookupError):
+        return False
+
+
 async def _observed_image_post(model, send, *, spend_payload=None, staging_request=None):
     call_id = uuid4().hex
     observed = await usage_observer.started(call_id, "image", model, correlation_fields())
@@ -74,7 +87,7 @@ async def _observed_image_post(model, send, *, spend_payload=None, staging_reque
             log_staging_post(request, reservation)
         sent = True
         response = await send()
-        if staging_request is not None:
+        if staging_request is not None and _staging_image_received(response, model):
             await record_staging_response(response, reservation)
         return response
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
@@ -87,7 +100,7 @@ async def _observed_image_post(model, send, *, spend_payload=None, staging_reque
                 data = response.json() if response is not None else None
             except ValueError:
                 data = None
-            outcome = "unknown" if status is None or status == 408 or status >= 500 else (
+            outcome = "unknown" if response is None or ambiguous_response(response) else (
                 "success" if response.is_success else "http_error")
             if outcome == "success" and not monetary_guard.confirmed_image(model, data):
                 outcome = "unknown"
@@ -192,7 +205,7 @@ async def generate_image(
 
         if resp.status_code >= 400:
             log.error("OpenAI images error status=%s", resp.status_code)
-        if resp.status_code == 408 or resp.status_code >= 500:
+        if ambiguous_response(resp):
             raise ImageGenerationOutcomeUnknown("Provider did not confirm image generation")
         resp.raise_for_status()
 

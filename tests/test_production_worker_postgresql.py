@@ -210,7 +210,7 @@ def test_shutdown_leaves_both_active_leases_recoverable(mvp_database):
     (200, {"output_text": '{}'}, 1),
     (200, {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
            "output": [], "usage": {"output_tokens": 0,
-           "output_tokens_details": {"reasoning_tokens": 0}}}, 3),
+           "output_tokens_details": {"reasoning_tokens": 0}}}, 1),
     (200, {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
            "output": [], "usage": {"output_tokens": 16000,
            "output_tokens_details": {"reasoning_tokens": 16000}}}, 1),
@@ -232,7 +232,7 @@ def test_production_transport_retry_budget_is_owned_only_by_job_execution(mvp_da
                 raise error("SECRET", request=request)
             if isinstance(body, str):
                 return httpx.Response(status, text=body)
-            envelope = {**body, "id": f"resp_retry_{len(calls)}"} if isinstance(body, dict) else body
+            envelope = {**body, "id": f"resp_retry_{len(calls)}"} if isinstance(body, dict) and status != 429 else body
             return httpx.Response(status, json=envelope, headers={"x-request-id": f"req_retry_{len(calls)}"})
         clients = install_transport(monkeypatch, respond)
         runtime = build_production_graph_runtime(sessions=mvp_database, queue=queue(), analyzer=analyzer())
@@ -277,7 +277,8 @@ def test_production_transport_retry_budget_is_owned_only_by_job_execution(mvp_da
                        and r.plan_revision == 1 for r in events)
             if isinstance(status, int) and not isinstance(body, str):
                 assert [r.x_request_id for r in events] == [f"req_retry_{i}" for i in range(1, attempts + 1)]
-                assert [r.response_id for r in events] == [f"resp_retry_{i}" for i in range(1, attempts + 1)]
+                if status != 429:
+                    assert [r.response_id for r in events] == [f"resp_retry_{i}" for i in range(1, attempts + 1)]
             assert len(calls) == attempts and all(c.is_closed for c in clients)
             assert len({request.content for request in calls}) == 1
             assert "SECRET" not in caplog.text

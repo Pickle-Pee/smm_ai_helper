@@ -58,7 +58,10 @@ def _responses_checkpoint(job, run) -> dict:
 
 
 def _responses_attempt_may_have_run(checkpoint) -> bool:
-    return bool(checkpoint) and (checkpoint["earlier_call_may_have_run"] or checkpoint["outcome"] != "safe_retry")
+    return bool(checkpoint) and (
+        checkpoint["earlier_call_may_have_run"] or checkpoint["outcome"] != "safe_retry"
+        or checkpoint.get("retry_basis") not in {"before_send", "explicit_refusal"}
+    )
 
 
 class WorkflowError(ValueError):
@@ -420,7 +423,9 @@ class MarketingWorkflowService:
             if finished:
                 if saved.get("outcome") != "reserved" or saved.get("call_id") != call_id:
                     raise WorkflowError("Responses reservation is unavailable.")
-                safe_retry = fields["request_not_sent"] or fields.get("http_status") == 429
+                safe_retry = fields["request_not_sent"] or (
+                    fields.get("http_status") == 429 and not fields.get("outcome_unknown", True)
+                )
                 outcome = "safe_retry" if safe_retry else "completed" if fields["outcome"] == "success" else "uncertain"
                 if fields.get("http_status") == 429 and fields.get("retry_after") is not None:
                     available_at = retry_available_at(fields["retry_after"], now=self.clock(), attempts=lease.attempts,
@@ -430,6 +435,8 @@ class MarketingWorkflowService:
                     else:
                         lease.available_at = max(lease.available_at, available_at)
                 saved = {**saved, "outcome": outcome}
+                if outcome == "safe_retry":
+                    saved["retry_basis"] = "before_send" if fields["request_not_sent"] else "explicit_refusal"
             else:
                 if saved.get("outcome") in {"reserved", "uncertain"}:
                     raise WorkflowError("An earlier Responses call is unresolved.")

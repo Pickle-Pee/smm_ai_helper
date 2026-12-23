@@ -17,6 +17,9 @@ def placeholder(value: str) -> bool:
     return lowered in _DEFAULT_PASSWORDS or lowered.startswith(_PLACEHOLDER_PREFIXES)
 
 
+StagingAllowance = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
+
+
 class Settings(BaseSettings):
     DEPLOYMENT_ENV: Literal["development", "staging", "production"] = "development"
     DATABASE_URL: str
@@ -43,6 +46,11 @@ class Settings(BaseSettings):
     WEB_WORKSPACE_STAGING_PAYLOAD_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
     # No call or monetary allowance is implied by enabling staging.
     WEB_WORKSPACE_STAGING_INPUT_SHA256: frozenset[StagingInputDigest] = frozenset()
+    # Optional additional ceilings by approved source digest (text, image, microUSD).
+    # No operation can authorize a payload, model or spend on its own.
+    WEB_WORKSPACE_STAGING_OPERATION_LIMITS: dict[
+        StagingInputDigest, tuple[StagingAllowance, StagingAllowance, StagingAllowance]
+    ] | None = None
     WEB_WORKSPACE_STAGING_PRIOR_MENTOR_CORPORA: tuple[frozenset[StagingInputDigest], ...] = ()
     WEB_WORKSPACE_STAGING_TEXT_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)
     WEB_WORKSPACE_STAGING_IMAGE_POST_LIMIT: int | None = Field(default=None, ge=0, le=1_000_000)

@@ -3,7 +3,9 @@ from copy import deepcopy
 
 import httpx
 
-from app.llm.openai_text import ModelResponseError, ModelResponseFailureReason
+from app.llm.provider_retry import ambiguous_response
+
+from app.llm.openai_text import ModelResponseError
 from app.module_execution.errors import ModuleExecutionContractError
 from app.module_execution.executors.common import ExecutorOutputError
 from .errors import RuntimeContractError
@@ -28,9 +30,9 @@ def reserve(policy, fields):
     # A completed receipt is not an accepted/persisted module artifact. Repeating
     # it after a crash is also unsafe; accepted artifacts bypass model execution.
     if any(not (
-        not c.get("retry_decision", "").startswith("stop_") and (
-            c["outcome"] == "http_error" and c.get("http_status") == 429
-            or c["outcome"] == "rejected" and c.get("failure_reason") == "incomplete_empty_max_output_tokens")
+        not c.get("retry_decision", "").startswith("stop_")
+        and c["outcome"] == "http_error" and c.get("http_status") == 429
+        and c.get("outcome_unknown") is False and c.get("explicit_refusal") is True
     ) for c in node_calls):
         raise RetryGovernanceError("previous_outcome_requires_owner_decision")
     operation_limit = 1 if fields.get("operation") == "positioning_verification.v1" else policy["max_node_calls"]
@@ -63,13 +65,13 @@ def decision(exc):
         if isinstance(exc, RetryGovernanceError):
             return False, "stop_governance"
         if isinstance(exc, ModelResponseError):
-            retry = exc.reason is ModelResponseFailureReason.INCOMPLETE_EMPTY_MAX_OUTPUT_TOKENS
-            return retry, "retry_empty_anomaly" if retry else "stop_response_rejected"
+            # Zero output says nothing about processing or input charges.
+            return False, "stop_response_rejected"
         if isinstance(exc, (TimeoutError, httpx.TransportError)):
             return False, "stop_unknown_outcome"
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            retry = status == 429
+            retry = status == 429 and not ambiguous_response(exc.response)
             return retry, "retry_explicit_http" if retry else (
                 "stop_unknown_outcome" if status == 408 or status >= 500 else "stop_http")
         # Contract failures are terminal even when their cause was transient.

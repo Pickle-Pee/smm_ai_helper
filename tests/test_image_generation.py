@@ -229,3 +229,18 @@ def test_verification_rejection_does_not_repeat_without_a_distinct_opt_in(monkey
     with pytest.raises(httpx.HTTPStatusError, match="403"):
         asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-2.5-flare"))
     assert attempts == ["POST"]
+
+
+def test_conflicting_image_refusal_cannot_trigger_fallback(monkeypatch):
+    monkeypatch.setattr(settings, "FALLBACK_IMAGE_MODEL", "dall-e-3")
+    posts = []
+
+    def respond(request):
+        posts.append(request)
+        return httpx.Response(403, json={"error": {"message": "Organization must be verified. Verify organization."},
+                                         "usage": {"input_tokens": 20}})
+
+    install_transport(monkeypatch, respond)
+    with pytest.raises(ImageGenerationOutcomeUnknown):
+        asyncio.run(generate_image("prompt", "1024x1024", "gpt-image-2.5-flare"))
+    assert len(posts) == 1

@@ -99,31 +99,39 @@ class ChatService:
             # Context updates read and overwrite the saved conversation's facts and summary.
             summary, brand_context = "", {}
         else:
+            profile_context = selected_brand
+            if profile_context is None:
+                profile_context = await self.brand_profile_service.get_context_for_chat_user(self.db_session, user_id)
             context_update = await self.chat_context_service.update_context(
                 conversation=conversation,
                 user_message=text,
                 last_messages=last_messages,
                 url_summaries=url_summaries,
+                profile_channels=(profile_context or {}).get("channels"),
             )
 
-            profile_context = selected_brand
-            if profile_context is None:
-                profile_context = await self.brand_profile_service.get_context_for_chat_user(self.db_session, user_id)
             brand_context = self.brand_profile_service.merge_context(
                 profile_context,
                 context_update.facts_json,
             )
-            if selected_brand is not None:
-                brand_context.update(selected_brand)
+            # Scope and brand identity come from the authorized selection.
+            # Only the conversation overlay changes for this generation.
+            if selected_brand and "brand_name" in selected_brand:
+                brand_context["brand_name"] = selected_brand["brand_name"]
             summary = context_update.summary
 
-        assistant = await self.chat_response_service.generate(
-            user_message=text,
-            summary=summary,
-            facts_json=brand_context,
-            last_messages=last_messages[-10:],
-            url_summaries=url_summaries,
-        )
+        clarify_channels = not isolated and context_update.facts_json.get("channels_withdrawn")
+        if clarify_channels:
+            assistant = {"reply": "Какие каналы продвижения сейчас можно использовать?",
+                         "follow_up_question": None, "actions": []}
+        else:
+            assistant = await self.chat_response_service.generate(
+                user_message=text,
+                summary=summary,
+                facts_json=brand_context,
+                last_messages=last_messages[-10:],
+                url_summaries=url_summaries,
+            )
 
         if not url_context.used_url and url_context.has_url_intent:
             assistant["reply"] = assistant.get("reply") or ""
@@ -135,7 +143,7 @@ class ChatService:
         )
 
         intent = detect_intent(text)
-        image_result = await self.chat_image_service.generate_if_requested(
+        image_result = None if clarify_channels else await self.chat_image_service.generate_if_requested(
             text=text,
             user_id=user_id,
             request_id=request_id,

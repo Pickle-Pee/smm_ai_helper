@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .mentor_grounding import MentorGroundingError
 from .mentor_structured import (
-    _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, evidence_catalog, render_single_sentence,
+    _MAX_SOURCES, FACTUAL_UPDATE, contains_quantity, display_statement, evidence_catalog, render_single_sentence, user_statement,
 )
 
 _METRICS = {
@@ -65,6 +65,68 @@ def _contains_report(text):
     return "?" not in text and not _LOOKUP.match(text) and not _HYPOTHETICAL.search(text)
 
 
+# Only compare whole, single-resource owner statements. No arithmetic,
+# changes to historical reports, or inference across periods or currencies.
+_REVISION = re.compile(r"^(?:исправляю|поправка|исправление|уточняю|теперь|сейчас|"
+                       r"сокращаем|уменьшаем|меняем)\b[ ,:—-]*", re.I)
+_ADS_OFF = re.compile(r"(?:отказываемся от платной рекламы|без платной рекламы|"
+                      r"платную рекламу (?:больше )?не используем|отменяем платную рекламу)[.!]?", re.I)
+_RESOURCE = re.compile(
+    r"(?:экономика:\s*)?(?P<field>(?:рекламный )?бюджет(?: (?:на )?реклам[уы])?|"
+    r"(?:длительность|срок) стратегии|стратегия|план|доступно|нагрузка|цена(?: [а-яё]+)?)"
+    r"\s*[:—-]?\s*(?:на |до |теперь )?\d[\d \u00a0\u202f]*"
+    r"(?P<unit>₽|рублей|руб\.?|недел[иьяю]|час(?:а|ов)? в неделю)[.!]?", re.I,
+)
+_NONFACT = re.compile(r'[«»“”"]|\b(?:например|пример|цитата|представим|вообразим|гипотеза|если|for example|imagine)\b', re.I)
+
+
+def _resource(text):
+    if _ADS_OFF.fullmatch(text):
+        return "ads", True
+    match = _RESOURCE.fullmatch(_REVISION.sub("", text))
+    if not match:
+        return None, False
+    field = match["field"].casefold()
+    unit = match["unit"].casefold()
+    if unit.startswith("недел") and field in {"стратегия", "план", "длительность стратегии", "срок стратегии"}:
+        return "duration", bool(_REVISION.match(text))
+    if unit.startswith("час") and field in {"доступно", "нагрузка"}:
+        return "workload", bool(_REVISION.match(text))
+    if unit.startswith(("₽", "руб")):
+        if "бюджет" in field:
+            return ("ads" if "реклам" in field else "budget"), bool(_REVISION.match(text))
+        if field.startswith("цена"):
+            return field, bool(_REVISION.match(text))
+    return None, False
+
+
+def _current_sources(packet, catalog):
+    # Work on the authorized view. The complete history remains available
+    # to explicit saved-strategy lookups and is never rewritten.
+    superseded = set()
+    active = set()
+    for raw in [packet["current_question"], *(t["user"] for t in reversed(packet["dialogue"]))]:
+        text = display_statement(user_statement(raw))
+        field, revision = _resource(text)
+        if field and field not in superseded:
+            active.add(text)
+            if revision:
+                superseded.add(field)
+                if field == "ads":
+                    superseded.add("budget")
+    result = {}
+    for key, entry in catalog.items():
+        prior = entry.source == "Из вашего предыдущего запроса"
+        if prior and (_NONFACT.search(entry.text) or _HYPOTHETICAL.search(entry.text)):
+            continue
+        if prior or entry.source == "Вводные сохранённой стратегии":
+            field, _ = _resource(entry.text)
+            if field in superseded and not (prior and entry.text in active):
+                continue
+        result[key] = entry
+    return result
+
+
 def _matching_sources(catalog, metric, scope, source, *, quantity_check):
     matches = {}
     pattern = _METRICS.get(metric)
@@ -74,7 +136,7 @@ def _matching_sources(catalog, metric, scope, source, *, quantity_check):
             continue
         # A hypothetical question can be quoted but cannot fulfill a fact slot.
         statement = evidence.text
-        if evidence.source.startswith("Из вашего") and not _contains_report(statement):
+        if evidence.source.startswith("Из вашего") and (not _contains_report(statement) or _NONFACT.search(statement)):
             continue
         for clause in _CLAUSES.split(statement):
             if not contains_quantity(clause, quantity_check) or _MISSING.search(clause):
@@ -199,6 +261,8 @@ def prepare_evidence(packet, shape, *, quantity_check):
     complete = evidence_catalog(
         packet, quantity_check=quantity_check, bounded=False, current_report=current_report,
     )
+    if not (_SAVED.search(question) or _PREVIOUS.search(question)):
+        complete = _current_sources(packet, complete)
     coverage = _resolve(question, complete, shape, quantity_check=quantity_check)
     if coverage is None and current_report is not None:
         current_ids = tuple(key for key, entry in complete.items() if entry.source == "Из вашего запроса")

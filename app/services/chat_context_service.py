@@ -29,11 +29,13 @@ class ChatContextService:
         user_message: str,
         last_messages: List[Dict[str, str]],
         url_summaries: List[Dict[str, Any]] | None = None,
+        profile_channels=None,
     ) -> ChatContextUpdate:
         facts_update = await extract_facts(
             current_facts=conversation.facts_json or {},
             last_user_message=user_message,
             url_summaries=url_summaries,
+            **({"profile_channels": profile_channels} if profile_channels else {}),
         )
         conversation.facts_json = facts_update["facts"]
 

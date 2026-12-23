@@ -416,7 +416,12 @@ class GraphExecutionService:
                 # A replacement has no durable evidence that the prior claim
                 # stopped before POST. Local work can still run without HTTP.
                 retry = run.input_json.get("legacy_safe_retry", {}).get(item.job_id)
-                if lease.attempts > 1 and retry != lease.attempts:
+                # Old integer markers also authorized completed empty responses.
+                # Require the reason bound to the exact next attempt.
+                proof = run.input_json.get("legacy_retry_proof", {}).get(item.job_id)
+                if lease.attempts > 1 and (retry != lease.attempts or proof not in (
+                    [lease.attempts, "retry_before_send"], [lease.attempts, "retry_explicit_http"],
+                )):
                     async def deny_repost(*_):
                         raise RetryGovernanceError("legacy_attempt_without_receipt")
 
@@ -496,7 +501,9 @@ class GraphExecutionService:
             if active is None:
                 raise RetryGovernanceError("inactive_graph_attempt")
             run, job, lease = active
-            if finished and fields.get("retry_after") is not None and receipt.get("http_status") == 429:
+            if finished and receipt.get("http_status") == 429 and fields.get("outcome_unknown") is False:
+                receipt["explicit_refusal"] = True
+            if receipt.get("explicit_refusal") and fields.get("retry_after") is not None:
                 available_at = retry_available_at(fields["retry_after"], now=self.clock(), attempts=lease.attempts,
                                                   remaining=provider_execution_remaining())
                 if available_at is None:
@@ -601,6 +608,8 @@ class GraphExecutionService:
                     return True, "stop_retry_exhausted"
                 run.input_json = {**run.input_json, "legacy_safe_retry": {
                     **run.input_json.get("legacy_safe_retry", {}), item.job_id: lease.attempts + 1,
+                }, "legacy_retry_proof": {
+                    **run.input_json.get("legacy_retry_proof", {}), item.job_id: [lease.attempts + 1, reason],
                 }}
                 return True, reason
             retryable, reason = decision(exc)

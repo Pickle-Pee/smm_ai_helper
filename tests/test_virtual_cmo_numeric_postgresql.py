@@ -3,7 +3,6 @@ import asyncio
 import json
 import uuid
 from dataclasses import replace
-from datetime import timedelta
 
 import httpx
 import pytest
@@ -140,59 +139,24 @@ def test_daycare_production_graph_numeric_grounding(mvp_database, monkeypatch, f
             rid = response.workflow.run_id
             await execute_node(service, rid, "positioning")
             await execute_node(service, rid, "virtual_cmo")
-            if failure == "incomplete":
-                async def assert_waiting():
-                    run, jobs, artifacts = await state(mvp_database, rid)
-                    cmo = next(j for j in jobs if j.workflow_step == "virtual_cmo")
-                    assert run.status == "queued"
-                    assert cmo.status is JobStatus.RUNNING
-                    assert not any(a.step == "virtual_cmo" for a in artifacts)
-                    assert not any(j.workflow_step == "experiments" for j in jobs)
-                    async with mvp_database() as session:
-                        execution = await session.get(JobExecution, cmo.job_id)
-                        assert execution.attempts == 1
-                        assert execution.available_at == available_at
-                    assert len(provider.calls) == 2
-                    return cmo
-
-                available_at = clock() + timedelta(seconds=5)
-                cmo = await assert_waiting()
-                worker = runtime.create_worker()
-                assert not await worker.once(cmo.job_id)
-                await assert_waiting()
-                clock.tick(4)
-                assert clock() < available_at
-                assert not await worker.once(cmo.job_id)
-                await assert_waiting()
-                return
-            if failure == "empty_incomplete":
-                for delay in (5, 10):
-                    run, jobs, artifacts = await state(mvp_database, rid)
-                    cmo = next(j for j in jobs if j.workflow_step == "virtual_cmo")
-                    assert run.status == "queued" and cmo.status is JobStatus.RUNNING
-                    assert not await runtime.create_worker().once(cmo.job_id)
-                    clock.tick(delay)
-                    assert await runtime.create_worker().once(cmo.job_id)
             run, jobs, artifacts = await state(mvp_database, rid)
             cmo = next(j for j in jobs if j.workflow_step == "virtual_cmo")
-            expected_calls = 4 if failure == "empty_incomplete" else 2
+            expected_calls = 2
             assert len(provider.calls) == expected_calls
-            if failure in ("text", "items", "combination", "exhausted_incomplete", "empty_incomplete"):
+            if failure in ("text", "items", "combination", "exhausted_incomplete", "empty_incomplete", "incomplete"):
                 assert run.status == "failed"
                 assert cmo.status is JobStatus.FAILED
                 assert not any(a.step == "virtual_cmo" for a in artifacts)
                 assert not any(j.workflow_step == "experiments" for j in jobs)
-                if failure not in ("exhausted_incomplete", "empty_incomplete"):
+                if failure not in ("exhausted_incomplete", "empty_incomplete", "incomplete"):
                     assert "rule=numerical_support_required field=" + (
                         "numeric_context" if failure == "combination" else failure) in caplog.text
                 else:
                     async with mvp_database() as session:
-                        assert (await session.get(JobExecution, cmo.job_id)).attempts == (
-                            3 if failure == "empty_incomplete" else 1)
-                    assert cmo.error == ("provider_transient" if failure == "empty_incomplete" else "execution_invalid")
-                    if failure == "empty_incomplete":
-                        assert provider.calls[1] == provider.calls[2] == provider.calls[3]
-                        assert not await runtime.create_worker().once(cmo.job_id)
+                        assert (await session.get(JobExecution, cmo.job_id)).attempts == 1
+                    assert cmo.error == "execution_invalid"
+                    clock.tick(60)
+                    assert not await runtime.create_worker().once(cmo.job_id)
                 assert RECOMMENDATION not in caplog.text
                 # Poll/advance cannot turn a semantic rejection into a retry.
                 assert await service.advance(rid) == ()

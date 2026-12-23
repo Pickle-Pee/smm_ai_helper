@@ -99,7 +99,7 @@ def test_wire_retry_owner_and_no_local_cascade(monkeypatch, caplog, mode):
             await invoke(service, store)
         assert len(sends) == 1
         retry, reason = await service.retry_decision(store.item, caught.value, True)
-        assert retry is (mode in (429, "incomplete"))
+        assert retry is (mode == 429)
         if retry:
             for _ in range(2):
                 service = store.restart()
@@ -203,6 +203,27 @@ def test_unmarked_runs_keep_legacy_policy_and_settings_changes_do_not_upgrade_th
         with pytest.raises(RetryGovernanceError):
             await before({})
     asyncio.run(exercise())
+
+
+def test_old_legacy_retry_without_evidence_cannot_authorize_repost():
+    store = Storage(policy=False)
+    store.run.input_json["legacy_safe_retry"] = {store.item.job_id: 2}
+
+    async def exercise():
+        service = store.restart()
+        before, _ = await service.provider_hooks(store.item)
+        with pytest.raises(RetryGovernanceError):
+            await before({})
+    asyncio.run(exercise())
+
+
+def test_previous_empty_receipt_cannot_authorize_repost():
+    policy = new_policy(1, 12000)
+    policy["calls"].append(dict(node_id="node", max_output_tokens=4000, outcome="rejected",
+                                retry_decision="retry_empty_anomaly",
+                                failure_reason="incomplete_empty_max_output_tokens"))
+    with pytest.raises(RetryGovernanceError, match="requires_owner_decision"):
+        reserve(policy, {"node_id": "node", "max_output_tokens": 4000})
 
 
 def test_worker_unknown_outcome_terminal_and_cleanup_runs():

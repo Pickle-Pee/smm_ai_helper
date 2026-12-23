@@ -168,7 +168,7 @@ async def require_scope(db, owner_id, value, *, lock=True):
     return message, brand
 
 
-async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False):
+async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False, question=None):
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
         if settings.WEB_USAGE_ENABLED or synthetic:
@@ -192,6 +192,15 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None,
         ):
             raise WorkspaceAccessChanged()
 
+        if mentor:
+            if question is None:
+                return None
+            digest = synthetic_input_digest(scope, "mentor_question", question)
+            if digest not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256:
+                raise WorkspaceAccessChanged()
+            return digest
+        return synthetic_input_digest(scope, "submission", message.input_json, brand=saved["brand"])
+
 
 def usage_authority(scope):
     from app.services.workspace_telegram_delegation import TelegramWorkspaceScope
@@ -202,9 +211,10 @@ def usage_authority(scope):
 
 
 @contextmanager
-def workspace_provider(sessions, owner_id, scope, *, context=None, mentor=False):
+def workspace_provider(sessions, owner_id, scope, *, context=None, mentor=False, question=None):
     synthetic = live_staging_enabled()
-    check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context, mentor=mentor)
+    check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context,
+                    mentor=mentor, question=question)
     hooks = None
     if settings.WEB_USAGE_ENABLED:
         usage_scope = parse_scope(scope)

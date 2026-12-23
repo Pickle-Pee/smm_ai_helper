@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
 from app.llm.telemetry import graph_call_context, remaining_execution_seconds
-from app.llm.openai_text import ModelResponseError, ModelResponseFailureReason
+from app.llm.openai_text import ModelResponseError
 from app.llm.provider_admission import check_provider_admission
 
 from app.module_execution import ModuleExecutorDispatcher
@@ -24,18 +24,6 @@ from .service import evaluate_result
 
 log = logging.getLogger(__name__)
 
-# Only confirmed empty zero-token anomalies may repeat the unchanged request.
-# Ordinary token exhaustion remains terminal, including missing diagnostics.
-_MODEL_RESPONSE_RETRYABLE = {
-    ModelResponseFailureReason.INCOMPLETE_EMPTY_MAX_OUTPUT_TOKENS: True,
-    ModelResponseFailureReason.INCOMPLETE_MAX_OUTPUT_TOKENS: False,
-    ModelResponseFailureReason.INCOMPLETE_CONTENT_FILTER: False,
-    ModelResponseFailureReason.INCOMPLETE_OTHER: False,
-    ModelResponseFailureReason.REFUSAL: False,
-    ModelResponseFailureReason.INVALID_ENVELOPE: False,
-}
-
-
 def transient(exc):
     # Project transports may wrap exhausted transient errors in RuntimeError.
     # The wrapper alone is not evidence that retrying is safe/useful.
@@ -43,7 +31,7 @@ def transient(exc):
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
         if isinstance(exc, ModelResponseError):
-            return _MODEL_RESPONSE_RETRYABLE.get(exc.reason, False)
+            return False
         if isinstance(exc, (ExecutorOutputError, ModuleExecutionContractError, RuntimeContractError)):
             return False
         if isinstance(exc, (TimeoutError, httpx.TransportError)):

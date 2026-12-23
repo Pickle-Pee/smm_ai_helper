@@ -79,6 +79,10 @@ class Evidence:
         return f"{self.source}: «{self.text}»{punctuation}"
 
 
+def display_statement(value):
+    return _RUBLES.sub(" ₽", " ".join(line.strip() for line in value.splitlines()))
+
+
 def evidence_catalog(packet, *, quantity_check, bounded=True, current_report=None) -> dict[str, Evidence]:
     """Collect complete, bounded source blocks from the already authorized packet."""
     candidates = [("Из вашего запроса", current_report or user_statement(packet["current_question"]))]
@@ -107,7 +111,7 @@ def evidence_catalog(packet, *, quantity_check, bounded=True, current_report=Non
             continue
         # Preserve text and punctuation. Flatten line boundaries so data cannot
         # introduce a new list item, table row or unattributed paragraph.
-        shown = _RUBLES.sub(" ₽", " ".join(line.strip() for line in value.splitlines()))
+        shown = display_statement(value)
         if (source, shown) in seen:
             continue
         seen.add((source, shown))
@@ -127,7 +131,7 @@ def qualitative_recovery_packet(packet, *, quantity_check):
             return _RECOVERY_WORD.sub(
                 lambda token: "[скрыто]" if contains_quantity(token[0], quantity_check) else token[0], value,
             )
-        if isinstance(value, list):
+        if isinstance(value, (tuple, list)):
             return [omit_values(item) for item in value]
         if isinstance(value, dict):
             return {key: omit_values(item) for key, item in value.items()}

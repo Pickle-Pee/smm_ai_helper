@@ -38,8 +38,8 @@ from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
     MentorGeneration, ScopedMentorGeneration, MentorHistory, MentorTurn)
-from .channel_scope import (current_channel_scope, explicit_channel_scope, replaces_channel_scope,
-                            update_channel_scope, valid_publications)
+from .channel_scope import (channel_change, current_channel_scope, needs_channel_choice,
+                            resolve_channel_history, valid_publications)
 from .mentor_metrics import analyze_metrics
 from . import mentor_structured
 from .mentor_coverage import prepare_evidence
@@ -430,7 +430,7 @@ class CaseMentorService:
             answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)
             if synthetic_corpus is None or row.payload_json.get("synthetic_corpus") == synthetic_corpus]
 
-    async def _earlier_channel_scope(self, session, run_id, synthetic_corpus, initial):
+    async def _earlier_channel_scope(self, session, run_id, synthetic_corpus, initial, *, current=None):
         # The context window limits prose, never the owner's permissions.
         # Read only user questions, in bounded batches, without exposing
         # any additional dialogue to generation or trusting model answers.
@@ -442,16 +442,14 @@ class CaseMentorService:
         if synthetic_corpus is not None:
             query = query.where(payload["synthetic_corpus"].astext == synthetic_corpus)
         rows = await session.stream_scalars(query.execution_options(yield_per=64))
-        # Read backwards to the most recent replacement. Intervening bans
-        # are cumulative, including those outside the visible dialogue.
-        restrictions = None
+        # Fold the complete stream once, including additions, in event order.
+        # PostgreSQL streams newest first for this reader. Keep only changes.
+        changes = [current] if current else []
         try:
             async for question in rows:
-                if scope := explicit_channel_scope(question):
-                    restrictions = update_channel_scope(scope, restrictions)
-                    if replaces_channel_scope(scope):
-                        break
-            return update_channel_scope(initial, restrictions)
+                if channel_change(question):
+                    changes.append(question)
+            return resolve_channel_history(initial, reversed(changes))
         finally:
             await rows.close()
 
@@ -549,9 +547,9 @@ class CaseMentorService:
             else:
                 limits.pop("operating_limits", None)
             if len(turns) == 12 or synthetic_corpus is not None:
-                scope = await self._earlier_channel_scope(session, run_id, synthetic_corpus, limits.get("channel_scope"))
-                if scope:
-                    limits["channel_scope"] = scope
+                limits["_resolved_channels"] = await self._earlier_channel_scope(
+                    session, run_id, synthetic_corpus, limits.get("channel_scope"), current=request.question,
+                )
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)],
                                     request.question, reported_inputs=reported_inputs)
             packet.update(limits)
@@ -608,16 +606,26 @@ class CaseMentorService:
         attempts = _FollowupAttempts()
         try:
             packet, reference = claimed
+            if "_resolved_channels" in packet:
+                scope = packet.pop("_resolved_channels")
+            else:
+                scope = current_channel_scope(packet)
+            if scope:
+                packet["channel_scope"] = scope
             reply_format = RequestedReplyFormat.from_text(request.question)
             catalog = None
             coverage = None
             if self.structured_grounding:
                 catalog, coverage = prepare_evidence(packet, reply_format, quantity_check=structured_quantity_check)
-            boundary = (workspace_provider(self.sessions, actor.owner_id, actor, mentor=True)
+            boundary = (workspace_provider(self.sessions, actor.owner_id, actor, mentor=True, question=request.question)
                         if isinstance(actor, WorkspaceScope)
                         else selected_brand_provider(actor, reference, sessions=self.sessions))
             with boundary:
-                if coverage is not None and coverage.factual_lookup:
+                if needs_channel_choice(scope):
+                    await check_provider_admission()
+                    focus = "verification"
+                    paragraphs = ["Какие каналы продвижения сейчас можно использовать?"]
+                elif coverage is not None and coverage.factual_lookup:
                     await check_provider_admission()
                     # Resolve the complete attributed records under the same scoped claim.
                     focus = "evidence"
@@ -669,8 +677,7 @@ class CaseMentorService:
     async def _generate_followup(self, packet, reply_format, catalog, coverage, attempts):
         if excludes_saved_brand(packet["current_question"]):
             packet.pop("brand_profile", None)
-        if scope := current_channel_scope(packet):
-            packet["channel_scope"] = scope
+        scope = packet.get("channel_scope")
         if catalog is None:
             generation = ScopedMentorGeneration if scope else MentorGeneration
             schema = generation.model_json_schema()

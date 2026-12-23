@@ -132,6 +132,10 @@ class BrandProfileService:
         for key, value in (chat_facts or {}).items():
             if cls._has_context_value(value):
                 merged[key] = value
+        # Empty placeholders inherit the profile. A deliberate withdrawal
+        # must also mask the profile on later turns of this conversation.
+        if merged.pop("channels_withdrawn", False):
+            merged["channels"] = []
         return merged
 
     @staticmethod

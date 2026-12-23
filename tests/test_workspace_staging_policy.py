@@ -507,3 +507,55 @@ def test_staging_redis_loss_after_response_preserves_usage(reviewed, monkeypatch
     finished.assert_awaited_once_with(started.await_args.args[0], 200, body, True, "success")
     if not cancel:
         assert "receipt write unconfirmed" in caplog.text
+
+
+@pytest.mark.parametrize("outcome", [200, 408, 503, "scope_changed", "unit_overrun"])
+def test_operation_and_wallet_are_charged_together(reviewed, monkeypatch, outcome):
+    url = os.getenv("REDIS_TEST_URL")
+    if not url:
+        pytest.skip("Disposable Redis required")
+    key = f"test:w118:{uuid4()}"
+    digest = "a" * 64
+    monkeypatch.setattr(policy, "BUDGET_KEY", key)
+    monkeypatch.setattr(settings, "REDIS_URL", url)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", {digest})
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_OPERATION_LIMITS", {digest: (1, 1, 1250000)})
+    if outcome == "unit_overrun":
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MAX_POST_MICROUSD", {"gpt-4o-mini": 250001})
+
+    async def exercise():
+        row = digest + ":"
+        initial = {"operations": 1, "text": 4, "image": 1, "microusd": 2000000,
+                   row+"text": 1, row+"image": 1, row+"microusd": 1250000}
+        checks = 0
+
+        async def authorize():
+            nonlocal checks
+            checks += 1
+            return "b" * 64 if outcome == "scope_changed" and checks > 1 else digest
+
+        async def reserve():
+            return await policy.reserve_staging_post(policy.OFFICIAL_BASE + "/responses", reviewed, 1024)
+
+        async with Redis.from_url(url, decode_responses=True) as db:
+            try:
+                await db.hset(key, mapping=initial)
+                with provider_admission(authorize, workspace=True, synthetic=True):
+                    if outcome in ("scope_changed", "unit_overrun"):
+                        with pytest.raises(policy.StagingProviderDenied):
+                            await reserve()
+                        assert await db.hgetall(key) == {k: str(v) for k, v in initial.items()}
+                        return
+                    reservation = await reserve()
+                    await policy.record_staging_response(httpx.Response(outcome), reservation)
+                    with pytest.raises(policy.StagingProviderDenied):
+                        await reserve()
+                    state = await db.hgetall(key)
+                    assert ("in_flight" in state) == (outcome != 200)
+                    for field in ("text", "microusd"):
+                        for prefix in ("", row):
+                            assert int(state[prefix+field]) == initial[prefix+field] - (1 if field == "text" else 10)
+            finally:
+                await db.delete(key)
+
+    asyncio.run(exercise())
