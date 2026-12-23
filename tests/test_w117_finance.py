@@ -177,3 +177,17 @@ def test_unresolved_amendments_are_observations_needed(old, edit):
     with pytest.raises(ObservationsNeeded):
         LeadFunnelCalculator().calculate_message(edit, previous=old)
     assert "=" not in chat(edit, turns(old))
+
+
+def test_partial_edit_after_rejected_cohort_never_returns_to_generation():
+    history = turns(RATE, "Поправка: 80 заявок другой когорты.")
+    assert "=" not in chat("Поправка: 8 продаж.", history)
+    assert "=" not in chat("Поправка: 8 продаж.", ())
+
+
+@pytest.mark.parametrize("suffix", ["Продаж не было.", "На самом деле продаж нет.", "Продажи отменены."])
+def test_verbal_retraction_does_not_need_a_second_number(suffix):
+    edit = "Поправка: Конверсия 100 заявок и 12 продаж. " + suffix
+    with pytest.raises(ObservationsNeeded):
+        LeadFunnelCalculator().calculate_message(edit, previous=RATE)
+    assert "=" not in chat(edit, turns(RATE))

@@ -7,7 +7,7 @@ from .financial_metrics import (
 )
 from .observation_periods import _DURATION
 from .observed_metrics import (
-    ObservationsNeeded, _CORRECTION, _DATE_RANGE, _DIVISION, _MONEY, _NAMED_MONTH,
+    ObservationsNeeded, _CORRECTION, _DATE_RANGE, _DIVISION, _EXTERNAL_GAP, _MONEY, _NAMED_MONTH,
     _PAYMENT, _PRECISION, _RATIO, _STAGE, _YEAR, _stage_key,
 )
 
@@ -19,6 +19,7 @@ _MEASURE = re.compile(
     rf"\b(?:cpl|cpc|конверси\w*|conversion|{'|'.join(_METRICS.values())})\b", re.I)
 _LINK = re.compile(r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|како[йв]|какая|какова|calculate|при|и|из них|из|and|out of)\b", re.I)
 _REPEAT = re.compile(rf"(?:а )?(?:посчитай |рассчитай )?({_MEASURE.pattern})\s*\?", re.I)
+_RETRACTION = re.compile(r"\b(?:нет|не|отмен[её]н\w*|ошибочн\w*|no|not|cancelled)\b", re.I)
 
 
 def _role(field):
@@ -37,8 +38,15 @@ def _measure(text):
 
 
 def is_calculation_edit(message, previous):
-    return bool(previous and _CORRECTION.match(message.lstrip()) and not _NON_CALCULATION.search(message)
-                and asks_for_observations(previous))
+    marker = _CORRECTION.match(message.lstrip())
+    if not marker or _NON_CALCULATION.search(message):
+        return False
+    if previous and asks_for_observations(previous):
+        return True
+    # A rejected correction can leave no usable history. A single labeled
+    # observation still needs a local clarification, never model arithmetic.
+    field = _FIELD.fullmatch(message.lstrip()[marker.end():].strip(" \t\r\n.?!"))
+    return bool(field and field.lastgroup not in {"money", "price"})
 
 
 def revised_question(message, previous):
@@ -67,7 +75,7 @@ def revised_question(message, previous):
         remainder = current
         for pattern in (_RATIO, _FIELD, _PAYMENT, _DATE_RANGE, _NAMED_MONTH, _YEAR, _DURATION, _PRECISION, _DIVISION):
             remainder = pattern.sub(" ", remainder)
-        if re.search(r"\d", remainder):
+        if re.search(r"\d", remainder) or _RETRACTION.search(_EXTERNAL_GAP.sub(" ", current)):
             raise ObservationsNeeded("financial_scope")
     if not previous or not asks_for_observations(previous):
         return current
