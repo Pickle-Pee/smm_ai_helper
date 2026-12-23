@@ -8,7 +8,7 @@ from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 from .observation_periods import align_periods
 from .business_quantity import currency_mentions
 from .observed_metrics import (
-    ObservationsNeeded, ObservedMetrics, _COUNT, _MONEY_AMOUNT, _MONEY_UNIT, _NAMED_MONTH,
+    ObservationsNeeded, ObservedMetrics, _CORRECTION, _COUNT, _MONEY_AMOUNT, _MONEY_UNIT, _NAMED_MONTH,
     _PERIOD, _RELATIVE_PERIOD, _check_period, _fmt, _observed_spend,
 )
 
@@ -43,7 +43,6 @@ _CHANGE_REQUEST = re.compile(rf"\b(?:{_CHANGE})\b", re.I)
 _ASK_SALES = re.compile(r"\b(?:посчита\w*|рассчита\w*|каков\w*|какая|сколько|calculate|what is|sold|продан\w*)\b", re.I)
 _FOLLOWUP = re.compile(r"(?:а |and |what about |тогда )?(?:каков\w* |какая |какой |рассчитай |посчитай |calculate )?"
                        rf"(?:{'|'.join(_METRICS.values())})[?.! ]*", re.I)
-_CORRECTION = re.compile(r"^(?:поправка|исправление|уточнение|correction)\s*:", re.I)
 _OBSERVED_REQUEST = re.compile(
     r"\b(?:cpl|cpc|конверси\w*|conversion|(?:стоимость|стоит|цена) (?:одно\w* )?"
     r"(?:запис\w*|заявк\w*|визит\w*|лид\w*|покупк\w*|продаж\w*|клик\w*)|cost per (?:visit|booking))\b", re.I)
@@ -54,6 +53,8 @@ _NON_CALCULATION = re.compile(
 
 def asks_for_observations(text: str) -> bool:
     """Keep content, forecasting and conceptual requests on the conversation path."""
+    if marker := _CORRECTION.match(text.lstrip()):
+        text = text.lstrip()[marker.end():]
     if _NON_CALCULATION.search(text) or re.match(r"\s*рассчитай (?:лиды|количество лидов|сколько лидов)\b", text, re.I):
         return False
     # A heading or an explicit calculation request can introduce a
@@ -170,7 +171,6 @@ class Facts:
     values: dict[str, Decimal]
     currency: str | None
     assume_cogs: bool
-    timed: bool = False
 
 
 def _check_scope(text):
@@ -206,26 +206,19 @@ def _facts(text):
         remainder = pattern.sub(" ", remainder)
     if remainder.strip(" .,?!:—–"):
         raise ObservationsNeeded("financial_scope")
-    return Facts(values, next(iter(units), None), "прямые затраты" in text.casefold(), timed)
+    return Facts(values, next(iter(units), None), "прямые затраты" in text.casefold())
 
 
 def _with_previous(text, previous):
     current = _facts(text)
     if not previous or len(previous.encode("utf-8")) >= 597:
         return current
-    if not (_FOLLOWUP.fullmatch(text) or _CORRECTION.match(text)):
+    if not _FOLLOWUP.fullmatch(text):
         return current
     # History must be the immediately preceding scoped user input. Do not copy
     # model numbers or merge partial requests belonging to a different cohort.
     _check_period(previous + " " + text)
-    old = _facts(previous)
-    if (_SCOPE.search(text) or _NAMED_MONTH.search(text) or _RELATIVE_PERIOD.search(text)
-            or (_CORRECTION.match(text) and (old.timed or current.timed))):
-        raise ObservationsNeeded("financial_scope")
-    if not current.values.keys() <= old.values.keys() or current.currency not in (None, old.currency):
-        raise ObservationsNeeded("financial_scope")
-    return Facts({**old.values, **current.values}, old.currency,
-                 current.assume_cogs if "cogs" in current.values else old.assume_cogs)
+    return _facts(previous)
 
 
 def _rounded(value, *, signed=False):

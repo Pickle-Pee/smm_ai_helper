@@ -6,8 +6,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .observed_metrics import ObservedMetrics, observed_metrics
+from .observed_metrics import ObservationsNeeded, ObservedMetrics, observed_metrics
 from .financial_metrics import financial_metrics, standalone_question
+from .observation_revisions import is_calculation_edit, revised_question
 
 
 class StrictValue(BaseModel):
@@ -77,9 +78,13 @@ class LeadFunnelCalculator:
         try:
             inputs = self.parse(message)
         except ToolInputNeeded:
+            edit = is_calculation_edit(message, previous)
+            message = revised_question(message, previous)
             message = standalone_question(message) or message
             report = financial_metrics(message, previous) or observed_metrics(message)
             if report is None:
+                if edit:
+                    raise ObservationsNeeded("financial_scope") from None
                 raise
             return report
         return self.execute(inputs)

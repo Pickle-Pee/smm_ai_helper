@@ -7,6 +7,7 @@ from app.llm.provider_admission import ProviderDispatchPaused
 from app.llm.staging_policy import StagingBudgetExhausted, StagingProviderDenied
 from app.marketing_tools.financial_metrics import QUESTIONS, asks_for_observations
 from app.marketing_tools.lead_funnel import LeadFunnelCalculator, ToolInputNeeded
+from app.marketing_tools.observation_revisions import calculation_history, is_calculation_edit
 from app.marketing_tools.observed_metrics import ObservationsNeeded, ObservedMetrics
 from app.services.assistant_core import generate_assistant_reply
 from app.services.assistant_normalizer import normalize_assistant_payload, normalize_payload_text, normalize_plain_text
@@ -16,19 +17,23 @@ from app.services.response_policy import enforce_policy
 
 
 def _local_calculation(text, messages):
-    if not asks_for_observations(text):
-        return None
     # Native chat includes the current user turn. Workspace passes prior turns only.
     history = messages[:-1] if messages and messages[-1] == {"role": "user", "text": text} else messages
-    previous = None
-    if len(history) >= 2 and history[-1].get("role") == "assistant" and history[-2].get("role") == "user":
-        previous = history[-2].get("text")
+    users = []
+    for i in range(len(history) - 1, max(0, len(history) - 9), -2):
+        if history[i].get("role") != "assistant" or history[i - 1].get("role") != "user":
+            break
+        users.append(history[i - 1].get("text"))
+    previous = calculation_history(users[::-1])
+    edit = is_calculation_edit(text, previous)
+    if not (edit or asks_for_observations(text)):
+        return None
     try:
         report = LeadFunnelCalculator().calculate_message(text, previous=previous)
     except ObservationsNeeded as exc:
         return QUESTIONS.get(exc.field, QUESTIONS["financial_scope"])
     except ToolInputNeeded:
-        return None
+        return QUESTIONS["financial_scope"] if edit else None
     if not isinstance(report, ObservedMetrics):
         return None
     if report.table:

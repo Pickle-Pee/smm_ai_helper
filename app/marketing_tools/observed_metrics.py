@@ -31,6 +31,10 @@ _UNITS = {
     "покупки": r"покуп(?:ка|ки|ок|ку)|purchases?", "заказы": r"заказ(?:а|ов|ы)?|orders?", "клики": r"клик\w*|clicks?",
 }
 _UNIT = "|".join(_UNITS.values())
+_EVENT = rf"(?:{_UNIT}|оплат(?:а|ы)?|payments?)"
+_ABSENT = r"(?:нет|не\s+(?:был[оаи]?|состоял\w*|произошл\w*)|отмен[её]н\w*)"
+_RETRACTED_STAGE = re.compile(
+    rf"\b(?:{_EVENT}\s+{_ABSENT}|{_ABSENT}\s+(?:ни одной\s+)?{_EVENT})\b", re.I)
 _STAGE = re.compile(
     _START + rf"({_COUNT})\s+(?:состоявшихся\s+)?({_UNIT})\b"
     rf"|\b({_UNIT})\s*[:=]?\s*({_COUNT})(?![\w-]|[., ][0-9])", re.I)
@@ -61,6 +65,8 @@ _DATE_RANGE = re.compile(
     rf"{_DAY}\s*[-–—]\s*{_DAY}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
     rf"сентября|октября|ноября|декабря)\b)", re.I)
 _CONVERSION = re.compile(r"\b(?:конверси\w*|процент\w*|дол[яюи]|conversion)\b", re.I)
+_CORRECTION = re.compile(
+    r"\b(?:поправка|исправление|исправляю|уточнение|уточняю|correction)\s*[:.,!]\s*", re.I)
 _CONVERSION_TARGET = re.compile(rf"\bконверси\w*\s+в\s+({_UNIT})\b", re.I)
 _DIVISION = re.compile(_START + rf"({_AMOUNT})\s*[/÷]\s*({_COUNT})(?![\w-]|[., ][0-9])")
 _COST = re.compile(r"\b(?:стоимост\w*|стоить?|цен[ау]|делени\w*|cpl|cpc|cost per)\b", re.I)
@@ -424,6 +430,8 @@ def _observed_metrics(message):
     _, boundary, latest = text.rpartition("\n\nУточнение пользователя:\n")
     if boundary and re.search(r"\bвместо (?:стратегии|плана)\b", latest, re.I):
         text = latest
+    if marker := _CORRECTION.match(text.lstrip()):
+        text = text.lstrip()[marker.end():]
     # Normalize before splitting clauses or looking for counts. Otherwise a
     # prefix amount can disappear from a mixed spend or become a stage count.
     text = _PREFIX_MONEY.sub(r"\2 \1", text.replace("د.إ", "AED"))
@@ -435,7 +443,7 @@ def _observed_metrics(message):
     # A standalone absence of market research does not qualify the
     # owner's counts. Preserve every mixed or unscoped missing-data warning.
     basis = _EXTERNAL_GAP.sub(" ", text)
-    if _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
+    if _CORRECTION.search(text) or _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
         _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
     ):
         raise ObservationsNeeded("cohort_counts")
@@ -458,7 +466,8 @@ def _observed_metrics(message):
         rows.extend(_conversion_rows(text, places))
     if cost:
         rows.extend(_cost_rows(text, places))
-    if not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
+    # Verbal retractions can follow the last count, outside the stage links.
+    if _RETRACTED_STAGE.search(basis) or not 1 <= len(rows) <= 12 or len(dict(rows)) != len(rows):
         raise ObservationsNeeded("cohort_counts")
     # An explicit equation must agree with the independently extracted stage counts.
     for division in divisions:

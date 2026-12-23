@@ -38,7 +38,8 @@ from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
 from .mentor_contracts import (MentorExplanation, MentorSection, MentorAnswer, SavedFeedback,
     MentorGeneration, ScopedMentorGeneration, MentorHistory, MentorTurn)
-from .channel_scope import current_channel_scope, explicit_channel_scope, valid_publications
+from .channel_scope import (current_channel_scope, explicit_channel_scope, replaces_channel_scope,
+                            update_channel_scope, valid_publications)
 from .mentor_metrics import analyze_metrics
 from . import mentor_structured
 from .mentor_coverage import prepare_evidence
@@ -429,7 +430,7 @@ class CaseMentorService:
             answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)
             if synthetic_corpus is None or row.payload_json.get("synthetic_corpus") == synthetic_corpus]
 
-    async def _earlier_channel_scope(self, session, run_id, synthetic_corpus):
+    async def _earlier_channel_scope(self, session, run_id, synthetic_corpus, initial):
         # The context window limits prose, never the owner's permissions.
         # Read only user questions, in bounded batches, without exposing
         # any additional dialogue to generation or trusting model answers.
@@ -441,10 +442,16 @@ class CaseMentorService:
         if synthetic_corpus is not None:
             query = query.where(payload["synthetic_corpus"].astext == synthetic_corpus)
         rows = await session.stream_scalars(query.execution_options(yield_per=64))
+        # Read backwards to the most recent replacement. Intervening bans
+        # are cumulative, including those outside the visible dialogue.
+        restrictions = None
         try:
             async for question in rows:
                 if scope := explicit_channel_scope(question):
-                    return scope
+                    restrictions = update_channel_scope(scope, restrictions)
+                    if replaces_channel_scope(scope):
+                        break
+            return update_channel_scope(initial, restrictions)
         finally:
             await rows.close()
 
@@ -542,7 +549,8 @@ class CaseMentorService:
             else:
                 limits.pop("operating_limits", None)
             if len(turns) == 12 or synthetic_corpus is not None:
-                if scope := await self._earlier_channel_scope(session, run_id, synthetic_corpus):
+                scope = await self._earlier_channel_scope(session, run_id, synthetic_corpus, limits.get("channel_scope"))
+                if scope:
                     limits["channel_scope"] = scope
             packet = context_packet(case, turns, [row.payload_json["value"] for row in reversed(feedback)],
                                     request.question, reported_inputs=reported_inputs)
@@ -685,7 +693,8 @@ class CaseMentorService:
         if scope:
             instruction += (
                 "\nList each affirmative channel recommendation in actions, including scheduled or copied "
-                "posts. Keep each action and its explicit channel names together in one block. Use its "
+                "posts, outreach, invitations and lead collection. Keep each action and its explicit "
+                "channel names together in one block. Use its "
                 "zero-based index in blocks (or paragraphs followed by unknowns). Include ALL destinations "
                 "in target_channels, origins of transfers in source_channels and topics or comparisons "
                 "in mentioned_channels. Use other for unknown channels. Never treat a topic, historical "
