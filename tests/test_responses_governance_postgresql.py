@@ -69,7 +69,7 @@ def provider(monkeypatch, mode):
         if mode == "rejected":
             return httpx.Response(200, json={"status": "incomplete", "incomplete_details": {"reason": "content_filter"}})
         return httpx.Response(mode if type(mode) is int else 200,
-                              json={"status": "completed", "output_text": "{}"})
+                              json={} if mode == 429 else {"status": "completed", "output_text": "{}"})
     install_transport(monkeypatch, respond)
     return sends
 

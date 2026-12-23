@@ -3,6 +3,22 @@ from datetime import timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 
+def ambiguous_response(response):
+    """A refusal cannot authorize replay if it also reports generation."""
+    if response.status_code == 408 or response.status_code >= 500:
+        return True
+    if response.status_code not in (400, 403, 429) or not response.content:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        # Legacy organization verification refusals may be plain text.
+        return response.status_code != 403 or not response.headers.get("content-type", "").startswith("text/plain")
+    return not isinstance(body, dict) or any(
+        body.get(key) is not None for key in ("usage", "output", "output_text", "id", "status", "data")
+    )
+
+
 def retry_available_at(value, *, now, attempts, remaining=None):
     """Return a timestamp, or None when an explicit provider delay exceeds the deadline."""
     backoff = 5 * 2 ** (attempts - 1)

@@ -142,6 +142,22 @@ def _accepted_text(snapshot):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+_BUSINESS_FIELD = re.compile(
+    r"(?:продукт|география|регион|аудитория|целевая аудитория|язык|стиль|каналы|тон|"
+    r"product|geography|audience|language|tone|channels)\s*[:—-]\s*[\w -]+[.!;]?", re.I,
+)
+
+
+def _business_excerpt(text):
+    # Across an incomplete calculation never carry operands, prior answers,
+    # free-form instructions or fragments of a truncated field.
+    return "\n".join(part for part in re.split(r"(?<=[.!;])\s+|\n+", text)
+                     if _BUSINESS_FIELD.fullmatch(part) and not excludes_saved_brand(part)
+                     and not re.search(r"\d|\b(?:бюджет\w*|выручк\w*|прибыл\w*|затрат\w*|цен[ауы]|"
+                                       r"расход\w*|руб\w*|заяв\w*|продаж\w*|если|например|допустим|"
+                                       r"budget|revenue|profit|sales|cost|example|if)\b", part, re.I))
+
+
 async def select_dialogue(db, scope, *, telegram_grant=None):
     """Freeze excerpts and immutable references while holding the thread lock."""
     from app.web_security import WebFailure
@@ -182,13 +198,22 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
         ),
     ).order_by(WorkspaceResultSnapshot.seq.desc()).limit(MAX_TURNS)
     dialogue = []
+    financial_barrier = False
     for request, snapshot in (await db.execute(query)).all():
         if live_staging_enabled() and not has_synthetic_record(request):
             continue
         # A partial correction can invalidate the last completed result.
         # Do not expose an unaccepted answer or replay facts from before it.
         if snapshot.kind == "NEEDS_INPUT":
-            return dialogue
+            financial_barrier = True
+            continue
+        if financial_barrier and snapshot.kind != "CHAT_REPLY":
+            continue
+        user_text = request.input_json["message"]
+        if financial_barrier:
+            user_text = _business_excerpt(user_text) if not excludes_saved_brand(user_text) else ""
+            if not user_text or len(user_text.encode("utf-8")) > 600:
+                continue
         try:
             answer = _accepted_text(snapshot)
         except WebFailure:
@@ -198,14 +223,14 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
         used_scope = request.generation_context["scope"]
         candidate = {
             "request_id": str(request.id), "snapshot_id": str(snapshot.id),
-            "kind": snapshot.kind, "user": _excerpt(request.input_json["message"], 600),
+            "kind": snapshot.kind, "user": _excerpt(user_text, 600),
             **({"linked_history": True} if "delegation" in used_scope or "telegram_history_grant" in used_scope else {}),
-            "assistant": _excerpt(answer, 4400 if snapshot.kind == "RUN" else 1400),
+            "assistant": "" if financial_barrier else _excerpt(answer, 4400 if snapshot.kind == "RUN" else 1400),
         }
         selected = [candidate, *dialogue]
         if len(json.dumps(provider_history(selected), ensure_ascii=False).encode("utf-8")) <= MAX_CONTEXT_BYTES:
             dialogue = selected
-    if telegram_grant is not None and len(dialogue) < MAX_TURNS:
+    if telegram_grant is not None and not financial_barrier and len(dialogue) < MAX_TURNS:
         from app.services.workspace_telegram_origins import dialogue_prefix
 
         older_turns = await dialogue_prefix(db, telegram_grant)

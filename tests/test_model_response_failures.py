@@ -70,7 +70,7 @@ def test_confirmed_empty_anomaly_has_safe_diagnostics_and_one_request(monkeypatc
     with pytest.raises(ModelResponseError) as caught:
         asyncio.run(production_model_call(**kwargs))
     assert caught.value.reason is ModelResponseFailureReason.INCOMPLETE_EMPTY_MAX_OUTPUT_TOKENS
-    assert transient(caught.value) and len(requests) == 1
+    assert not transient(caught.value) and len(requests) == 1
     payload = json.loads(requests[0].content)
     assert payload["max_output_tokens"] == 16000
     assert payload["text"]["format"]["schema"] == schema and payload["text"]["format"]["strict"]

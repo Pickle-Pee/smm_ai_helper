@@ -219,17 +219,29 @@ def test_temperature_compatibility_consumes_the_same_budget(monkeypatch, caplog,
     assert all(p["max_output_tokens"] == MAX_OUTPUT_TOKENS_CAP and p["text"]["format"] == FORMAT for p in payloads)
 
 
+@pytest.mark.parametrize("body", [
+    {"usage": {"input_tokens": 11, "output_tokens": 20, "total_tokens": 31}},
+    {"output_text": "completed"}, {"id": "resp_previous"}, {"status": "incomplete"},
+])
+def test_conflicting_rate_limit_is_not_a_refusal(monkeypatch, caplog, body):
+    requests, _ = install(monkeypatch, httpx.Response(429, json=body))
+    with pytest.raises(httpx.HTTPStatusError):
+        call(response_format=FORMAT)
+    record, = receipts(caplog)
+    assert len(requests) == 1 and record.outcome_unknown
+    if "usage" in body:
+        assert (record.input_tokens, record.output_tokens, record.total_tokens) == (11, 20, 31)
+
+
 def test_two_responses_preserve_separate_usage_receipts(monkeypatch, caplog):
-    first = {"input_tokens": 11, "output_tokens": 20, "total_tokens": 31}
     second = {"input_tokens": 13, "output_tokens": 7, "total_tokens": 20}
     requests, _ = install(monkeypatch,
-        httpx.Response(429, json={"usage": first}, headers={"x-request-id": "req_first"}),
+        httpx.Response(429, json={}, headers={"x-request-id": "req_first"}),
         httpx.Response(200, json=completed(usage=second, id="resp_second"), headers={"x-request-id": "req_second"}))
     assert call(response_format=FORMAT)[1] == second
     records = receipts(caplog)
-    assert [r.input_tokens for r in records] == [11, 13]
-    assert [r.output_tokens for r in records] == [20, 7]
-    assert [r.total_tokens for r in records] == [31, 20]
+    assert records[0].usage_state == "missing" and not hasattr(records[0], "input_tokens")
+    assert (records[1].input_tokens, records[1].output_tokens, records[1].total_tokens) == (13, 7, 20)
     assert [r.x_request_id for r in records] == ["req_first", "req_second"]
     assert len({r.provider_call_id for r in records}) == len(requests) == 2
     assert records[0].schema_fingerprint == records[1].schema_fingerprint

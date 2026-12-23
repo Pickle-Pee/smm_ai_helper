@@ -3,37 +3,16 @@ from collections import Counter
 from dataclasses import dataclass
 import re
 
-
-_CHANNELS = {
-    "vk": r"vk|вк|вконтакте",
-    "telegram": r"telegram|телеграмм?[ае]?|тг",
-    "instagram": r"instagram|инстаграм[ае]?",
-    "youtube": r"youtube|ютуб[ае]?",
-    "whatsapp": r"whatsapp|ватсап[ае]?",
-    "tiktok": r"tiktok|тикток[ае]?",
-    "facebook": r"facebook|фейсбук[ае]?",
-    "newsletter": r"рассылк[аиуе]|e-?mail",
-    "leaflets": r"листов(?:ки|ках|ок)",
-    "storefront": r"витрин[аыуе]",
-}
-_NAME = re.compile(r"\b(?:" + "|".join(f"(?P<{key}>{name})" for key, name in _CHANNELS.items()) + r")\b", re.I)
-_LIST = re.compile(
-    r"(?:^|(?<=[.!?;\n]))\s*(?P<scope>(?:(?:теперь|now)\s+)?"
-    r"(?:(?:(?:доступны|разрешены)\s+)?(?:каналы(?: продвижения)?|используй(?:те)?|channels|use)\b\s*[:—-]?\s*)?"
-    r"(?:только|исключительно|only)\s+(?P<items>[^.!?;\n]{1,240})(?:[.!;]|(?=\n)|$))(?=\s|$)", re.I,
-)
-_SEPARATOR = re.compile(
-    r"(?:\s|,|\b(?:и|или|в|во|на|and|or|on|органическ(?:ие|ая)|бесплатн(?:ые|ая)|"
-    r"(?:посты|публикаци[ия])(?=\s+(?:в|во|на)\s))\b)+", re.I,
-)
-# Only whole owner clauses can alter permissions. In particular a question
-# or an instruction quoted inside a question does not grant access.
-_DENY = re.compile(
-    r"(?:(?:теперь|now)\s+)?(?:(?:без|исключи(?:те|ть|м|ть из плана)?|не использ(?:уй(?:те)?|уем|овать)|"
-    r"нельзя использовать|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
-    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из плана)?|"
-    r"(?P<subject>.+?)\s+(?:запрещ[её]н[аы]?|под запретом|нельзя|исключите|исключ[её]н[аы]?|не используем|не использовать|is forbidden))",
-    re.I,
+from app.channel_preferences import (
+    CHANNEL_NAME as _NAME,
+    QUOTED_COPY as _QUOTED_COPY,
+    allowed_channels as _allowed_channels,
+    channel_change,
+    channel_names,
+    explicit_channel_scope,
+    needs_channel_choice,
+    owner_channel_update,
+    resolve_channel_history,
 )
 
 
@@ -133,7 +112,7 @@ _COORDINATION = re.compile(
 _HOW_TO = r"(?:о том|про то|инструкци(?:[юяи]|ей)|памятк(?:[ауи]|ой)|расскажите),?\s+как"
 _HOW_CLAUSE = re.compile(rf"\b{_HOW_TO}\b", re.I)
 _GUIDE = re.compile(
-    rf"\b(?:{_HOW_TO}|(?:памятк\w+|инструкци\w+|руководств\w+|гайд\w*)\s+по)\s+", re.I,
+    rf"\b(?:{_HOW_TO}|(?:памятк\w+|инструкци\w+|руководств\w+|гайд\w*|(?:видео)?урок\w*)\s+по)\s+", re.I,
 )
 # A process can take its own locative complement inside an analysis.
 _PROCESS = re.compile(
@@ -159,65 +138,12 @@ _ATTRIBUTION = re.compile(
 _HISTORY = re.compile(
     r"\b(?:раньше|ранее|прежде|previously|used to|о запуске|о переходе)\s+(?:\w+\s+)?(?:в|на|on|to)\s+$", re.I,
 )
-_QUOTED_COPY = re.compile(r'«[^»]*»|“[^”]*”|"[^"]*"')
-
-
-def _exclusions(text):
-    for clause in re.split(r"(?<=[.!?;\n])", text):
-        match = _DENY.fullmatch(clause.strip().rstrip(".!;"))
-        if match:
-            names = match["names"] or match["subject"]
-            if _NAME.search(names) and not _SEPARATOR.sub("", _NAME.sub(" ", names)):
-                yield clause.strip()
-
-
-def explicit_channel_scope(text):
-    """Keep only complete, unambiguous owner restrictions."""
-    clean = _QUOTED_COPY.sub("…", text)
-    # Only split a complete exclusion. Splitting "only X, without Y?"
-    # before checking punctuation would turn a question into permission.
-    clean = re.sub(
-        r",\s+((?:без|кроме|исключая|without|except)\s+[^.!?;\n]+(?:[.!;]|(?=\n)|$))",
-        lambda m: "; " + m[1] if list(_exclusions(m[1])) else m[0], clean, flags=re.I,
-    )
-    found = list(_LIST.finditer(clean))
-    clauses = list(_exclusions(clean))
-    if len(found) == 1:
-        match, = found
-        items = match["items"]
-        if _NAME.search(items) and not _SEPARATOR.sub("", _NAME.sub(" ", items)):
-            clauses.insert(0, match["scope"].strip())
-    return "\n".join(clauses) or None
-
-
-def replaces_channel_scope(change):
-    return bool(_LIST.search(change))
-
-
-def update_channel_scope(scope, change):
-    """A fresh allow-list replaces the policy. Exclusions only narrow it."""
-    if not change or not scope or replaces_channel_scope(change):
-        return change or scope
-    denied = channel_names(" ".join(_exclusions(scope)))
-    for clause in _exclusions(change):
-        if channel_names(clause) - denied:
-            scope += "\n" + clause
-            denied.update(channel_names(clause))
-    return scope
-
-
-def _allowed_channels(scope):
-    denied = channel_names(" ".join(_exclusions(scope)))
-    if match := _LIST.search(scope):
-        return channel_names(match["items"]) - denied
-    return set(_CHANNELS) - denied if denied else channel_names(scope)
 
 
 def current_channel_scope(packet):
-    scope = packet.get("channel_scope")
-    for question in [*(turn["user"] for turn in packet["dialogue"]), packet["current_question"]]:
-        scope = update_channel_scope(scope, explicit_channel_scope(question))
-    return scope
+    return resolve_channel_history(packet.get("channel_scope"), [
+        *(turn["user"] for turn in packet["dialogue"]), packet["current_question"],
+    ])
 
 
 @dataclass(frozen=True)
@@ -302,7 +228,8 @@ def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
                 return "topic"
         # "аудитории" can also be the genitive complement of a noun.
         complement = not location or re.search(r"\bаудитории\s+$", gap, re.I)
-        if content and (complement or _PROCESS.search(gap)) and not _NEW_ARM.search(gap[content.end():]):
+        comparison = re.search(r"\b(?:отличи\w*|различи\w*)\s+[^,;]+?\s+от\s+[^,;]+?\s+(?:в|на)\s+$", gap, re.I)
+        if content and (complement or _PROCESS.search(gap) or comparison) and not _NEW_ARM.search(gap[content.end():]):
             return "topic"
     return "target"
 
@@ -381,7 +308,7 @@ def _publications(clause):
     candidates = list(_ACTION.finditer(clause))
     for index, candidate in enumerate(candidates):
         if candidate[0].lower().endswith(("ть", "чь", "ти")) and re.search(
-            r"\b(?:удалось|получилось|смогли|раньше приходилось|пробовали)\s+$", clause[:candidate.start()], re.I,
+            r"\b(?:удалось|получилось|смогли|раньше приходилось|пробовали|(?:помешало|помогло|мешало|мешали|позволило)(?:\s+(?:вам|нам|им))?(?:\s+(?:раньше|тогда|в прошлый раз))?)\s+$", clause[:candidate.start()], re.I,
         ):
             continue
         if candidate["light"] or candidate["acquire"] or candidate["setup"]:
@@ -485,10 +412,6 @@ _COPY = re.compile(
 _ASSIGNMENT = re.compile(
     rf"^\s*(?:{_MEDIA}|{_CAMPAIGN}|копи[юя]|дубль|репост)(?:\s+\w+){{0,3}}\s*[—–:-]\s+{_LOCATION}\s+({_NAME.pattern})\b", re.I,
 )
-
-
-def channel_names(text):
-    return {match.lastgroup for match in _NAME.finditer(text)}
 
 
 def _recommendations(text):
