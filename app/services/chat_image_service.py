@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from app.channel_preferences import channel_names
 from app.services.image_orchestrator import ImageOrchestrator
 
 
@@ -68,8 +69,14 @@ class ChatImageService:
         if not self.wants_image(text):
             return None
 
+        platform = self.resolve_platform(text)
+        channels = facts.get("channels") if facts else None
+        if platform != "auto" and isinstance(channels, list):
+            allowed = channel_names(" ".join(str(item) for item in channels))
+            if allowed and platform not in allowed:
+                return None
         result = await self.image_orchestrator.generate(
-            platform=self.resolve_platform(text),
+            platform=platform,
             use_case=self.resolve_use_case(text),
             message=text,
             brand=self.build_brand(facts),

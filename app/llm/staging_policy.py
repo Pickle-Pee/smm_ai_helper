@@ -188,6 +188,10 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
     kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget)
     digest = await check_provider_admission()
     operations = settings.WEB_WORKSPACE_STAGING_OPERATION_LIMITS
+    # Dynamic workspace calls are authorized by source, not a fixed wire
+    # fixture. Missing operation configuration must never select legacy mode.
+    if operations is None and (has_synthetic_workspace_admission() or digest is not None):
+        raise StagingProviderDenied("Staging operation limits are required")
     prefix, row = "", ()
     if operations is not None:
         if (not has_synthetic_workspace_admission() or digest not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256

@@ -95,3 +95,10 @@ def test_j_do_not_promote_example_or_assistant(strategy, nonfact):
 def test_normalized_revision_keeps_latest_evidence(strategy, change):
     text = answer(strategy, ["Бюджет 50000 ₽.", change], "Какой бюджет?")
     assert "20000" in text and "50000" not in text
+def test_cancel_advertising_across_periods_keeps_quarterly_total(strategy):
+    history = ["Общий бюджет 90000 ₽ в квартал.", "Бюджет рекламы 9000 ₽ в месяц.",
+               "Отказываемся от платной рекламы."]
+    assert "9000 ₽" not in answer(strategy, history, "Какой бюджет рекламы в месяц?")
+    assert "90000" in answer(strategy, history, "Какой общий бюджет в квартал?")
+    actual = answer(strategy, ["Бюджет 32000 ₽.", "У конкурента бюджет 51000 ₽."], "Какой бюджет?")
+    assert "32000" in actual and "51000" not in actual

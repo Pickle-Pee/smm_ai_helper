@@ -1,12 +1,14 @@
 """Pure owner channel preferences shared by conversation and planning."""
+from dataclasses import dataclass
 import re
+from typing import Literal
 
 
 _CHANNELS = {
     "vk": r"vk|вк|вконтакте",
-    "telegram": r"telegram|телеграмм?[ае]?|тг",
-    "instagram": r"instagram|инстаграм[ае]?",
-    "youtube": r"youtube|ютуб[ае]?",
+    "telegram": r"telegram|телеграмм?[аеу]?|тг",
+    "instagram": r"instagram|инстаграм[аеу]?",
+    "youtube": r"youtube|ютуб[аеу]?",
     "whatsapp": r"whatsapp|ватсап[ае]?",
     "tiktok": r"tiktok|тикток[ае]?",
     "facebook": r"facebook|фейсбук[ае]?",
@@ -15,14 +17,15 @@ _CHANNELS = {
     "storefront": r"витрин[аыуе]",
 }
 CHANNEL_NAME = re.compile(r"\b(?:" + "|".join(f"(?P<{key}>{name})" for key, name in _CHANNELS.items()) + r")\b", re.I)
-_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|now)\s+)?"
-_CHANNEL_NOUN = r"(?:наш[аи]?\s+)?(?:канал(?:ы)?|площадк[аи])(?: продвижения)?"
+_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|пока|по-прежнему|now)\s+)?"
+_CHANNEL_NOUN = r"(?:наш[аи]?\s+)?(?:канал(?:ы)?|площадк[аи])(?: (?:для )?продвижения)?"
 _OWNER = rf"(?:мы\s+{_WHEN})?"
 _OWNER_VERB = (
-    rf"{_OWNER}(?:работаем|используем|оставляем|выбираем|публикуем|продвигаемся|"
-    r"будем\s+(?:работать|использовать|публиковать(?:ся)?|продвигаться))"
+    rf"{_OWNER}(?:работаем|используем|оставляем|выбираем|(?:публикуем|размещаем)(?: посты)?|продвигаемся|"
+    r"давайте|(?:из каналов )?разреш[её]н[аы]?|"
+    r"(?:работать|использовать|публиковать(?:ся)?|продвигаться)\s+будем|будем\s+(?:работать|использовать|публиковать(?:ся)?|продвигаться))"
 )
-_SINGLE = r"(?:наша?\s+)?(?:единственный канал|единственная площадка)(?: продвижения)?\b\s*[:—–-]?\s*"
+_SINGLE = r"(?:наша?\s+)?(?:единственный канал|единственная площадка)(?: (?:для )?продвижения)?\b\s*[:—–-]?\s*"
 _LIST = re.compile(
     rf"(?:^|(?<=[.!?;\n]))\s*(?P<scope>{_WHEN}(?:(?P<single>{_SINGLE})|"
     rf"(?:(?:(?:(?:доступны|разрешены)\s+)?{_CHANNEL_NOUN}|{_OWNER_VERB}|используй(?:те)?|channels|use)\b\s*[:—–-]?\s*)?"
@@ -36,10 +39,15 @@ _SEPARATOR = re.compile(
 # Only whole owner clauses can alter permissions. In particular a question
 # or an instruction quoted inside a question does not grant access.
 _DENY = re.compile(
-    rf"{_WHEN}{_OWNER}(?:(?:без|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
-    r"нельзя использовать|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
-    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из плана)?|"
-    rf"(?P<subject>.+?)\s+{_OWNER}(?:запрещ[её]н[аы]?|под запретом|нельзя|исключите|исключаем|исключ[её]н[аы]?|(?:больше )?не (?:используем|будем использовать)|не использовать|is forbidden))",
+    rf"{_WHEN}{_OWNER}(?:давайте )?(?:(?:без|отменя(?:ю|ем) разрешение на|забудь(?:те)? (?:про|о)|"
+    r"(?:больше )?не (?:будем (?:работать|публиковать)|работаем|публикуем|размещаем|публикуй(?:те)?|размещай(?:те)?)(?: посты)? (?:с|во?|на)|"
+    r"закрываем|не (?:надо|нужно)(?: больше)?|"
+    r"уб(?:ери(?:те)?|ираем|ер[её]м)|удал(?:и(?:те)?|яем)|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
+    r"(?:больше )?нельзя(?: использовать)?|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
+    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из (?:плана|списка))?|"
+    rf"(?P<subject>.+?)\s+{_OWNER}(?:запрещ[её]н[аы]?|под запретом|(?:больше )?нельзя(?: использовать)?|"
+    r"(?:больше )?не разреш[её]н[аы]?|использовать (?:больше )?нельзя|(?:больше )?не (?:наш канал|нужен)|ничего не публикуй(?:те)?|"
+    r"убираем|убери(?:те)?|использовать (?:больше )?не будем|исключите|исключаем|исключ[её]н[аы]?|(?:больше )?не (?:используем|будем использовать)|не использовать|is forbidden))",
     re.I,
 )
 
@@ -51,101 +59,208 @@ def channel_names(text):
     return {match.lastgroup for match in CHANNEL_NAME.finditer(text)}
 
 
-def _exclusions(text):
-    for clause in re.split(r"(?<=[.!?;\n])", text):
-        match = _DENY.fullmatch(clause.strip().rstrip(".!;"))
-        if match:
-            names = match["names"] or match["subject"]
-            if _names_only(names):
-                yield clause.strip()
-
-
 _UNRESOLVED = "Уточните допустимые каналы."
 _BOTH = re.compile(
-    r"(?:(?:теперь|сейчас)\s+)?(?:(?:используем|оставляем|бер[её]м|работаем в|работаем на)\s+)?"
-    r"(?:оба канала|обе площадки|обоих каналах|обеих площадках)[.!]?", re.I,
+    rf"{_WHEN}(?:(?:используем|оставляем|бер[её]м|работаем в|работаем на)\s+)?"
+    r"(?:оба канала|обе площадки|обоих каналах|обеих площадках)(?:\s*[:—–-]\s*(?P<items>.+))?", re.I,
+)
+_MORE = r"(?:(?:также|ещ[её]|дополнительно|одновременно|тоже)\s+)?(?:и\s+)?"
+_ADD_VERB = (
+    r"(?:добав(?:ь(?:те)?|ляем|им)|подключ(?:и(?:те)?|аем|им)|включ(?:и(?:те)?|аем|им)|"
+    r"разреша(?:ю|ем)(?: добавить)?|верн(?:и(?:те)?|[её]м)|возвращаем)"
 )
 _ADD = re.compile(
-    rf"{_WHEN}(?:(?:также|ещ[её]|дополнительно)\s+)?(?:к\s+(?P<base>.+?)\s+)?"
-    r"(?:добав(?:ь(?:те)?|ляем|им)|подключ(?:и(?:те)?|аем|им)|включ(?:и(?:те)?|аем|им)|"
-    r"разрешаем|верн(?:и(?:те)?|[её]м)|возвращаем)\s+"
-    r"(?:(?:ещ[её]|также|дополнительно)\s+)?(?:и\s+)?(?P<items>.+?)[.!]?", re.I,
+    rf"{_WHEN}{_OWNER}{_MORE}(?:(?:в дополнение )?к\s+(?P<base>.+?)\s+)?"
+    rf"{_ADD_VERB}\s+(?:к\s+(?P<after>.+?)\s+)?{_MORE}(?P<items>.+)", re.I,
 )
+_SUFFIX = re.compile(rf"{_WHEN}(?P<items>.+?)\s*(?:[—–-]|это)?\s*{_SINGLE}", re.I)
+_EXCLUSIVE = re.compile(rf"{_WHEN}{_OWNER_VERB}\s+(?P<items>.+?)(?:,?\s+и?)\s*больше ничего", re.I)
+_TRANSITION = r"(?:переходим|перейд[её]м|переключаемся)"
+_SWITCH = re.compile(
+    rf"{_WHEN}{_OWNER}(?:{_TRANSITION}(?:\s+(?:со?|из)\s+(?P<source>.+?))?|"
+    rf"(?:со?|из)\s+(?P<front>.+?)\s+{_OWNER}{_TRANSITION}|"
+    r"(?:замен(?:и(?:те)?|яем|им)|меняем)\s+(?P<old>.+?))\s+(?:только\s+)?(?:на|в|во)\s+(?P<items>.+)", re.I,
+)
+_INSTEAD = re.compile(
+    rf"{_WHEN}вместо\s+(?P<source>\S+)\s*[—–-]?\s+{_WHEN}(?:только\s+)?(?P<items>.+)", re.I,
+)
+_INVERTED = re.compile(rf"{_WHEN}(?:на|во?)\s+(?P<items>.+?)\s+(?:переходим|перейд[её]м)", re.I)
+_CONTRAST = re.compile(rf"{_WHEN}не\s+(?P<old>.+?),?\s+а\s+(?P<items>.+)", re.I)
+_REFUSE = re.compile(rf"{_WHEN}от\s+(?P<items>.+?)\s+отказываемся", re.I)
+_CLEAR = re.compile(
+    rf"{_WHEN}(?:(?:отменяем|убираем|исключаем|убери(?:те)?|запрещаю)\s+все\s+(?:каналы|площадки|разрешения)|"
+    r"ни одного канала|никаких (?:каналов|площадок)|все каналы (?:запрещены|исключены))", re.I,
+)
+_NON_OWNER = re.compile(
+    r"\b(?:если|например|пример|цитата|допустим|предположим|представим|гипотеза|"
+    r"раньше|ранее|в прошлом|использовали|работали|обсуждали|у конкурента|у конкурентов|for example|what if|suppose)\b", re.I,
+)
+_OTHER_ACTOR = re.compile(
+    r"\b(?:работа(?:ет|ют)|использу(?:ет|ют)|публику(?:ет|ют)|продвига(?:ется|ются))\s+"
+    r"(?:только|исключительно)\b", re.I,
+)
+_ALTERNATIVE = re.compile(r"\b(?:или|or)\b", re.I)
+_JOIN = re.compile(r"(?:,\s*|\s+(?:и|но|а)\s+)", re.I)
+_PREFIX = re.compile(r"^(?:(?:и|а|но|затем|при этом|одновременно)\s+)+", re.I)
 
 
-def _addition(text):
-    match = _ADD.fullmatch(text)
-    if match and _names_only(match["items"]) and (not match["base"] or _names_only(match["base"])):
-        return match
-    return None
+@dataclass(frozen=True)
+class _Change:
+    kind: Literal["replace", "switch", "add", "remove", "both", "clarify"]
+    names: frozenset[str] = frozenset()
+    base: frozenset[str] = frozenset()
+    original: str = ""
+
+
+_CLARIFY = _Change("clarify")
 
 
 def _names_only(items):
     return bool(CHANNEL_NAME.search(items) and not _SEPARATOR.sub("", CHANNEL_NAME.sub(" ", items)))
 
 
-def _owner_sentence(match):
-    sentence = match[0]
-    if sentence.endswith("?"):
-        return sentence
-    ending = sentence[-1] if sentence[-1] in ".!" else ""
-    body = sentence.removesuffix(ending)
-    result = []
-    for clause in re.split(r",\s+", body):
-        if result and _names_only(clause) and _LIST.fullmatch(result[-1]):
-            # A comma may continue a list within a restriction.
-            result[-1] += ", " + clause
-            continue
-        if result:
-            clause = re.sub(r"^(?:а|но)\s+", "", clause, flags=re.I)
-        if not any(_exclusions(clause)):
-            choice = _LIST.fullmatch(clause)
-            if not choice or not _names_only(choice["items"]):
-                return sentence
-        result.append(clause)
-    return "; ".join(result) + ending
+def _choice(items, *, count=None, original=""):
+    if not _names_only(items):
+        return None
+    names = frozenset(channel_names(items))
+    if (count and len(names) != count) or _ALTERNATIVE.search(items):
+        return _CLARIFY
+    return _Change("replace", names, original=original)
 
 
-def explicit_channel_scope(text, *, clarify=False):
-    """Keep only complete, unambiguous owner restrictions."""
+def _clause(text):
+    """Recognize a complete owner directive without consulting history."""
+    if _ALTERNATIVE.search(text) and CHANNEL_NAME.search(text) and (
+            _ADD.fullmatch(text) or _DENY.fullmatch(text) or _REFUSE.fullmatch(text)):
+        return _CLARIFY
+    if _CLEAR.fullmatch(text):
+        return _CLARIFY
+    if match := _BOTH.fullmatch(text):
+        return _choice(match["items"], count=2) if match["items"] else _Change("both")
+    if match := _LIST.fullmatch(text):
+        return _choice(match["items"], count=1 if match["single"] else None, original=text)
+    if match := _SUFFIX.fullmatch(text):
+        return _choice(match["items"], count=1)
+    if match := _EXCLUSIVE.fullmatch(text):
+        return _choice(match["items"])
+    if match := _INVERTED.fullmatch(text):
+        return _choice(match["items"])
+    if match := _REFUSE.fullmatch(text):
+        if _names_only(match["items"]):
+            return _Change("remove", frozenset(channel_names(match["items"])), original="Без " + match["items"])
+    if match := _CONTRAST.fullmatch(text):
+        if _names_only(match["old"]):
+            return _choice(match["items"])
+    if match := _SWITCH.fullmatch(text) or _INSTEAD.fullmatch(text):
+        source = match["source"] or match.groupdict().get("front") or match.groupdict().get("old")
+        if not source or _names_only(source):
+            choice = _choice(match["items"])
+            if choice and choice.kind == "replace":
+                if source and channel_names(source) & choice.names:
+                    return _CLARIFY
+                return _Change("switch", choice.names)
+            return choice
+    if match := _DENY.fullmatch(text):
+        names = match["names"] or match["subject"]
+        if _names_only(names):
+            return _Change("remove", frozenset(channel_names(names)), original=text)
+    if match := _ADD.fullmatch(text):
+        base = match["base"] or match["after"]
+        if _names_only(match["items"]):
+            if base and base.casefold() not in ("ним", "нему", "ней") and not _names_only(base):
+                return _CLARIFY
+            return _Change("add", frozenset(channel_names(match["items"])), frozenset(channel_names(base or "")))
+    return None
+
+
+_DIRECTIVE = re.compile(
+    r"\b(?:только|исключительно|единственн\w*|запре\w*|исключ\w*|нельзя|не используем|"
+    r"переходим|замените|отказываемся|под запретом|не (?:будем |надо |нужно )?"
+    r"(?:использ\w*|публиков\w*|публику\w*|размещ\w*|работа\w*|подход\w*|разреш\w*)|"
+    r"убери(?:те)?|убираем|удаляем|отменяем|закрываем)\b", re.I,
+)
+
+
+def _sentence(text):
+    text = _PREFIX.sub("", " ".join(text.split()))
+    # A trailing illustration cannot cancel a complete prohibition. Never
+    # infer a grant from the prefix of a conditional or question.
+    if not text.endswith("?"):
+        illustration = re.search(r",\s+(?:как (?:у|в)|например|к примеру|даже если)\b", text, re.I)
+        if illustration and (lead := _clause(text[:illustration.start()])):
+            tail = text[illustration.end():]
+            comparison = illustration[0].lstrip(", ").casefold().startswith("как ")
+            if lead.kind == "remove" or (comparison and not re.search(r"\bесли\b", tail, re.I)):
+                if CHANNEL_NAME.search(tail) or _DIRECTIVE.search(tail):
+                    return [_CLARIFY]
+                return [lead]
+    if _NON_OWNER.search(text) and not re.search(r"\b(?:если|допустим|предположим)\b", text, re.I):
+        text = re.split(r",\s*(?:(?:а|но)\s+)?(?=(?:теперь|сейчас|мы|нам)\b)", text, flags=re.I)[-1]
+    if not text or _NON_OWNER.search(text):
+        return []
+    if text.endswith("?"):
+        # A question about a possible change does not authorize it.
+        lead, sep, tail = text.rpartition(",")
+        if not sep or not re.match(r"\s*(?:что|как|куда|когда|зачем|почему)\b", tail, re.I):
+            return []
+        text = lead
+    body = text.rstrip(".!")
+    if change := _clause(body):
+        if change.original == body:
+            return [_Change(change.kind, change.names, original=text)]
+        return [change]
+    # Prefer the longest complete list before a new operation. Bound the
+    # search so free prose with many conjunctions cannot cause recursion.
+    if not CHANNEL_NAME.search(body):
+        return []
+    boundaries = list(_JOIN.finditer(body))
+    if len(boundaries) > 24:
+        return [_CLARIFY] if _DIRECTIVE.search(body) else []
+    changes = []
+    start = 0
+    while start <= len(boundaries):
+        left = boundaries[start-1].end() if start else 0
+        for end in range(len(boundaries), start-1, -1):
+            right = boundaries[end].start() if end < len(boundaries) else len(body)
+            part = _PREFIX.sub("", body[left:right].strip())
+            if change := _clause(part):
+                changes.append(change)
+                start = end + 1
+                break
+        else:
+            if _OTHER_ACTOR.search(part) or re.search(r"\bне (?:исключ|запрещ)\w*\b", part, re.I):
+                start += 1
+                continue
+            if changes or (_DIRECTIVE.search(part) and CHANNEL_NAME.search(part)):
+                return [_CLARIFY]
+            start += 1
+    return changes
+
+
+def _changes(text):
     clean = QUOTED_COPY.sub("…", text)
-    # Coordinate only complete owner clauses, in either order. Never split
-    # a question or treat the consequent of a condition as a new decision.
-    clean = re.sub(r"[^.!?;\n]+[.!?]?", _owner_sentence, clean)
-    found = [m for m in _LIST.finditer(clean) if _names_only(m["items"])]
-    if any(m["single"] and len(channel_names(m["items"])) != 1 for m in found):
-        return _UNRESOLVED if clarify else None
-    if len({frozenset(channel_names(m["items"])) for m in found}) > 1:
-        return _UNRESOLVED if clarify else None
-    clauses = list(_exclusions(clean))
-    if found:
-        match = found[-1]
-        if channel_names(match["items"]) & channel_names(" ".join(clauses)):
-            return _UNRESOLVED
-        clauses.insert(0, match["scope"].strip())
-    return "\n".join(clauses) or None
+    if "…" not in clean and re.match(r"\s*(?:у конкурент(?:а|ов)|пример|цитата|гипотеза)\b", clean, re.I):
+        clean = re.split(r"[.,;!]\s*(?:(?:а|но)\s+)?(?=(?:теперь мы|у нас|мы|нам)\b)", clean, flags=re.I)[-1]
+        if _NON_OWNER.search(clean):
+            return []
+    return [change for sentence in re.findall(r"[^.!?;\n]+[.!?]?", clean)
+            for change in _sentence(sentence)]
 
 
-def replaces_channel_scope(change):
-    return change == _UNRESOLVED or bool(_LIST.search(change))
-
-
-def update_channel_scope(scope, change):
-    """A fresh allow-list replaces the policy. Exclusions only narrow it."""
-    if not change or not scope or replaces_channel_scope(change):
-        return change or scope
-    if scope == _UNRESOLVED:
-        return scope
-    denied = channel_names(" ".join(_exclusions(scope)))
-    for clause in _exclusions(change):
-        if channel_names(clause) - denied:
-            scope += "\n" + clause
-            denied.update(channel_names(clause))
-    return scope
+def _closed(names):
+    labels = {"newsletter": "email", "leaflets": "листовки", "storefront": "витрина"}
+    return "Только " + ", ".join(labels.get(name, name) for name in sorted(names)) + "."
 
 
 def allowed_channels(scope):
-    denied = channel_names(" ".join(_exclusions(scope)))
+    if not scope or scope == _UNRESOLVED:
+        return set()
+    denied = set()
+    for clause in re.split(r"(?<=[.!?;\n])", scope):
+        if match := _DENY.fullmatch(clause.strip().rstrip(".!;")):
+            names = match["names"] or match["subject"]
+            if _names_only(names):
+                denied.update(channel_names(names))
     if match := _LIST.search(scope):
         return channel_names(match["items"]) - denied
     return set(_CHANNELS) - denied if denied else channel_names(scope)
@@ -155,67 +270,83 @@ def needs_channel_choice(scope):
     return bool(scope and not allowed_channels(scope))
 
 
-def owner_channel_update(previous, text, *, withdrawn=False):
-    """Apply the same explicit owner changes to an ordinary chat's known channels."""
-    if add := _addition(text.strip()):
-        names = channel_names(" ".join(previous))
-        if add["base"] and not channel_names(add["base"]) <= names:
-            return []
-        result = list(previous)
-        for match in CHANNEL_NAME.finditer(add["items"]):
-            if match.lastgroup not in names:
-                names.add(match.lastgroup)
-                result.append(match[0])
-        return result
-    if withdrawn and _names_only(text.strip().rstrip(".!")):
-        return [m[0] for m in CHANNEL_NAME.finditer(text)]
-    change = explicit_channel_scope(text, clarify=True)
-    if not change:
+def _apply(scope, changes, pair=frozenset()):
+    """Resolve the whole turn before granting access to any destination."""
+    if not changes:
+        return scope
+    old = allowed_channels(scope)
+    replacements = {op.names for op in changes if op.kind in ("replace", "switch")}
+    added = set().union(*(op.names for op in changes if op.kind == "add"))
+    removed = set().union(*(op.names for op in changes if op.kind == "remove"))
+    if len(replacements) > 1 or any(op.kind == "clarify" for op in changes):
+        return _UNRESOLVED
+    if any(op.kind == "both" for op in changes):
+        if len(changes) != 1:
+            return _UNRESOLVED
+        if len(old) == 2:
+            return scope
+        return _closed(pair) if len(pair) == 2 else _UNRESOLVED
+    selected = next(iter(replacements), old)
+    if any(not op.base <= selected for op in changes) or added & removed:
+        return _UNRESOLVED
+    exclusive = any(op.kind == "replace" for op in changes)
+    if replacements and (selected & removed or (exclusive and added - selected)):
+        return _UNRESOLVED
+    if not replacements and not scope:
+        # Without a prior allow-list, an exclusion is a deny-list.
+        return "\n".join(op.original for op in changes if op.kind == "remove") or None
+    if len(changes) == 1 and replacements and changes[0].original:
+        return changes[0].original
+    names = (selected | added) - removed
+    return _closed(names) if names else _UNRESOLVED
+
+
+def explicit_channel_scope(text, *, clarify=False):
+    changes = _changes(text)
+    result = _apply(None, changes)
+    if result == _UNRESOLVED and not clarify:
         return None
-    if replaces_channel_scope(change):
-        allowed = allowed_channels(change)
-        return list(dict.fromkeys(m[0] for m in CHANNEL_NAME.finditer(change) if m.lastgroup in allowed))
-    excluded = channel_names(change)
-    return [name for name in previous if not channel_names(name) & excluded]
+    return result
 
 
-def _closed(names):
-    labels = {"newsletter": "email", "leaflets": "листовки", "storefront": "витрина"}
-    return "Только " + ", ".join(labels.get(name, name) for name in sorted(names)) + "."
+def owner_channel_update(previous, text, *, withdrawn=False):
+    changes = _changes(text)
+    if not changes:
+        if not withdrawn or not _names_only(text.strip().rstrip(".!")):
+            return None
+        changes = [_choice(text.strip().rstrip(".!"))]
+    names = channel_names(" ".join(previous))
+    scope = _apply(_closed(names) if names else _UNRESOLVED, changes)
+    allowed = allowed_channels(scope)
+    replace = any(op.kind in ("replace", "switch") for op in changes)
+    result = [] if replace or needs_channel_choice(scope) else [
+        name for name in previous if channel_names(name) <= allowed
+    ]
+    seen = channel_names(" ".join(result))
+    for match in CHANNEL_NAME.finditer(text):
+        if match.lastgroup in allowed - seen:
+            result.append(match[0])
+            seen.add(match.lastgroup)
+    return result
 
 
 def channel_change(text):
-    text = text.strip()
-    return (_BOTH.fullmatch(text) or _addition(text) or _names_only(text.rstrip(".!"))
-            or explicit_channel_scope(text, clarify=True))
+    return bool(_changes(text) or _names_only(text.strip().rstrip(".!")))
 
 
 def resolve_channel_history(scope, questions):
-    # "Both" requires two unambiguous owner choices. An intervening
-    # exclusion clears the pair, even when it leaves one channel open.
     pair = set()
     for question in questions:
-        text = question.strip()
-        if needs_channel_choice(scope) and _names_only(text.rstrip(".!")):
-            scope = _closed(channel_names(text))
-            pair = set()
-        elif _BOTH.fullmatch(text):
-            names = allowed_channels(scope) if scope else set()
-            if len(names) != 2:
-                scope = _closed(pair) if len(pair) == 2 else _UNRESOLVED
-            pair = set()
-        elif add := _addition(text):
-            names = allowed_channels(scope) if scope else set()
-            if add["base"] and not channel_names(add["base"]) <= names:
-                scope = _UNRESOLVED
-            elif scope:
-                scope = _closed(names | channel_names(add["items"]))
-            pair = set()
-        elif change := explicit_channel_scope(text, clarify=True):
-            old = allowed_channels(scope) if scope else set()
-            scope = update_channel_scope(scope, change)
-            new = allowed_channels(scope)
-            pair = set()
-            if replaces_channel_scope(change) and len(old) == len(new) == 1 and not any(_exclusions(change)):
-                pair = old | new
+        changes = _changes(question)
+        if not changes:
+            text = question.strip().rstrip(".!")
+            if not needs_channel_choice(scope) or not _names_only(text):
+                continue
+            changes = [_choice(text)]
+        old = allowed_channels(scope)
+        scope = _apply(scope, changes, pair)
+        new = allowed_channels(scope)
+        pair = set()
+        if len(changes) == 1 and changes[0].kind in ("replace", "switch") and len(old) == len(new) == 1:
+            pair = old | new
     return scope

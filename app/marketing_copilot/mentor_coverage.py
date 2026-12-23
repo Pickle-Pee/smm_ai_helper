@@ -72,12 +72,13 @@ _REVISION = re.compile(r"^(?:исправляю|поправка|исправл�
 _ADS_OFF = re.compile(r"(?:отказываемся от платной рекламы|без платной рекламы|"
                       r"платную рекламу (?:больше )?не используем|отменяем платную рекламу)[.!]?", re.I)
 _RESOURCE = re.compile(
-    r"(?:экономика:\s*)?(?P<field>(?:рекламный )?бюджет(?: (?:на )?реклам[уы])?|"
+    r"(?:экономика:\s*)?(?P<field>(?:(?:рекламный|общий) )?бюджет(?: (?:на )?реклам[уы])?|"
     r"(?:длительность|срок) стратегии|стратегия|план|доступно|нагрузка|цена(?: [а-яё]+)?)"
     r"\s*[:—-]?\s*(?:на |до |теперь )?\d[\d \u00a0\u202f]*"
-    r"(?P<unit>₽|рублей|руб\.?|недел[иьяю]|час(?:а|ов)? в неделю)[.!]?", re.I,
+    r"(?P<unit>₽|рублей|руб\.?|недел[иьяю]|час(?:а|ов)? в неделю)"
+    r"(?: (?:в|за|на) (?P<period>день|неделю|месяц|квартал|год))?[.!]?", re.I,
 )
-_NONFACT = re.compile(r'[«»“”"]|\b(?:например|пример|цитата|представим|вообразим|гипотеза|если|for example|imagine)\b', re.I)
+_NONFACT = re.compile(r'[«»“”"]|\b(?:у конкурент(?:а|ов)|их бюджет|например|пример|цитата|представим|вообразим|гипотеза|если|for example|imagine)\b', re.I)
 
 
 def _resource(text):
@@ -94,7 +95,8 @@ def _resource(text):
         return "workload", bool(_REVISION.match(text))
     if unit.startswith(("₽", "руб")):
         if "бюджет" in field:
-            return ("ads" if "реклам" in field else "budget"), bool(_REVISION.match(text))
+            kind = "ads" if "реклам" in field else "total" if "общий" in field else "budget"
+            return (kind, (match["period"] or "").casefold()), bool(_REVISION.match(text))
         if field.startswith("цена"):
             return field, bool(_REVISION.match(text))
     return None, False
@@ -108,12 +110,14 @@ def _current_sources(packet, catalog):
     for raw in [packet["current_question"], *(t["user"] for t in reversed(packet["dialogue"]))]:
         text = display_statement(user_statement(raw))
         field, revision = _resource(text)
-        if field and field not in superseded:
+        if field and field not in superseded and not (isinstance(field, tuple) and field[0] in superseded):
             active.add(text)
             if revision:
                 superseded.add(field)
-                if field == "ads":
-                    superseded.add("budget")
+                if field == "ads":  # An explicit cancellation spans all ad periods.
+                    superseded.add(("budget", ""))
+                elif isinstance(field, tuple) and field[0] == "ads":
+                    superseded.add(("budget", field[1]))
     result = {}
     for key, entry in catalog.items():
         prior = entry.source == "Из вашего предыдущего запроса"
@@ -121,7 +125,8 @@ def _current_sources(packet, catalog):
             continue
         if prior or entry.source == "Вводные сохранённой стратегии":
             field, _ = _resource(entry.text)
-            if field in superseded and not (prior and entry.text in active):
+            hidden = field in superseded or (isinstance(field, tuple) and field[0] in superseded)
+            if hidden and not (prior and entry.text in active):
                 continue
         result[key] = entry
     return result

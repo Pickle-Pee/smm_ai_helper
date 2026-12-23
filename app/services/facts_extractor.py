@@ -96,7 +96,7 @@ def owner_statements(text):
         clause for clause in re.split(r"(?<=[.!?;])\s+|\n+", text)
         if "?" not in clause and not re.search(
             r"\b(?:например|пример|цитата|допустим|представим|предположим|если|"
-            r"гипотеза|for example|suppose|what if|imagine)\b", clause)
+            r"у конкурент(?:а|ов)|их (?:аудитория|бренд|продукт|канал|бюджет)|гипотеза|for example|suppose|what if|imagine)\b", clause)
     )
 
 
@@ -174,13 +174,46 @@ async def extract_facts(
                          for field in ("title", "h1", "meta_description", "cta_texts") if s[field]).casefold()
     if url_insights and url_insights.get("manual_instagram_insights"):
         external += "\n" + json.dumps(url_insights["manual_instagram_insights"], ensure_ascii=False).casefold()
+    # Withdrawals are explicit owner actions. A missing model field is
+    # never sufficient. Keep the mask local to this conversation.
+    stored = base.get("withdrawn_fields")
+    withdrawn = {key for key in ("audience", "pricing", "offer") if isinstance(stored, list) and key in stored}
+    cancellation = re.search(
+        r"\b(?:отменяю|отменяем|забудь(?:те)?|убери(?:те)?) "
+        r"(?:(?:ранее|указанную|прежнюю|целевую|нашу) )*аудиторию\b", statements,
+    )
+    if cancellation:
+        withdrawn.add("audience")
+        base["audience"] = None
+    product = validated.facts.get("product_description")
+    if (isinstance(product, str) and _grounded([product], statements)
+            and product.casefold() != str(base.get("product_description")).casefold()
+            and (base.get("product_description") or re.search(r"\b(?:меняем продукт|теперь продукт|новый продукт)\b", statements))):
+        for dependent in ("pricing", "offer"):
+            base[dependent] = None
+            withdrawn.add(dependent)
     for key, value in validated.facts.items():
+        if key == "channels":
+            # Mentions in a model delta or a website are never permission.
+            continue
         items = value if isinstance(value, list) else [value]
-        if _grounded(items, statements):
+        source = statements
+        if key == "audience" and cancellation:
+            # Words inside the withdrawal name the old audience, not a new one.
+            source = "\n".join(statements[cancellation.end():].splitlines()[1:])
+        if _grounded(items, source):
+            if key == "audience" and re.fullmatch(r"неизвестн\w*|не указан\w*", str(value), re.I):
+                continue
             base[key] = value
-        elif external and not base.get(key) and _grounded(items, external):
+            withdrawn.discard(key)
+        elif external and key not in withdrawn and not base.get(key) and _grounded(items, external):
             # External enrichment may fill gaps but cannot revise owner facts.
             base[key] = value
+
+    if withdrawn:
+        base["withdrawn_fields"] = sorted(withdrawn)
+    else:
+        base.pop("withdrawn_fields", None)
 
     # Нормализация channels (чтобы не было None/строки)
     if channels is not None:

@@ -6,6 +6,8 @@ from typing import Any, Callable, Dict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.channel_preferences import channel_names
+from app.publication_targets import publication_targets
 from app.services.brand_context_scope import excludes_saved_brand
 from app.services.brand_profile_service import BrandProfileService
 from app.services.chat_context_service import ChatContextService
@@ -132,6 +134,17 @@ class ChatService:
                 last_messages=last_messages[-10:],
                 url_summaries=url_summaries,
             )
+
+        # Apply the same prose veto after formatting/QC and before persistence.
+        channels = brand_context.get("channels")
+        if isinstance(channels, list):
+            allowed = channel_names(" ".join(str(item) for item in channels))
+            parts = [assistant.get("reply") or "", assistant.get("follow_up_question") or ""]
+            parts.extend(value for action in assistant.get("actions") or [] if isinstance(action, dict)
+                         for value in action.values() if isinstance(value, str))
+            if allowed and any(set(publication_targets(text)) - allowed for text in [*parts, "\n".join(parts)]):
+                assistant = {"reply": "Не удалось согласовать рекомендацию с выбранными каналами.",
+                             "follow_up_question": None, "actions": []}
 
         if not url_context.used_url and url_context.has_url_intent:
             assistant["reply"] = assistant.get("reply") or ""
