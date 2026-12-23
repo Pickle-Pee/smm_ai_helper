@@ -17,7 +17,7 @@ _CHANNELS = {
     "storefront": r"витрин[аыуе]",
 }
 CHANNEL_NAME = re.compile(r"\b(?:" + "|".join(f"(?P<{key}>{name})" for key, name in _CHANNELS.items()) + r")\b", re.I)
-_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|пока|now)\s+)?"
+_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|пока|по-прежнему|now)\s+)?"
 _CHANNEL_NOUN = r"(?:наш[аи]?\s+)?(?:канал(?:ы)?|площадк[аи])(?: (?:для )?продвижения)?"
 _OWNER = rf"(?:мы\s+{_WHEN})?"
 _OWNER_VERB = (
@@ -187,10 +187,13 @@ def _sentence(text):
     # infer a grant from the prefix of a conditional or question.
     if not text.endswith("?"):
         illustration = re.search(r",\s+(?:как (?:у|в)|например|к примеру|даже если)\b", text, re.I)
-        if illustration and (lead := _clause(text[:illustration.start()])) and lead.kind == "remove":
-            if CHANNEL_NAME.search(text[illustration.end():]):
-                return [_CLARIFY]
-            return [lead]
+        if illustration and (lead := _clause(text[:illustration.start()])):
+            tail = text[illustration.end():]
+            comparison = illustration[0].lstrip(", ").casefold().startswith("как ")
+            if lead.kind == "remove" or (comparison and not re.search(r"\bесли\b", tail, re.I)):
+                if CHANNEL_NAME.search(tail) or _DIRECTIVE.search(tail):
+                    return [_CLARIFY]
+                return [lead]
     if _NON_OWNER.search(text) and not re.search(r"\b(?:если|допустим|предположим)\b", text, re.I):
         text = re.split(r",\s*(?:(?:а|но)\s+)?(?=(?:теперь|сейчас|мы|нам)\b)", text, flags=re.I)[-1]
     if not text or _NON_OWNER.search(text):
