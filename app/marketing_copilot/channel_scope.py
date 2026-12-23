@@ -26,6 +26,17 @@ _SEPARATOR = re.compile(
     r"(?:\s|,|\b(?:и|или|в|во|на|and|or|on|органическ(?:ие|ая)|бесплатн(?:ые|ая)|"
     r"(?:посты|публикаци[ия])(?=\s+(?:в|во|на)\s))\b)+", re.I,
 )
+# Only whole owner clauses can alter permissions. In particular a question
+# or an instruction quoted inside a question does not grant access.
+_DENY = re.compile(
+    r"(?:(?:теперь|now)\s+)?(?:(?:без|исключи(?:те|ть|м|ть из плана)?|не использ(?:уй(?:те)?|уем|овать)|"
+    r"нельзя использовать|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
+    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из плана)?|"
+    r"(?P<subject>.+?)\s+(?:запрещ[её]н[аы]?|под запретом|нельзя|исключите|исключ[её]н[аы]?|не используем|не использовать|is forbidden))",
+    re.I,
+)
+
+
 # Limit spelling tolerance to a single internal omission in a long imperative.
 _IMPERATIVES = ("разместите", "опубликуйте", "выложите", "запланируйте", "продублируйте")
 _OMISSIONS = sorted({word[:i] + word[i+1:] for word in _IMPERATIVES for i in range(1, len(word)-2)})
@@ -43,7 +54,28 @@ _LIGHT = (
     r"с?дела(?:й(?:те)?|ть|ем)|подготов(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|"
     r"да(?:й(?:те)?|ть|дим|ва(?:й(?:те)?|ть))|подать|подай(?:те)?"
 )
-_MEDIA_OBJECT = re.compile(rf"\b(?:{_MEDIA})\b", re.I)
+# Outreach can have a non-media object. Keep object-dependent predicates
+# separate from invitations and promotion, which imply contact themselves.
+_OUTREACH = (
+    r"пригла(?:с(?:и(?:те|ть)?|им)|ша(?:й(?:те)?|ть|ем))|зов(?:и(?:те)?|ём)|позов(?:и(?:те)?|ём)|"
+    r"направ(?:ь(?:те)?|ить|ляйте)|перенаправ(?:ь(?:те)?|ить)|привле(?:к(?:и(?:те)?|ать|айте|аем)|чь)|продвига(?:й(?:те)?|ть|ем)|"
+    r"рекламир(?:уй(?:те)?|овать|уем)|invite|promote|advertise|attract"
+)
+_ACQUIRE = (
+    r"соб(?:ер(?:и(?:те)?|[её]м)|рать|ира(?:й(?:те)?|ть|ем))|при(?:м(?:и(?:те)?|ем)|нять|нима(?:й(?:те)?|ть|ем))|"
+    r"набира(?:й(?:те)?|ть)|прив(?:еди(?:те)?|ести|оди(?:те)?)|"
+    r"запиши(?:те)?|запис(?:ыва(?:й(?:те)?|ть)|ать)|получ(?:и(?:те|ть)?|а(?:й(?:те)?|ть))|набер(?:и(?:те)?|[её]м)|"
+    r"вед(?:и(?:те)?|ём)|вести|collect|gather|generate"
+)
+_SETUP = r"остав(?:ь(?:те)?|ить)|настро(?:й(?:те)?|ить)|организ(?:уй(?:те)?|овать)|откр(?:ой(?:те)?|ыть)"
+_RESEARCH = re.compile(r"\b(?:статистик\w*|данны[ех]|сведени\w*|информаци\w*|метрик\w*|отч[её]т\w*)\b", re.I)
+_CONVERSION = re.compile(
+    r"\b(?:заяв(?:к\w*|ок)|заказ\w*|лид(?:ы|ов|а)?|запис[ьи]|регистраци\w*|обращени\w*|контакт\w*|"
+    r"брон(?:и|ь)|подпис(?:к\w*|чик\w*)|клиент\w*|покупател\w*|участник\w*|аудитори\w*|трафик\w*|"
+    r"предзаказ\w*|отклик\w*|leads?|orders?|applications?|signups?)\b", re.I,
+)
+_MEDIA_OBJECT = re.compile(rf"\b(?:{_MEDIA}|таргетинг\w*|форм[ауые]|лендинг\w*)\b", re.I)
+_MANAGED = re.compile(r"\b(?:групп[уы]|сообщество|канал|страницу|паблик)\b", re.I)
 _ACTION = re.compile(
     r"\b(?:о?публиковать|разместить|размещать|выложить|запустить|запускать|использовать|добавить|"
     r"выложим|выкладывать|выкладывай(?:те)?|загруз(?:и(?:те)?|ить)|загружа(?:й(?:те)?|ть)|"
@@ -57,12 +89,14 @@ _ACTION = re.compile(
     r"copy|transfer|move|forward|cross-?post|repost)|"
     r"(?:опубликуй|публикуй|размести|размещай|выложи|запусти|запускай|используй|добавь|"
     r"запости)(?:те)?|поделись|поделитесь|"
-    rf"(?P<light>{_LIGHT})|"
+    rf"(?P<light>{_LIGHT})|(?P<outreach>{_OUTREACH})|(?P<setup>{_SETUP})|(?P<acquire>{_ACQUIRE})|"
     r"publish|(?<!the )(?<!a )(?<!this )(?<!your )(?:post|schedule)|share|upload|launch|use)\b", re.I,
 )
 _NEGATED = re.compile(
     r"\b(?:не|нельзя|не стоит|не следует|не нужно|не надо|не рекоменду(?:ю|ем)|не совету(?:ю|ем)|не получится|"
-    r"запрещено|запрещается|воздержитесь от|необходимо исключить|not|never|avoid|don['’]t)(?:\s+(?:сейчас|пока|также|ever|to))?\s*$", re.I,
+    r"запрещено|запрещается|(?:воздержитесь|откажитесь|отказаться|откажемся|отказываемся) от"
+    r"(?: (?:идеи|плана|предложения|попытки|намерения))?|не пытайтесь|не планируйте|не будем|"
+    r"необходимо исключить|not|never|avoid|don['’]t)(?:\s+(?:сейчас|пока|также|ever|to))?\s*$", re.I,
 )
 _NEGATED_AFTER = re.compile(r"^\s+(?:(?:пока|сейчас)\s+)?не\s+(?:стоит|следует|нужно|надо|рекомендуется)\b", re.I)
 # Each name has a local role. Only a coordinated list inherits the previous
@@ -97,10 +131,17 @@ _COORDINATION = re.compile(
     rf"\s*(?:,|,?\s*(?:и|или|а также|and|or|&))\s*(?:{_LOCATION}\s+)?", re.I,
 )
 _HOW_TO = r"(?:о том|про то|инструкци(?:[юяи]|ей)|памятк(?:[ауи]|ой)|расскажите),?\s+как"
+_HOW_CLAUSE = re.compile(rf"\b{_HOW_TO}\b", re.I)
+_GUIDE = re.compile(
+    rf"\b(?:{_HOW_TO}|(?:памятк\w+|инструкци\w+|руководств\w+|гайд\w*)\s+по)\s+", re.I,
+)
+# A process can take its own locative complement inside an analysis.
+_PROCESS = re.compile(
+    r"\b(?:продвижени\w*|размещени\w*|продаж\w*|реклам[ыае]|модераци\w*|привлечени\w*|"
+    r"работ[ыае]|публикаци\w*|настройк\w*|охват\w*|конверси\w*|переход\w*)\s+(?:в|во|на)\s+(?:\w+\s+)?$", re.I,
+)
 _TOPIC = re.compile(
     rf"\b(?:о|об|про|about|regarding|сравнени[ея]|comparison of|{_HOW_TO}|"
-    r"(?:памятк[ауи]|инструкци[юяи]|руководство)\s+по\s+(?:работе\s+с|ведению|настройке)\s+"
-    r"(?:рекламы(?=\s+в\b)|групп(?:ами|ой|ы)?|сообществ(?:ами|ом|а)?|канал(?:ами|ом|ов|а)|страниц(?:ами|ей|ы)?)|"
     r"overview of|guide (?:to|on))\s+", re.I,
 )
 _NEW_ARM = re.compile(
@@ -121,22 +162,61 @@ _HISTORY = re.compile(
 _QUOTED_COPY = re.compile(r'«[^»]*»|“[^”]*”|"[^"]*"')
 
 
+def _exclusions(text):
+    for clause in re.split(r"(?<=[.!?;\n])", text):
+        match = _DENY.fullmatch(clause.strip().rstrip(".!;"))
+        if match:
+            names = match["names"] or match["subject"]
+            if _NAME.search(names) and not _SEPARATOR.sub("", _NAME.sub(" ", names)):
+                yield clause.strip()
+
+
 def explicit_channel_scope(text):
-    """Keep the original complete clause, only for an unambiguous bounded list."""
-    found = list(_LIST.finditer(_QUOTED_COPY.sub("…", text)))
-    if len(found) != 1:
-        return None
-    match, = found
-    items = match["items"]
-    if _NAME.search(items) and not _SEPARATOR.sub("", _NAME.sub(" ", items)):
-        return match["scope"].strip()
-    return None
+    """Keep only complete, unambiguous owner restrictions."""
+    clean = _QUOTED_COPY.sub("…", text)
+    # Only split a complete exclusion. Splitting "only X, without Y?"
+    # before checking punctuation would turn a question into permission.
+    clean = re.sub(
+        r",\s+((?:без|кроме|исключая|without|except)\s+[^.!?;\n]+(?:[.!;]|(?=\n)|$))",
+        lambda m: "; " + m[1] if list(_exclusions(m[1])) else m[0], clean, flags=re.I,
+    )
+    found = list(_LIST.finditer(clean))
+    clauses = list(_exclusions(clean))
+    if len(found) == 1:
+        match, = found
+        items = match["items"]
+        if _NAME.search(items) and not _SEPARATOR.sub("", _NAME.sub(" ", items)):
+            clauses.insert(0, match["scope"].strip())
+    return "\n".join(clauses) or None
+
+
+def replaces_channel_scope(change):
+    return bool(_LIST.search(change))
+
+
+def update_channel_scope(scope, change):
+    """A fresh allow-list replaces the policy. Exclusions only narrow it."""
+    if not change or not scope or replaces_channel_scope(change):
+        return change or scope
+    denied = channel_names(" ".join(_exclusions(scope)))
+    for clause in _exclusions(change):
+        if channel_names(clause) - denied:
+            scope += "\n" + clause
+            denied.update(channel_names(clause))
+    return scope
+
+
+def _allowed_channels(scope):
+    denied = channel_names(" ".join(_exclusions(scope)))
+    if match := _LIST.search(scope):
+        return channel_names(match["items"]) - denied
+    return set(_CHANNELS) - denied if denied else channel_names(scope)
 
 
 def current_channel_scope(packet):
     scope = packet.get("channel_scope")
     for question in [*(turn["user"] for turn in packet["dialogue"]), packet["current_question"]]:
-        scope = explicit_channel_scope(question) or scope
+        scope = update_channel_scope(scope, explicit_channel_scope(question))
     return scope
 
 
@@ -148,6 +228,7 @@ class _Publication:
     tail: str
     verb: str
     transfer: bool
+    outreach: bool
 
     def roles(self):
         # Resolve against the other side of the verb without using model
@@ -158,7 +239,12 @@ class _Publication:
         )))
         if any(role == "target" for _, role in leading):
             trailing = tuple(_arguments(self.tail, transfer=self.transfer, placed=True))
-        return leading + trailing
+        roles = leading + trailing
+        # Recruiting from a channel uses it to reach customers. The same
+        # preposition on a transfer marks the origin of existing content.
+        if self.outreach:
+            return tuple((name, "target" if role == "source" else role) for name, role in roles)
+        return roles
 
     def kind(self, sources):
         if re.search(r"кросс|cross", self.verb):
@@ -189,6 +275,17 @@ def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
     if placed or _FOLLOWING_LOCATION.match(after):
         if _HISTORY.search(gap):
             return "mention"
+        # Resolve the object of the outer predicate before considering a
+        # venue inside a dependent how-to clause. Coordination ends that object.
+        guide = _GUIDE.search(gap)
+        if guide and _HOW_CLAUSE.match(guide[0]) and re.search(
+            r"\bи\s+\w+(?:ть|чь|ти)\b[^,;:—–]*$", gap[guide.end():], re.I,
+        ):
+            return "topic"
+        if guide and not _NEW_ARM.search(gap[guide.end():]) and (
+            not _VENUE.search(gap) or _HOW_CLAUSE.match(guide[0]) or _PROCESS.search(gap)
+        ):
+            return "topic"
         topic = _TOPIC.search(gap)
         content = _CONTENT.search(gap)
         # An explicit page or recipient is delivery evidence. A bare
@@ -203,7 +300,7 @@ def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
                 return "topic"
         # "аудитории" can also be the genitive complement of a noun.
         complement = not location or re.search(r"\bаудитории\s+$", gap, re.I)
-        if content and complement and not _NEW_ARM.search(gap[content.end():]):
+        if content and (complement or _PROCESS.search(gap)) and not _NEW_ARM.search(gap[content.end():]):
             return "topic"
     return "target"
 
@@ -279,12 +376,28 @@ def _partition_arguments(between, *, negated):
 
 def _publications(clause):
     actions = []
-    for candidate in _ACTION.finditer(clause):
-        if candidate["light"]:
+    candidates = list(_ACTION.finditer(clause))
+    for index, candidate in enumerate(candidates):
+        if candidate[0].lower().endswith(("ть", "чь", "ти")) and re.search(
+            r"\b(?:удалось|получилось|смогли|раньше приходилось|пробовали)\s+$", clause[:candidate.start()], re.I,
+        ):
+            continue
+        if candidate["light"] or candidate["acquire"] or candidate["setup"]:
             left = actions[-1].end() if actions else 0
             before = re.split(r"[,;]", clause[left:candidate.start()])[-1]
-            after = clause[candidate.end():].split(",", 1)[0]
-            if not _MEDIA_OBJECT.search(before) and not _MEDIA_OBJECT.search(after):
+            right = candidates[index + 1].start() if index + 1 < len(candidates) else len(clause)
+            after = clause[candidate.end():right].split(",", 1)[0]
+            # Head objects like "statistics on leads" describe research.
+            # Don't borrow an object from a neighbouring instruction.
+            objects = (re.split(r"\b(?:и|а|но|and|but)\b", before, flags=re.I)[-1], after)
+            media = not candidate["acquire"] and any(_MEDIA_OBJECT.search(x) for x in objects)
+            leads = not candidate["light"] and any(
+                (obj := _CONVERSION.search(x)) and not _RESEARCH.search(x[:obj.start()]) for x in objects
+            )
+            managed = re.match(r"(?:вед|вест|созда|откр)", candidate[0], re.I) and any(
+                _MANAGED.search(x) for x in objects
+            )
+            if not (media or leads or managed):
                 continue
         if actions and candidate[0].lower() in {"post", "schedule"}:
             # "Publish a Telegram post" contains a nominal object, not
@@ -297,9 +410,10 @@ def _publications(clause):
         if actions:
             between = clause[actions[-1].end():candidate.start()]
             # Infinitives in how-to titles belong to the outer topic.
+            how = _HOW_CLAUSE.search(actions[-1][0] + between)
             if re.search(r"\babout how to\s+$", between, re.I) or (
-                candidate[0].lower().endswith("ть")
-                and re.search(rf"\b{_HOW_TO}\s+$", actions[-1][0] + between, re.I)
+                how and candidate[0].lower().endswith(("ть", "чь", "ти"))
+                and not re.search(r"[,;:—–]|\b(?:а|но|затем|далее)\b", how.string[how.end():], re.I)
             ):
                 continue
         actions.append(candidate)
@@ -311,6 +425,9 @@ def _publications(clause):
         tail, prefix = _partition_arguments(
             clause[left.end():right.start()], negated=bool(_NEGATED.search(prefixes[-1])),
         )
+        if (not prefix and _NEGATED.search(prefixes[-1]) and left[0].lower().endswith(("ть", "чь", "ти"))
+                and right[0].lower().endswith(("ть", "чь", "ти")) and re.search(r"\b(?:и|или)\s*$", tail, re.I)):
+            prefix = "не "  # coordinated infinitives under the same negative modal
         tails.append(tail)
         prefixes.append(prefix)
     tails.append(clause[actions[-1].end():])
@@ -318,17 +435,20 @@ def _publications(clause):
         if action[0].lower() == "расскажите" and re.match(r",?\s+как\b", tail, re.I):
             tail = action[0] + tail  # The verb is also the title introducer.
         prohibited = (
-            action[0].lower().endswith("ть") and "," not in tail
+            action[0].lower().endswith(("ть", "чь", "ти")) and "," not in tail
             and not re.search(r"\bне\s+(?:запрещено|запрещается)\b", tail, re.I)
-            and _PROHIBITION.search(tail)
+            and (_PROHIBITION.search(tail) or re.search(r"\bне (?:стоит|следует|нужно|надо)\s*$", tail, re.I))
         )
-        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail) or prohibited:
+        if _NEGATED.search(prefix) or _NEGATED_AFTER.match(tail) or prohibited or _ATTRIBUTION.search(prefix):
             # "Don't post on X, but on Y" has an affirmative second arm.
             contrast = re.search(rf"\b(?:а|но|but)\s+(?={_LOCATION}\s+)", tail, re.I)
             if not contrast:
                 continue
             prefix, tail = "", tail[contrast.end():]
-        yield _Publication(_fronted_argument(prefix), tail, action[0].casefold(), bool(action["transfer"]))
+        yield _Publication(
+            _fronted_argument(prefix), tail, action[0].casefold(), bool(action["transfer"]),
+            bool(action["outreach"] or action["acquire"]),
+        )
 
 
 # Nominal assignment and anaphora can be in separate blocks. Retain the
@@ -344,13 +464,15 @@ _BINDING = re.compile(
 )
 _REVERSE_BINDING = re.compile(rf"^\s*({_NAME.pattern})\s*[:—–-]\s*{_SLOT}\b", re.I)
 _REFERENCE = re.compile(r"\b(?:там|туда|на н[её]м|на ней|there)\b", re.I)
+_CAMPAIGN = rf"(?:сбор|при[её]м|привлечение|набор|поиск)\s+{_CONVERSION.pattern}"
 _COPY = re.compile(
-    rf"^\s*(?:а\s+)?{_LOCATION}\s+({_NAME.pattern})\s*[—–:-]\s*(?:копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
+    rf"^\s*(?:а\s+)?(?:{_LOCATION}\s+)?({_NAME.pattern})\s*[—–:-]\s*"
+    rf"(?:{_CAMPAIGN}|копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
 )
 
 
 _ASSIGNMENT = re.compile(
-    rf"^\s*(?:{_MEDIA}|копи[юя]|дубль|репост)(?:\s+\w+){{0,3}}\s*[—–:-]\s+{_LOCATION}\s+({_NAME.pattern})\b", re.I,
+    rf"^\s*(?:{_MEDIA}|{_CAMPAIGN}|копи[юя]|дубль|репост)(?:\s+\w+){{0,3}}\s*[—–:-]\s+{_LOCATION}\s+({_NAME.pattern})\b", re.I,
 )
 
 
@@ -363,7 +485,10 @@ def _recommendations(text):
     def copy(match):
         if _ATTRIBUTION.search(text[:match.start()]):
             return " "
-        if _ACTION.search(match[0]) or _NAME.fullmatch(match[0][1:-1].strip()):
+        label = match[0][1:-1].strip()
+        if _ACTION.search(label) or _NAME.fullmatch(label) or (
+            _NAME.search(label) and re.fullmatch(_CONTAINER, _NAME.sub("", label).strip(), re.I)
+        ):
             return match[0][1:-1]
         return " "
 
@@ -373,7 +498,7 @@ def _recommendations(text):
             if assignment := _BINDING.match(line) or _REVERSE_BINDING.match(line):
                 binding = channel_names(assignment[1])
         if assignment := _COPY.match(clause) or _ASSIGNMENT.match(clause):
-            yield channel_names(assignment[1]), frozenset(), "publish"
+            yield (frozenset(channel_names(assignment[1])), frozenset(), "publish"), set()
         for action in _publications(clause):
             roles = action.roles()
             targets = {name for name, role in roles if role == "target"}
@@ -382,44 +507,58 @@ def _recommendations(text):
                 targets.update(binding)
             if targets:
                 sources = frozenset(name for name, role in roles if role == "source")
-                yield targets, sources, action.kind(sources)
+                yield (frozenset(targets), sources, action.kind(sources)), channel_names(arguments)
 
 
 def publication_targets(text):
-    for targets, _, _ in _recommendations(text):
+    for (targets, _, _), _ in _recommendations(text):
         yield from targets
 
 
 def outside_channels(text, scope):
     """Check affirmative destinations against the owner's closed list."""
-    allowed = channel_names(scope)
+    allowed = _allowed_channels(scope)
     return any(target not in allowed for target in publication_targets(text))
 
 
-def _roles(text):
-    return Counter((frozenset(targets), sources, kind) for targets, sources, kind in _recommendations(text))
-
-
 def _consistent(observed, claims):
-    # Some transfer verbs leave copying versus moving unspecified.
-    # Match the unambiguous actions first, preserving multiplicity.
-    unmatched = claims - observed
-    for (targets, sources, kind), count in (observed - claims).items():
-        if kind != "transfer":
-            return False
-        for _ in range(count):
-            key = (targets, sources, "copy")
-            if not unmatched[key]:
-                key = (targets, sources, "move")
-            if not unmatched[key]:
-                return False
-            unmatched[key] -= 1
-    return not +unmatched
+    """Match one claim to each recommendation, independent of wire order."""
+    if len(observed) != len(claims):
+        return False
+    # A name only in a quote, comparison or negative may be mentioned at
+    # block level. A name from another action cannot supply a missing topic.
+    local_names = set().union(*(names for _, names in observed))
+    options = []
+    for (targets, sources, kind), names in observed:
+        kinds = {"copy", "move"} if kind == "transfer" else (
+            {"publish", "promote"} if kind == "publish" else {kind}
+        )
+        options.append([
+            i for i, item in enumerate(claims)
+            if item.action in kinds and set(item.target_channels) == targets
+            and set(item.source_channels) == sources
+            and set(item.mentioned_channels) & local_names <= names
+        ])
+
+    # At most 24 claims. Reassign an ambiguous transfer when another
+    # action needs its exact declaration. Never consume a claim twice.
+    owner = {}
+
+    def match(index, seen):
+        for i in options[index]:
+            if i not in seen:
+                seen.add(i)
+                if i not in owner or match(owner[i], seen):
+                    owner[i] = index
+                    return True
+        return False
+
+    return all(match(index, set()) for index in range(len(options)))
 
 
 def valid_publications(prose, actions, scope):
     """Treat structured targets and independently reconstructed text as two vetoes."""
-    allowed = channel_names(scope)
+    allowed = _allowed_channels(scope)
     declared = [[] for _ in prose]
     for item in actions:
         index = item.block_index
@@ -429,6 +568,8 @@ def valid_publications(prose, actions, scope):
         sources = frozenset(item.source_channels)
         mentions = set(item.mentioned_channels)
         if not targets <= allowed or not (targets | sources | mentions) <= channel_names(text):
+            return False
+        if targets & sources or mentions & (targets | sources):
             return False
         if sources and item.action not in {"copy", "move", "crosspost"}:
             return False
@@ -440,19 +581,12 @@ def valid_publications(prose, actions, scope):
     for text, items in zip(prose, declared, strict=True):
         if not text:
             continue
-        observed = _roles(text)
-        # Promotion and publication can use the same verb. Transfers,
-        # scheduling and individual action boundaries carry distinct claims.
-        claims = Counter(
-            (frozenset(item.target_channels), frozenset(item.source_channels),
-             "publish" if item.action == "promote" else item.action)
-            for item in items
-        )
-        if not _consistent(observed, claims):
+        observed = list(_recommendations(text))
+        if not _consistent(observed, items):
             return False
-        verified.update(observed)
+        verified.update(key for key, _ in observed)
 
     # A split imperative may be invisible in both individual blocks. Require
     # every recovered destination to have an authorized declaration as well.
     combined = "\n".join(text or "." for text in prose)
-    return _roles(combined) <= verified
+    return Counter(key for key, _ in _recommendations(combined)) <= verified
