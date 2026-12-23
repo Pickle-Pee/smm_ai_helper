@@ -137,3 +137,17 @@ def test_review_nested_actions(text, claims, blocked):
 ])
 def test_review_nominal_campaign_and_polarity(text, claims, blocked):
     check([text], claims, blocked)
+
+
+@pytest.mark.parametrize("text,blocked", [
+    ("ВК: соберите заявки на дегустацию.", True),
+    ("ВК — пригласите клиентов на дегустацию.", True),
+    ("Для сбора заявок выберите ВК.", True),
+    ("Канал для сбора заявок — ВК. Соберите там заявки.", True),
+    ("Для сбора заявок — ВК.", True),
+    ("Канал для сбора заявок — ВК. Не собирайте там заявки.", False),
+    ("ВК — источник данных. Сравните с Telegram.", False),
+    ("ВК: не приглашайте клиентов.", False),
+])
+def test_channel_headings(text, blocked):
+    check([text], [], blocked)

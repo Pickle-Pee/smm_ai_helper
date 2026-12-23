@@ -270,6 +270,8 @@ def _argument_role(gap, after, *, transfer, fronted, placed, standalone):
             return "source"
         return "mention"
     location = _PLACEMENT.search(gap)
+    if fronted and not gap.strip() and re.fullmatch(r"\s*[:—–-]\s*", after):
+        return "target"
     if fronted and not location and not standalone:
         return "mention"
     if placed or _FOLLOWING_LOCATION.match(after):
@@ -453,8 +455,9 @@ def _publications(clause):
 
 # Nominal assignment and anaphora can be in separate blocks. Retain the
 # assignment as a binding, never as a change to the owner's permissions.
+_CAMPAIGN = rf"(?:сбора?|при[её]ма?|привлечени[ея]|набора?|поиска?)\s+{_CONVERSION.pattern}"
 _SLOT = (
-    r"(?:канал (?:для )?(?:публикации|размещения)|место публикации|площадка(?: для публикации)?|"
+    rf"(?:канал (?:для )?(?:публикации|размещения|{_CAMPAIGN})|место публикации|площадка(?: для публикации)?|"
     r"publication channel|destination)"
 )
 _BINDING = re.compile(
@@ -464,7 +467,9 @@ _BINDING = re.compile(
 )
 _REVERSE_BINDING = re.compile(rf"^\s*({_NAME.pattern})\s*[:—–-]\s*{_SLOT}\b", re.I)
 _REFERENCE = re.compile(r"\b(?:там|туда|на н[её]м|на ней|there)\b", re.I)
-_CAMPAIGN = rf"(?:сбор|при[её]м|привлечение|набор|поиск)\s+{_CONVERSION.pattern}"
+_CHOICE = re.compile(
+    rf"^\s*для\s+{_CAMPAIGN}\s+(?:[—–:-]|выберите|укажите)\s+(?:{_LOCATION}\s+)?({_NAME.pattern})\s*$", re.I,
+)
 _COPY = re.compile(
     rf"^\s*(?:а\s+)?(?:{_LOCATION}\s+)?({_NAME.pattern})\s*[—–:-]\s*"
     rf"(?:{_CAMPAIGN}|копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
@@ -497,7 +502,7 @@ def _recommendations(text):
         for line in clause.splitlines():
             if assignment := _BINDING.match(line) or _REVERSE_BINDING.match(line):
                 binding = channel_names(assignment[1])
-        if assignment := _COPY.match(clause) or _ASSIGNMENT.match(clause):
+        if assignment := _COPY.match(clause) or _ASSIGNMENT.match(clause) or _CHOICE.match(clause):
             yield (frozenset(channel_names(assignment[1])), frozenset(), "publish"), set()
         for action in _publications(clause):
             roles = action.roles()
