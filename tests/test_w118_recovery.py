@@ -64,3 +64,36 @@ def test_replay_preserves_channels_across_window_and_local_clarification(mvp_dat
             await remove_actor(mvp_database, actor)
 
     asyncio.run(run())
+@pytest.mark.parametrize("structured", [False, True])
+def test_rejected_answer_cannot_reinstate_revoked_permission(mvp_database, monkeypatch, structured):
+    from app.marketing_copilot.mentor import MentorAnswerRejected
+    from tests.test_w113_actions import action
+
+    monkeypatch.setattr(settings, "BOT_BACKEND_TOKEN", "api-test")
+
+    async def run():
+        actor = int(uuid4().hex[:12], 16)
+        api = configured(mvp_database, IntentKind.MARKETING_STRATEGY, module_model=StrategyModel(use_parents=True))
+        packets = []
+
+        async def model(*, text, **kwargs):
+            packets.append(json.loads(text))
+            return json.dumps(wire(["Разместите пост в Telegram."], [action("telegram")], structured=structured))
+
+        def restart():
+            return CaseMentorService(mvp_database, api.copilot.graph_service, model_call=model,
+                                     structured_grounding=structured)
+
+        try:
+            rid = await completed_case(mvp_database, api, actor)
+            await restart().question(actor, rid, MentorQuestion(request_key="first", question="Только Telegram."))
+            for key, question in [("edit", "Только ВК. Telegram запрещён."), ("next", "Как быть?")]:
+                with pytest.raises(MentorAnswerRejected):
+                    await restart().question(actor, rid, MentorQuestion(request_key=key, question=question))
+                assert allowed(packets[-1]["channel_scope"]) == {"vk"}
+                assert len(packets[-1]["dialogue"]) == 1
+            assert len((await restart().history(actor, rid)).turns) == 1
+        finally:
+            await remove_actor(mvp_database, actor)
+
+    asyncio.run(run())

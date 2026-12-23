@@ -129,11 +129,23 @@ class BrandProfileService:
     ) -> Dict[str, Any]:
         """Overlay non-empty chat facts on top of the stable brand profile."""
         merged = dict(profile_context or {})
-        for key, value in (chat_facts or {}).items():
+        chat_facts = chat_facts or {}
+        product = chat_facts.get("product_description")
+        if (isinstance(product, str) and product.strip() and merged.get("product_description")
+                and product.strip().casefold() != str(merged["product_description"]).strip().casefold()):
+            merged.pop("pricing", None)
+            merged.pop("offer", None)
+        for key, value in chat_facts.items():
             if cls._has_context_value(value):
                 merged[key] = value
         # Empty placeholders inherit the profile. A deliberate withdrawal
         # must also mask the profile on later turns of this conversation.
+        merged.pop("withdrawn_fields", None)
+        withdrawn = chat_facts.get("withdrawn_fields")
+        if isinstance(withdrawn, list):
+            for key in ("audience", "pricing", "offer"):
+                if key in withdrawn:
+                    merged.pop(key, None)
         if merged.pop("channels_withdrawn", False):
             merged["channels"] = []
         return merged

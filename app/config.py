@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     WEB_WORKSPACE_STAGING_PAYLOAD_SHA256: frozenset[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = frozenset()
     # No call or monetary allowance is implied by enabling staging.
     WEB_WORKSPACE_STAGING_INPUT_SHA256: frozenset[StagingInputDigest] = frozenset()
-    # Optional additional ceilings by approved source digest (text, image, microUSD).
+    # Required for dynamic staging. Additional ceilings by approved source digest (text, image, microUSD).
     # No operation can authorize a payload, model or spend on its own.
     WEB_WORKSPACE_STAGING_OPERATION_LIMITS: dict[
         StagingInputDigest, tuple[StagingAllowance, StagingAllowance, StagingAllowance]

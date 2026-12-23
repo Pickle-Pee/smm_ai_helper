@@ -420,11 +420,16 @@ class CaseMentorService:
                 raise CopilotAPIError(404, "not_found")
             return MentorExplanation.model_validate(saved.payload_json["value"])
 
-    async def _history(self, session, run_id, limit=12, *, synthetic_corpus=None):
-        rows = (await session.scalars(select(MarketingArtifact).where(
-            MarketingArtifact.run_id == self.companion_id(run_id),
-            MarketingArtifact.artifact_type == "case_mentor_answer.v1")
-            .order_by(MarketingArtifact.id.desc()).limit(limit))).all()
+    async def _recent_questions(self, session, run_id, limit, *, include_attempts=False):
+        kind = MarketingArtifact.artifact_type == "case_mentor_answer.v1"
+        if include_attempts:
+            kind = kind | (MarketingArtifact.artifact_type == "case_mentor_execution.v1")
+        return (await session.scalars(select(MarketingArtifact).where(
+            MarketingArtifact.run_id == self.companion_id(run_id), kind,
+        ).order_by(MarketingArtifact.id.desc()).limit(limit))).all()
+
+    @staticmethod
+    def _turns(rows, synthetic_corpus=None):
         return [MentorTurn(request_key=row.payload_json["request"]["request_key"],
             question=row.payload_json["request"]["question"],
             answer=MentorAnswer.model_validate(row.payload_json["value"])) for row in reversed(rows)
@@ -437,7 +442,7 @@ class CaseMentorService:
         payload = MarketingArtifact.payload_json
         query = select(payload["request"]["question"].astext).where(
             MarketingArtifact.run_id == self.companion_id(run_id),
-            MarketingArtifact.artifact_type == "case_mentor_answer.v1",
+            MarketingArtifact.artifact_type.in_(["case_mentor_answer.v1", "case_mentor_execution.v1"]),
         ).order_by(MarketingArtifact.id.desc())
         if synthetic_corpus is not None:
             query = query.where(payload["synthetic_corpus"].astext == synthetic_corpus)
@@ -456,7 +461,7 @@ class CaseMentorService:
     async def history(self, actor, run_id, *, limit=50):
         async with self.sessions() as session:
             await self._source(session, actor, run_id)
-            return MentorHistory(run_id=run_id, turns=await self._history(session, run_id, limit))
+            return MentorHistory(run_id=run_id, turns=self._turns(await self._recent_questions(session, run_id, limit)))
 
     async def saved_question(self, session, actor, run_id, request):
         """Read an existing result only. Never acquire a new generation claim."""
@@ -528,7 +533,12 @@ class CaseMentorService:
             active = (companion.state_json or {}).get("active")
             if active and active["expires"] > time.time():
                 return None
-            turns = await self._history(session, run_id, synthetic_corpus=synthetic_corpus)
+            # A rejected or interrupted answer is not dialogue, but the
+            # committed owner request can still revoke a permission.
+            recent = await self._recent_questions(session, run_id, 12, include_attempts=True)
+            has_attempt = any(row.artifact_type == "case_mentor_execution.v1" for row in recent)
+            visible = await self._recent_questions(session, run_id, 12) if has_attempt else recent
+            turns = self._turns(visible, synthetic_corpus)
             feedback = []
             if synthetic_corpus is None:
                 feedback = (await session.scalars(select(MarketingArtifact).where(
@@ -546,7 +556,7 @@ class CaseMentorService:
                 reported_inputs = reported_strategy_inputs(node) if node is not None else []
             else:
                 limits.pop("operating_limits", None)
-            if len(turns) == 12 or synthetic_corpus is not None:
+            if has_attempt or len(turns) == 12 or synthetic_corpus is not None:
                 limits["_resolved_channels"] = await self._earlier_channel_scope(
                     session, run_id, synthetic_corpus, limits.get("channel_scope"), current=request.question,
                 )

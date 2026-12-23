@@ -127,7 +127,7 @@ def test_conditional_exclusion_does_not_change_permissions(conditional):
     ("Telegram исключаем, теперь только YouTube?", {"telegram"}),
     ("Например, единственный канал — ВК.", {"telegram"}),
     ("К Telegram добавьте YouTube?", {"telegram"}),
-    ("Будем работать только в ВК и новой сети.", {"telegram"}),
+    ("Будем работать только в ВК и новой сети.", set()),  # Unknown destination requires clarification.
 ])
 def test_owner_clause_semantics(text, expected):
     from app.marketing_copilot.channel_scope import owner_channel_update, channel_names

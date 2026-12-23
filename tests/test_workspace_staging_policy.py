@@ -149,12 +149,17 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
     monkeypatch.setattr(settings, "REDIS_URL", redis_url)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_MODELS", {"gpt-4o-mini", "gpt-image-2.5-flare"})
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_PAYLOAD_SHA256", frozenset())
+    digest = "a" * 64
+    row = digest + ":"
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", {digest})
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_OPERATION_LIMITS", {digest: (7, 1, 170)})
     posts = []
     calls = 0
 
     async def recheck():
         nonlocal calls
         calls += 1
+        return digest
 
     def send(request):
         posts.append(request)
@@ -174,7 +179,10 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
     async def execute():
         async with Redis.from_url(redis_url, decode_responses=True) as redis:
             try:
-                await redis.hset(key, mapping={"text": 20, "image": 2, "microusd": 170})
+                await redis.hset(key, mapping={
+                    "operations": 1, "text": 20, "image": 2, "microusd": 170,
+                    row+"text": 7, row+"image": 1, row+"microusd": 170,
+                })
                 last = "approved synthetic scenario"
                 with provider_admission(recheck, workspace=True, synthetic=True):
                     for step in ("interpretation", "planning", "generation", "qc", "verification",
@@ -187,7 +195,10 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
                     assert image == b"image"
                     with pytest.raises(policy.StagingProviderDenied, match="exhausted"):
                         await openai_text.chat([{"role": "user", "content": last}], model=reviewed["model"])
-                assert await redis.hgetall(key) == {"text": "13", "image": "1", "microusd": "0"}
+                assert await redis.hgetall(key) == {
+                    "operations": "1", "text": "13", "image": "1", "microusd": "0",
+                    row+"text": "0", row+"image": "0", row+"microusd": "0",
+                }
             finally:
                 await redis.delete(key)
 
@@ -559,3 +570,16 @@ def test_operation_and_wallet_are_charged_together(reviewed, monkeypatch, outcom
                 await db.delete(key)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("synthetic,digest", [(True, None), (True, "a" * 64), (False, "a" * 64)])
+def test_dynamic_staging_requires_both_budgets_even_if_payload_is_approved(reviewed, monkeypatch, synthetic, digest):
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_OPERATION_LIMITS", None)
+    monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", {"a" * 64})
+    monkeypatch.setattr(policy.Redis, "from_url", lambda *a, **kw: pytest.fail("aggregate-only reservation"))
+
+    async def authorize():
+        return digest
+
+    with provider_admission(authorize, workspace=True, synthetic=synthetic), pytest.raises(policy.StagingProviderDenied):
+        asyncio.run(policy.reserve_staging_post(f"{policy.OFFICIAL_BASE}/responses", reviewed, 256))

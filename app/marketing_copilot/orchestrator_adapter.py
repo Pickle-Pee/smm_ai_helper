@@ -194,7 +194,7 @@ class OrchestratorAdapter:
                                                  and explicitly_requests_lead_definition(message)),
         )
         extra_facts = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ()
-        if strategy and (channels := explicit_channel_scope(message)):
+        if strategy and (channels := explicit_channel_scope(message, clarify=True)):
             # An optional owner restriction, never a new required slot or URL role.
             extra_facts += (AuthorizedContextFact("request.strategy.channels", "channel_scope", channels,
                 source="Explicit channel restriction in the current request",
