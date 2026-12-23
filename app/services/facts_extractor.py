@@ -4,8 +4,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from app.channel_preferences import owner_channel_update
 from app.config import settings
-from app.marketing_copilot.channel_scope import owner_channel_update
 from app.llm.openai_text import chat as openai_chat
 from app.prompts.assistant_prompts import FACTS_EXTRACT_SYSTEM_PROMPT
 from app.agents.utils import safe_json_parse
