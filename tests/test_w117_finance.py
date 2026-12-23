@@ -144,3 +144,36 @@ def test_workspace_does_not_skip_unresolved_financial_correction(monkeypatch):
     assert asyncio.run(dialogue.select_dialogue(db, scope)) == []
     query = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
     assert "observed_metrics_incomplete" in query.params.values()
+
+
+@pytest.mark.parametrize("old,edit,repeat,final,expected", [
+    (AOV, "Поправка: 15 заказов.", "Средний чек?", "Поправка: выручка 12000 ₽.", "12000/15 = 800 ₽"),
+    (AOV, "Поправка: 15 заказов.", "Средний чек?", "Средний чек?", "30000/15 = 2000 ₽"),
+    ("CAC: расходы на привлечение 5000 ₽, 10 новых клиентов.", "Поправка: 20 новых клиентов.",
+     "А CAC?", "Уточняю. Расходы на привлечение 7000 ₽.", "7000/20 = 350 ₽"),
+    ("30 заявок при расходах 6000 ₽.", "Исправление: 40 заявок.", "CPL?", "CPL?", "6000/40 = 150 ₽"),
+])
+def test_repeat_after_correction_keeps_corrected_totals(old, edit, repeat, final, expected):
+    assert "=" in chat(edit, turns(old))
+    assert "=" in chat(repeat, turns(old, edit))
+    assert expected in chat(final, turns(old, edit, repeat))
+
+
+def test_standalone_pair_then_full_replacement():
+    old = "30000 ₽ выручки, 20 заказов."
+    edit = "Поправка: выручка 12000 ₽, 15 заказов."
+    assert "12000/15 = 800 ₽" in LeadFunnelCalculator().calculate_message(edit, previous=old).rows[0][1]
+    assert "12000/15 = 800 ₽" in chat("Средний чек?", turns(old, edit))
+
+
+@pytest.mark.parametrize("old,edit", [
+    ("30000 ₽ выручки, 20 заказов.", "Поправка: 15 заказов, 10 заказов."),
+    (RATE, "Поправка: 110 заявок и 10 продаж. Нет, заявок было 150."),
+    (RATE, "Уточняю. Конверсия: 10 продаж из 110 заявок. На самом деле 150."),
+    (RATE, "Уточняю. Конверсия: 100 заявок и 10 продаж. Заявок было 200."),
+    ("Посчитай стоимость заявки: расход 1000 ₽, 5 заявок.", "Уточняю. 1000 ₽, 4 заявки."),
+])
+def test_unresolved_amendments_are_observations_needed(old, edit):
+    with pytest.raises(ObservationsNeeded):
+        LeadFunnelCalculator().calculate_message(edit, previous=old)
+    assert "=" not in chat(edit, turns(old))

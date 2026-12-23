@@ -5,8 +5,10 @@ from .business_quantity import currency_mentions
 from .financial_metrics import (
     _METRICS, _NON_CALCULATION, _OPERAND, asks_for_observations, standalone_question,
 )
+from .observation_periods import _DURATION
 from .observed_metrics import (
-    ObservationsNeeded, _CORRECTION, _MONEY, _PAYMENT, _RATIO, _STAGE, _stage_key,
+    ObservationsNeeded, _CORRECTION, _DATE_RANGE, _DIVISION, _MONEY, _NAMED_MONTH,
+    _PAYMENT, _PRECISION, _RATIO, _STAGE, _YEAR, _stage_key,
 )
 
 
@@ -15,8 +17,8 @@ from .observed_metrics import (
 _FIELD = re.compile(rf"{_OPERAND.pattern}|(?P<stage>{_STAGE.pattern})|(?P<money>{_MONEY.pattern})", re.I)
 _MEASURE = re.compile(
     rf"\b(?:cpl|cpc|конверси\w*|conversion|{'|'.join(_METRICS.values())})\b", re.I)
-_LINK = re.compile(r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|како[йв]|какая|какова|calculate|и|из них|из|and|out of)\b", re.I)
-_REPEAT = re.compile(r"(?:а )?(?:посчитай |рассчитай )?(cpl|cpc|конверсия|conversion)\s*\?", re.I)
+_LINK = re.compile(r"\b(?:посчитай(?:те)?|рассчитай(?:те)?|како[йв]|какая|какова|calculate|при|и|из них|из|and|out of)\b", re.I)
+_REPEAT = re.compile(rf"(?:а )?(?:посчитай |рассчитай )?({_MEASURE.pattern})\s*\?", re.I)
 
 
 def _role(field):
@@ -43,8 +45,15 @@ def revised_question(message, previous):
     """A complete restatement starts fresh. A partial edit must replace one known total."""
     if previous and len(previous.encode("utf-8")) >= 597:
         previous = None  # The accepted Workspace excerpt may have been truncated.
+    if previous:
+        previous = standalone_question(previous) or previous
     if previous and (match := _REPEAT.fullmatch(message.strip())):
-        if (metric := _measure(previous)) and metric[0].casefold() == match[1].casefold():
+        try:
+            metric = _measure(previous)
+        except ObservationsNeeded:
+            # The financial follow-up path also handles fully scoped periods.
+            return message
+        if metric and metric[0].casefold() == match[1].casefold():
             return previous
     marker = _CORRECTION.match(message.lstrip())
     if not marker:
@@ -52,6 +61,14 @@ def revised_question(message, previous):
     current = message.lstrip()[marker.end():].strip()
     if standalone := standalone_question(current):
         return standalone
+    if _STAGE.search(current) or _RATIO.search(current) or _PAYMENT.search(current):
+        # A later unbound number may retract a previous count. Ordinary
+        # stage-link validation alone cannot see text after the final stage.
+        remainder = current
+        for pattern in (_RATIO, _FIELD, _PAYMENT, _DATE_RANGE, _NAMED_MONTH, _YEAR, _DURATION, _PRECISION, _DIVISION):
+            remainder = pattern.sub(" ", remainder)
+        if re.search(r"\d", remainder):
+            raise ObservationsNeeded("financial_scope")
     if not previous or not asks_for_observations(previous):
         return current
     edits = list(_FIELD.finditer(current))
@@ -62,7 +79,6 @@ def revised_question(message, previous):
         return current
     if len(edits) != 1:
         raise ObservationsNeeded("financial_scope")
-    previous = standalone_question(previous) or previous
     target = _measure(current)
     original = _measure(previous)
     fields = list(_FIELD.finditer(previous))
