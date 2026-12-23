@@ -191,3 +191,21 @@ def test_verbal_retraction_does_not_need_a_second_number(suffix):
     with pytest.raises(ObservationsNeeded):
         LeadFunnelCalculator().calculate_message(edit, previous=RATE)
     assert "=" not in chat(edit, turns(RATE))
+
+
+@pytest.mark.parametrize("retraction", [
+    "Продаж не было.", "На самом деле продаж нет.", "Не было заявок.", "Все продажи отменены.",
+])
+def test_retraction_without_marker_invalidates_inline_and_prior_counts(retraction):
+    from app.marketing_tools.observed_metrics import observed_metrics
+
+    for text, history in ((RATE + " " + retraction, []), (retraction, turns(RATE))):
+        assert "=" not in chat(text, history)
+    with pytest.raises(ObservationsNeeded):
+        observed_metrics(RATE + " " + retraction)
+    assert "=" not in chat("Конверсия?", turns(RATE, retraction))
+
+
+def test_unrelated_absence_is_not_a_stage_retraction():
+    assert "12/100 × 100 = 12%" in chat(RATE + " Про конкурентов данных нет.")
+    assert _local_calculation("Напиши пост о том, что заявок нет.", turns(RATE)) is None

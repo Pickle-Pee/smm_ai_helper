@@ -31,6 +31,10 @@ _UNITS = {
     "покупки": r"покуп(?:ка|ки|ок|ку)|purchases?", "заказы": r"заказ(?:а|ов|ы)?|orders?", "клики": r"клик\w*|clicks?",
 }
 _UNIT = "|".join(_UNITS.values())
+_EVENT = rf"(?:{_UNIT}|оплат(?:а|ы)?|payments?)"
+_ABSENT = r"(?:нет|не\s+(?:был[оаи]?|состоял\w*|произошл\w*)|отмен[её]н\w*)"
+_RETRACTED_STAGE = re.compile(
+    rf"\b(?:{_EVENT}\s+{_ABSENT}|{_ABSENT}\s+(?:ни одной\s+)?{_EVENT})\b", re.I)
 _STAGE = re.compile(
     _START + rf"({_COUNT})\s+(?:состоявшихся\s+)?({_UNIT})\b"
     rf"|\b({_UNIT})\s*[:=]?\s*({_COUNT})(?![\w-]|[., ][0-9])", re.I)
@@ -439,7 +443,8 @@ def _observed_metrics(message):
     # A standalone absence of market research does not qualify the
     # owner's counts. Preserve every mixed or unscoped missing-data warning.
     basis = _EXTERNAL_GAP.sub(" ", text)
-    if _CORRECTION.search(text) or _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
+    # Verbal retractions can follow the last count, outside the stage links.
+    if _RETRACTED_STAGE.search(basis) or _CORRECTION.search(text) or _AMBIGUOUS.search(_DATE_RANGE.sub(" ", text)) or (
         _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
     ):
         raise ObservationsNeeded("cohort_counts")

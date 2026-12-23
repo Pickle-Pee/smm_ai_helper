@@ -148,6 +148,10 @@ def test_review_nominal_campaign_and_polarity(text, claims, blocked):
     ("Канал для сбора заявок — ВК. Не собирайте там заявки.", False),
     ("ВК — источник данных. Сравните с Telegram.", False),
     ("ВК: не приглашайте клиентов.", False),
+    ("Рекомендуем ВК для сбора заявок.", True),
+    ("Не рекомендуем ВК для сбора заявок.", False),
+    ("Дайте ссылку на запись в ВК.", True),
+    ("Не давайте ссылку на запись в ВК.", False),
 ])
 def test_channel_headings(text, blocked):
     check([text], [], blocked)

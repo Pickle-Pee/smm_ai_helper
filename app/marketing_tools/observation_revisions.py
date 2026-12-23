@@ -8,7 +8,7 @@ from .financial_metrics import (
 from .observation_periods import _DURATION
 from .observed_metrics import (
     ObservationsNeeded, _CORRECTION, _DATE_RANGE, _DIVISION, _EXTERNAL_GAP, _MONEY, _NAMED_MONTH,
-    _PAYMENT, _PRECISION, _RATIO, _STAGE, _YEAR, _stage_key,
+    _PAYMENT, _PRECISION, _RATIO, _RETRACTED_STAGE, _STAGE, _YEAR, _stage_key,
 )
 
 
@@ -38,9 +38,11 @@ def _measure(text):
 
 
 def is_calculation_edit(message, previous):
-    marker = _CORRECTION.match(message.lstrip())
-    if not marker or _NON_CALCULATION.search(message):
+    if _NON_CALCULATION.search(message):
         return False
+    marker = _CORRECTION.match(message.lstrip())
+    if not marker:
+        return bool(previous and _RETRACTED_STAGE.search(message) and asks_for_observations(previous))
     if previous and asks_for_observations(previous):
         return True
     # A rejected correction can leave no usable history. A single labeled

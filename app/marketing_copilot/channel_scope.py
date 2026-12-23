@@ -399,7 +399,10 @@ def _publications(clause):
             managed = re.match(r"(?:вед|вест|созда|откр)", candidate[0], re.I) and any(
                 _MANAGED.search(x) for x in objects
             )
-            if not (media or leads or managed):
+            referral = candidate["light"] and re.search(r"\bссылк\w*\s+(?:на|для)\s+", after, re.I) and (
+                _CONVERSION.search(after)
+            )
+            if not (media or leads or managed or referral):
                 continue
         if actions and candidate[0].lower() in {"post", "schedule"}:
             # "Publish a Telegram post" contains a nominal object, not
@@ -470,6 +473,9 @@ _REFERENCE = re.compile(r"\b(?:там|туда|на н[её]м|на ней|there
 _CHOICE = re.compile(
     rf"^\s*для\s+{_CAMPAIGN}\s+(?:[—–:-]|выберите|укажите)\s+(?:{_LOCATION}\s+)?({_NAME.pattern})\s*$", re.I,
 )
+_RECOMMENDED = re.compile(
+    rf"^\s*(?:рекоменду(?:ю|ем)|совету(?:ю|ем)|выберите)\s+({_NAME.pattern})\s+для\s+{_CAMPAIGN}\s*$", re.I,
+)
 _COPY = re.compile(
     rf"^\s*(?:а\s+)?(?:{_LOCATION}\s+)?({_NAME.pattern})\s*[—–:-]\s*"
     rf"(?:{_CAMPAIGN}|копи[юя]|дубль|репост|анонс|пост|copy)\b", re.I,
@@ -502,7 +508,8 @@ def _recommendations(text):
         for line in clause.splitlines():
             if assignment := _BINDING.match(line) or _REVERSE_BINDING.match(line):
                 binding = channel_names(assignment[1])
-        if assignment := _COPY.match(clause) or _ASSIGNMENT.match(clause) or _CHOICE.match(clause):
+        assignment = _COPY.match(clause) or _ASSIGNMENT.match(clause) or _CHOICE.match(clause) or _RECOMMENDED.match(clause)
+        if assignment:
             yield (frozenset(channel_names(assignment[1])), frozenset(), "publish"), set()
         for action in _publications(clause):
             roles = action.roles()
