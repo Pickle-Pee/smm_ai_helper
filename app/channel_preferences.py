@@ -17,7 +17,7 @@ _CHANNELS = {
     "storefront": r"витрин[аыуе]",
 }
 CHANNEL_NAME = re.compile(r"\b(?:" + "|".join(f"(?P<{key}>{name})" for key, name in _CHANNELS.items()) + r")\b", re.I)
-_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|now)\s+)?"
+_WHEN = r"(?:(?:теперь|сейчас|отныне|далее|впредь|пока|now)\s+)?"
 _CHANNEL_NOUN = r"(?:наш[аи]?\s+)?(?:канал(?:ы)?|площадк[аи])(?: (?:для )?продвижения)?"
 _OWNER = rf"(?:мы\s+{_WHEN})?"
 _OWNER_VERB = (
@@ -39,10 +39,11 @@ _SEPARATOR = re.compile(
 # Only whole owner clauses can alter permissions. In particular a question
 # or an instruction quoted inside a question does not grant access.
 _DENY = re.compile(
-    rf"{_WHEN}{_OWNER}(?:(?:без|отменя(?:ю|ем) разрешение на|забудь(?:те)? (?:про|о)|"
-    r"не (?:будем работать|работаем) (?:с|в|на)|уб(?:ери(?:те)?|ираем|ер[её]м)|удал(?:и(?:те)?|яем)|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
+    rf"{_WHEN}{_OWNER}(?:давайте )?(?:(?:без|отменя(?:ю|ем) разрешение на|забудь(?:те)? (?:про|о)|"
+    r"(?:больше )?не (?:будем (?:работать|публиковать)|работаем|публикуем|размещаем)(?: посты)? (?:с|во?|на)|"
+    r"уб(?:ери(?:те)?|ираем|ер[её]м)|удал(?:и(?:те)?|яем)|исключ(?:и(?:те|ть|м|ть из плана)?|аем)|отказываемся от|(?:больше )?не (?:будем )?использ(?:уй(?:те)?|уем|овать)|"
     r"(?:больше )?нельзя(?: использовать)?|запрещ(?:[её]н[аыо]?|аю|ается)(?: использовать)?|запрещ[её]нный канал|"
-    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из плана)?|"
+    r"(?:все каналы |всё |все )?кроме|исключая|without|except|exclude|do not use)\b\s*:?\s*(?P<names>.+?)(?: из (?:плана|списка))?|"
     rf"(?P<subject>.+?)\s+{_OWNER}(?:запрещ[её]н[аы]?|под запретом|(?:больше )?нельзя(?: использовать)?|"
     r"использовать (?:больше )?нельзя|(?:больше )?не (?:наш канал|нужен)|ничего не публикуй(?:те)?|"
     r"убираем|убери(?:те)?|использовать (?:больше )?не будем|исключите|исключаем|исключ[её]н[аы]?|(?:больше )?не (?:используем|будем использовать)|не использовать|is forbidden))",
@@ -62,7 +63,7 @@ _BOTH = re.compile(
     rf"{_WHEN}(?:(?:используем|оставляем|бер[её]м|работаем в|работаем на)\s+)?"
     r"(?:оба канала|обе площадки|обоих каналах|обеих площадках)(?:\s*[:—–-]\s*(?P<items>.+))?", re.I,
 )
-_MORE = r"(?:(?:также|ещ[её]|дополнительно|тоже)\s+)?(?:и\s+)?"
+_MORE = r"(?:(?:также|ещ[её]|дополнительно|одновременно|тоже)\s+)?(?:и\s+)?"
 _ADD_VERB = (
     r"(?:добав(?:ь(?:те)?|ляем|им)|подключ(?:и(?:те)?|аем|им)|включ(?:и(?:те)?|аем|им)|"
     r"разреша(?:ю|ем)(?: добавить)?|верн(?:и(?:те)?|[её]м)|возвращаем)"
@@ -73,9 +74,14 @@ _ADD = re.compile(
 )
 _SUFFIX = re.compile(rf"{_WHEN}(?P<items>.+?)\s*(?:[—–-]|это)?\s*{_SINGLE}", re.I)
 _EXCLUSIVE = re.compile(rf"{_WHEN}{_OWNER_VERB}\s+(?P<items>.+?)(?:,?\s+и?)\s*больше ничего", re.I)
+_TRANSITION = r"(?:переходим|перейд[её]м|переключаемся)"
 _SWITCH = re.compile(
-    rf"{_WHEN}{_OWNER}(?:(?:переходим|перейд[её]м|переключаемся)(?:\s+с(?:о)?\s+(?P<source>.+?))?|"
+    rf"{_WHEN}{_OWNER}(?:{_TRANSITION}(?:\s+(?:со?|из)\s+(?P<source>.+?))?|"
+    rf"(?:со?|из)\s+(?P<front>.+?)\s+{_OWNER}{_TRANSITION}|"
     r"(?:замен(?:и(?:те)?|яем|им)|меняем)\s+(?P<old>.+?))\s+(?:только\s+)?(?:на|в|во)\s+(?P<items>.+)", re.I,
+)
+_INSTEAD = re.compile(
+    rf"{_WHEN}вместо\s+(?P<source>\S+)\s*[—–-]?\s+{_WHEN}(?:только\s+)?(?P<items>.+)", re.I,
 )
 _INVERTED = re.compile(rf"{_WHEN}(?:на|во?)\s+(?P<items>.+?)\s+(?:переходим|перейд[её]м)", re.I)
 _CONTRAST = re.compile(rf"{_WHEN}не\s+(?P<old>.+?),?\s+а\s+(?P<items>.+)", re.I)
@@ -88,6 +94,11 @@ _NON_OWNER = re.compile(
     r"\b(?:если|например|пример|цитата|допустим|предположим|представим|гипотеза|"
     r"раньше|ранее|в прошлом|использовали|работали|обсуждали|у конкурента|у конкурентов|for example|what if|suppose)\b", re.I,
 )
+_OTHER_ACTOR = re.compile(
+    r"\b(?:работа(?:ет|ют)|использу(?:ет|ют)|публику(?:ет|ют)|продвига(?:ется|ются))\s+"
+    r"(?:только|исключительно)\b", re.I,
+)
+_ALTERNATIVE = re.compile(r"\b(?:или|or)\b", re.I)
 _JOIN = re.compile(r"(?:,\s*|\s+(?:и|но|а)\s+)", re.I)
 _PREFIX = re.compile(r"^(?:(?:и|а|но|затем|при этом|одновременно)\s+)+", re.I)
 
@@ -111,13 +122,16 @@ def _choice(items, *, count=None, original=""):
     if not _names_only(items):
         return None
     names = frozenset(channel_names(items))
-    if (count and len(names) != count) or re.search(r"\b(?:или|or)\b", items, re.I):
+    if (count and len(names) != count) or _ALTERNATIVE.search(items):
         return _CLARIFY
     return _Change("replace", names, original=original)
 
 
 def _clause(text):
     """Recognize a complete owner directive without consulting history."""
+    if _ALTERNATIVE.search(text) and CHANNEL_NAME.search(text) and (
+            _ADD.fullmatch(text) or _DENY.fullmatch(text) or _REFUSE.fullmatch(text)):
+        return _CLARIFY
     if _CLEAR.fullmatch(text):
         return _CLARIFY
     if match := _BOTH.fullmatch(text):
@@ -136,11 +150,13 @@ def _clause(text):
     if match := _CONTRAST.fullmatch(text):
         if _names_only(match["old"]):
             return _choice(match["items"])
-    if match := _SWITCH.fullmatch(text):
-        source = match["source"] or match["old"]
+    if match := _SWITCH.fullmatch(text) or _INSTEAD.fullmatch(text):
+        source = match["source"] or match.groupdict().get("front") or match.groupdict().get("old")
         if not source or _names_only(source):
             choice = _choice(match["items"])
             if choice and choice.kind == "replace":
+                if source and channel_names(source) & choice.names:
+                    return _CLARIFY
                 return _Change("switch", choice.names)
             return choice
     if match := _DENY.fullmatch(text):
@@ -164,6 +180,8 @@ _DIRECTIVE = re.compile(
 
 def _sentence(text):
     text = _PREFIX.sub("", " ".join(text.split()))
+    if not text.endswith("?"):
+        text = re.sub(r",\s+как у конкурент(?:а|ов)[.!]?$", "", text, flags=re.I)
     if _NON_OWNER.search(text) and not re.search(r"\b(?:если|допустим|предположим)\b", text, re.I):
         text = re.split(r",\s*(?:(?:а|но)\s+)?(?=(?:теперь|сейчас|мы|нам)\b)", text, flags=re.I)[-1]
     if not text or _NON_OWNER.search(text):
@@ -198,6 +216,9 @@ def _sentence(text):
                 start = end + 1
                 break
         else:
+            if _OTHER_ACTOR.search(part) or re.search(r"\bне (?:исключ|запрещ)\w*\b", part, re.I):
+                start += 1
+                continue
             if changes or (_DIRECTIVE.search(part) and CHANNEL_NAME.search(part)):
                 return [_CLARIFY]
             start += 1
@@ -256,7 +277,8 @@ def _apply(scope, changes, pair=frozenset()):
     selected = next(iter(replacements), old)
     if any(not op.base <= selected for op in changes) or added & removed:
         return _UNRESOLVED
-    if replacements and (selected & removed or (added - selected and any(op.kind == "replace" for op in changes))):
+    exclusive = any(op.kind == "replace" for op in changes)
+    if replacements and (selected & removed or (exclusive and added - selected)):
         return _UNRESOLVED
     if not replacements and not scope:
         # Without a prior allow-list, an exclusion is a deny-list.

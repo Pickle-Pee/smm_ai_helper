@@ -176,9 +176,12 @@ async def extract_facts(
         external += "\n" + json.dumps(url_insights["manual_instagram_insights"], ensure_ascii=False).casefold()
     # Withdrawals are explicit owner actions. A missing model field is
     # never sufficient. Keep the mask local to this conversation.
-    withdrawn = set(base.get("withdrawn_fields", []))
-    cancellation = re.search(r"\b(?:отменяю|отменяем|забудь(?:те)?|убери(?:те)?) "
-                 r"(?:(?:ранее|указанную|прежнюю|целевую|нашу) )*аудиторию\b", statements)
+    stored = base.get("withdrawn_fields")
+    withdrawn = {key for key in ("audience", "pricing", "offer") if isinstance(stored, list) and key in stored}
+    cancellation = re.search(
+        r"\b(?:отменяю|отменяем|забудь(?:те)?|убери(?:те)?) "
+        r"(?:(?:ранее|указанную|прежнюю|целевую|нашу) )*аудиторию\b", statements,
+    )
     if cancellation:
         withdrawn.add("audience")
         base["audience"] = None
