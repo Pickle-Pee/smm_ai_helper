@@ -99,3 +99,34 @@ def test_conditional_exclusion_does_not_change_permissions(conditional):
     scope = current_channel_scope(dict(channel_scope="Только Telegram.", dialogue=[],
                                        current_question=f"{conditional}, Telegram исключаем."))
     assert allowed(scope) == {"telegram"}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Только ВК, YouTube, Telegram исключаем.", {"vk", "youtube"}),
+    ("Telegram больше не будем использовать.", set()),
+    ("Будем публиковать только в YouTube.", {"youtube"}),
+    ("Мы будем работать исключительно во ВКонтакте.", {"vk"}),
+    ("Теперь единственный канал — YouTube.", {"youtube"}),
+    ("Наш канал — только ВК.", {"vk"}),
+    ("Telegram исключаем, теперь только YouTube.", {"youtube"}),
+    ("Не используем Telegram, а работаем только в ВК.", {"vk"}),
+    ("Только YouTube, но YouTube под запретом.", set()),
+    ("Только ВК, а теперь только YouTube.", set()),
+    ("Добавим ещё и YouTube.", {"telegram", "youtube"}),
+    ("Включите также ВК.", {"telegram", "vk"}),
+    ("К Telegram добавьте ВКонтакте.", {"telegram", "vk"}),
+    ("К ВК добавьте YouTube.", set()),
+    ("Если будем работать только в ВК, Telegram исключаем.", {"telegram"}),
+    ("Telegram исключаем, теперь только YouTube?", {"telegram"}),
+    ("Например, единственный канал — ВК.", {"telegram"}),
+    ("К Telegram добавьте YouTube?", {"telegram"}),
+    ("Будем работать только в ВК и новой сети.", {"telegram"}),
+])
+def test_owner_clause_semantics(text, expected):
+    from app.marketing_copilot.channel_scope import owner_channel_update, channel_names
+
+    scope = current_channel_scope(dict(channel_scope="Только Telegram.", dialogue=[], current_question=text))
+    assert allowed(scope) == expected
+    change = owner_channel_update(["Telegram"], text)
+    actual = ["Telegram"] if change is None else change
+    assert channel_names(" ".join(actual)) == expected
