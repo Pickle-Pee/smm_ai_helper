@@ -14,12 +14,12 @@ Title = Annotated[str, Field(min_length=1, max_length=200)]
 RequestKey = Annotated[str, Field(pattern=r"^w-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")]
 
 
-RequestState = Literal["pending", "running", "needs_input", "completed", "completed_with_limitations",
+RequestState = Literal["pending", "queued", "running", "needs_input", "completed", "completed_with_limitations",
                        "blocked", "failed", "ambiguous", "expired", "unsupported"]
 StateReason = Literal[
     "receipt_expired", "recovery_window_elapsed", "never_admitted", "provider_busy",
     "provider_budget_exhausted", "provider_journal_unavailable", "provider_spend_unknown",
-    "provider_paused", "provider_refused",
+    "provider_paused", "provider_refused", "cancelled", "context_changed",
 ]
 NextAction = Literal["none", "poll", "resubmit_same_key", "answer_clarification", "start_new_request", "wait_for_author"]
 
@@ -28,7 +28,7 @@ class InFlight(StrictDTO):
     message_id: UUID
     request_key: RequestKey
     revision: int
-    state: Literal["pending", "running"]
+    state: Literal["pending", "queued", "running"]
     started_at: AwareDatetime
 
 

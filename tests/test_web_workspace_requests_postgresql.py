@@ -42,7 +42,7 @@ from tests.test_web_session_http import ORIGIN, client, configured
     "queue_resume", "queue_cancel", "queue_budget", "queue_paused",
 ])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path, request):
-    if kind.startswith("queue_"):
+    if kind.startswith("queue_") or kind == "authenticated_dialogue":
         authority = request.getfixturevalue("runtime")
     url = os.getenv("REDIS_TEST_URL")
     if not url:
@@ -272,6 +272,13 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         request_key = "w-" + identifier[:14] + "7" + identifier[15:]
                         body = {"request_key": request_key, "revision": 1, "message": message, **extra}
                         response = await browser.post(endpoint, json=body)
+                        if authenticated and response.status_code == 202:
+                            from app.services.workspace_queue import WorkspaceWorker
+                            assert response.json()["state"] == "queued"
+                            assert await WorkspaceWorker(mvp_database, app.state.copilot_api).once()
+                            status = await browser.get("/v2/messages/" + response.json()["user_message"]["id"])
+                            if status.json().get("state") != "running":
+                                response = status
                         return response, body
 
                     first, _ = await send(owner, "Как продвигать QA-FIRST с контактом fake@example.com?")
@@ -319,7 +326,14 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                                for item in attempts)
 
                     interpreter.side_effect = intent_model(IntentKind.MARKETING_STRATEGY)
-                    strategy, strategy_body = await send(owner, "Build a marketing strategy", context=CONTEXT)
+                    with monkeypatch.context() as patch:
+                        if authenticated:
+                            # The graph commits before the Workspace receipt. Lose that
+                            # final write, then recover the existing graph without intent replay.
+                            from app.marketing_copilot.api_errors import ProviderUnavailable
+                            patch.setattr(app.state.copilot_api.executions, "finish",
+                                          AsyncMock(side_effect=ProviderUnavailable()))
+                        strategy, strategy_body = await send(owner, "Build a marketing strategy", context=CONTEXT)
                     assert strategy.status_code == 202, strategy.text
                     async with mvp_database() as db:
                         run_id = await db.scalar(select(MarketingRun.run_id).where(

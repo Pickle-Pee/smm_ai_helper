@@ -11,7 +11,7 @@ from app.llm import spend_journal
 from app.llm.provider_admission import ProviderDispatchPaused
 from app.marketing_copilot.api_contracts import BusinessContext, ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
-from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
+from app.models import Job, User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import web_usage
 from app.services import web_workspace as threads
 from app.services import workspace_images as images
@@ -209,10 +209,14 @@ async def prepared(db, uid, thread_id, body, reader):
     if synthetic:
         generation_context[SYNTHETIC_PROVENANCE] = synthetic_record(message, saved_scope, generation_context)
     message.generation_context = generation_context
+    queued = settings.authenticated_dialogue_enabled() and body.image is None
+    if queued:
+        from app.services.workspace_queue import enqueue
+        await enqueue(db, message, scope)
     if thread.title is None:
         thread.title = "Редактирование документа" if editing else " ".join(body.message.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)
-    return message.id, context_of(message, dialogue=dialogue), payload
+    return message.id, None if queued else context_of(message, dialogue=dialogue), payload
 
 
 def context_of(message, *, dialogue=None):
@@ -227,7 +231,7 @@ def context_of(message, *, dialogue=None):
 
 
 def author_action(outcome, caller_is_author, current):
-    if outcome.state == "running":
+    if outcome.state in {"queued", "running"}:
         return "poll"
     if not current:
         return "none"
@@ -236,7 +240,7 @@ def author_action(outcome, caller_is_author, current):
     if outcome.state == "needs_input":
         return "answer_clarification" if caller_is_author else "wait_for_author"
     # A missing receipt or failed continuation can follow paid work.
-    if caller_is_author and (outcome.rejected or outcome.reason == "never_admitted"):
+    if caller_is_author and (outcome.rejected or outcome.reason in {"never_admitted", "cancelled"}):
         return "start_new_request"
     return "none"
 
@@ -286,9 +290,19 @@ async def resolve_key(db, uid, thread_id, key):
     return message_id
 
 
+async def started_at(db, message, outcome):
+    if outcome.state == "running" and (message.generation_context or {}).get("queue_v1"):
+        job = await db.get(Job, message.id.hex)
+        if job and job.started_at:
+            return job.started_at
+    return message.created_at
+
+
 async def execution_result(db, uid, message_id, reader, *, result_only=False):
     message = await request_message(db, message_id)
     thread, _, _ = await lock_thread(db, uid, message.thread_id)
+    # A worker or cancellation may have committed while this reader waited.
+    await db.refresh(message)
     outcome = await results.inspect(db, message, uid, reader, project=True)
     author = threads.author_view(await db.get(User, message.author_id), uid)
     if result_only:
@@ -308,7 +322,7 @@ async def execution_result(db, uid, message_id, reader, *, result_only=False):
     timeout = settings.WORKFLOW_TIMEOUT_SECONDS if message.input_json.get("image") is not None else settings.GRAPH_TIMEOUT_SECONDS
     return dto.MessageResult(thread_id=thread.id, project_id=thread.project_id, state=outcome.state,
         next_action=action, poll_after_ms=2000 if action == "poll" else None,
-        running_overdue=(outcome.state == "running" and datetime.now(timezone.utc) - message.created_at >
+        running_overdue=(outcome.state == "running" and datetime.now(timezone.utc) - await started_at(db, message, outcome) >
                          timedelta(seconds=timeout + 30)),
         user_message=user, live_run=outcome.live,
         assistant_message=results.assistant_message(outcome.snapshot, message, user.author) if outcome.snapshot else None)
@@ -321,7 +335,7 @@ async def thread_view(db, uid, thread, author, access, reader=None, *, materiali
         outcome = await results.inspect(db, message, uid, reader, project=materialize)
         if outcome.state in results.ACTIVE:
             pointer = dto.InFlight(message_id=message.id, request_key=message.request_key, revision=message.revision,
-                                   state=outcome.state, started_at=message.created_at)
+                                   state=outcome.state, started_at=await started_at(db, message, outcome))
     row = (thread, author, await results.last_seq(db, thread.id))
     base = threads.summary(row, uid)
     if await db.scalar(select(WorkspaceTelegramOrigin.id).where(WorkspaceTelegramOrigin.thread_id == thread.id)):
@@ -429,9 +443,14 @@ async def cancel_pending(db, uid, message_id, reader):
     saved = message.generation_context or {}
     if "delegation" in saved.get("scope", {}) or message.input_json.get("image") is not None:
         raise WebFailure(409, "request_conflict")
-    if (await results.inspect(db, message, uid)).state != "pending":
+    state = (await results.inspect(db, message, uid)).state
+    if state == "queued":
+        from app.services.workspace_queue import cancel
+        await cancel(db, message)
+    elif state == "pending":
+        message.generation_context = {**saved, "aborted": True}
+    else:
         raise WebFailure(409, "request_conflict")
-    message.generation_context = {**saved, "aborted": True}
     await db.flush()
     return await execution_result(db, uid, message_id, reader)
 

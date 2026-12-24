@@ -199,7 +199,7 @@ def test_one_pause_covers_both_active_lanes_and_new_producer_jobs(mvp_database, 
                 fixed.service.claim(fixed.job_id), graph.service.claim(graph.job_id))
             paused = await fixed.control.pause()
             status = await graph.control.status(expected_epoch=paused["epoch"])
-            assert set(status["lanes"]) == {"fixed", "graph", "email"}
+            assert set(status["lanes"]) == {"fixed", "graph", "email", "workspace"}
             assert all(lane["outstanding_attempts"] == lane["active_leases"] == 1
                        for lane in (status["lanes"]["fixed"], status["lanes"]["graph"]))
             assert status["lanes"]["email"]["outstanding_attempts"] == 0

@@ -95,9 +95,9 @@ async def submit(thread_id: UUID, body: dto.SubmitMessage, request: Request, res
         await db.commit()
     result = await requests.execution_result(db, uid, message_id, api.reader)
     await db.commit()
-    if result.state in {"running", "pending"}:
+    if result.state in {"queued", "running", "pending"}:
         response.status_code = 202
-    if result.state == "pending":
+    if result.state in {"pending", "queued"}:
         response.headers["Retry-After"] = "2"
     return result
 

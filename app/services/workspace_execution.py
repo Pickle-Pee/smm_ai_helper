@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.llm.provider_admission import provider_admission
-from app.llm.spend_journal import runtime_identity
+from app.llm.spend_journal import QueuedIdentity, runtime_identity
 from app.llm.staging_policy import live_staging_enabled, payload_digest
 from app.llm.usage_observer import observe_usage
 from app.services.web_usage import require_paid_dispatch, workspace_usage_hooks
@@ -198,7 +198,7 @@ def require_dialogue_mode(message):
         raise WorkspaceAccessChanged()
 
 
-async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False, question=None):
+async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False, question=None, token=None):
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
         scope = parse_scope(scope)
@@ -221,7 +221,12 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None,
                         raise WorkspaceAccessChanged()
             if mentor:
                 return None  # The separate question claim owns this operation.
-            return await _workspace_identity(db, scope, message)
+            identity = await _workspace_identity(db, scope, message)
+            if saved.get("queue_v1"):
+                from app.services.workspace_queue import validate_snapshot
+                await validate_snapshot(db, message, scope, dispatch=True, token=token, graph=context is None)
+                return QueuedIdentity(*identity)
+            return identity
         if (saved.get("scope") != scope.model_dump(mode="json")
                 or not has_synthetic_record(message, mentor=mentor)
                 or saved.get("brand") != brand_fields(brand)
@@ -254,10 +259,10 @@ def usage_authority(scope):
 
 
 @contextmanager
-def workspace_provider(sessions, owner_id, scope, *, context=None, mentor=False, question=None):
+def workspace_provider(sessions, owner_id, scope, *, context=None, mentor=False, question=None, token=None):
     synthetic = live_staging_enabled()
     check = partial(_provider_check, sessions, owner_id, scope, synthetic=synthetic, context=context,
-                    mentor=mentor, question=question)
+                    mentor=mentor, question=question, token=token)
     hooks = None
     if settings.WEB_USAGE_ENABLED:
         usage_scope = parse_scope(scope)

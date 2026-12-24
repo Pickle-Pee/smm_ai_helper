@@ -24,6 +24,13 @@ PROJECT_COPILOT_IMPORTS = {
     "app/services/workspace_requests.py": {
         "app.marketing_copilot.api_contracts.BusinessContext", "app.marketing_copilot.api_contracts.ExecuteRequest",
         "app.marketing_copilot.api_errors.CopilotAPIError"},
+    # Only the durable Workspace lane composes the existing application service.
+    # No public HTTP ingress or graph executor in the worker entrypoint.
+    "app/services/workspace_queue.py": {
+        "app.marketing_copilot.api_errors.CopilotAPIError",
+        "app.marketing_copilot.execution_store.ExecutionStore",
+        "app.marketing_copilot.execution_store.WORKSPACE_RECEIPT",
+        "app.marketing_copilot.production.build_production_copilot_api"},
     "app/services/workspace_results.py": {
         "app.marketing_copilot.api_contracts.RunResponse", "app.marketing_copilot.execution_store.RESPONSE",
         "app.marketing_copilot.execution_store.WORKSPACE_RECEIPT", "app.marketing_copilot.execution_store.ExecutionStore",
