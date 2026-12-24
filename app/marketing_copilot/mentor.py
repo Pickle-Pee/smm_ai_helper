@@ -32,7 +32,7 @@ from app.llm.staging_policy import StagingBudgetExhausted, live_staging_enabled
 from app.services.web_usage import UsageDenied
 from app.services.workspace_execution import (
     SCOPE_KEY, WorkspaceAccessChanged, WorkspaceScope, build_execution_context, require_scope, synthetic_corpus_version,
-    synthetic_input_digest, workspace_provider,
+    require_dialogue_mode, synthetic_input_digest, workspace_provider,
 )
 from app.orchestration_runtime.errors import RuntimeContractError
 from .api_errors import CopilotAPIError, ProviderUnavailable
@@ -517,7 +517,8 @@ class CaseMentorService:
                     return None
                 return self._saved_outcome(saved, run_id, request.question)
             if isinstance(actor, WorkspaceScope):
-                await require_scope(session, actor.owner_id, actor)
+                message, _ = await require_scope(session, actor.owner_id, actor)
+                require_dialogue_mode(message)
                 context = await build_execution_context(session, actor.owner_id, actor.message_id)
                 reference, brand_fields = None, context.brand
                 await session.execute(select(User.id).where(User.id == actor.owner_id).with_for_update())

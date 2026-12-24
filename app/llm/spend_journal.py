@@ -13,9 +13,10 @@ import time
 
 from app.config import settings
 from app.llm.provider_admission import (
+    ProviderBudgetExhausted, ProviderBusy, ProviderJournalUnavailable, ProviderSpendUnknown,
     ProviderDispatchPaused, RuntimeIdentity, check_provider_admission, has_native_admission, has_workspace_admission,
 )
-from app.llm.provider_retry import ambiguous_response
+from app.llm.provider_retry import confirmed_refusal
 from app.llm.telemetry import correlation_fields
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -24,7 +25,7 @@ _PENDING = {"reserved", "dispatching", "unknown"}
 _PROTOCOL = 1
 _runtime = ContextVar("runtime_spend", default=None)
 _POLICIES = {"workspace", "telegram", "image", "mentor", "graph", "discussion"}
-_WAIT_SECONDS = 10
+_WAIT_SECONDS = 150
 
 
 class _Busy(Exception):
@@ -183,7 +184,10 @@ def _transaction(auth, transition, *args):
         with closing(sqlite3.connect(Path(auth.path).as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            plan, calls = _load(db, auth)
+            try:
+                plan, calls = _load(db, auth)
+            except ProviderDispatchPaused:
+                raise ProviderJournalUnavailable("Independent spend record unverified") from None
             event = transition(plan, calls, *args)
             if event is not None:
                 db.execute("INSERT INTO events(entry) VALUES (?)", (json.dumps(event, sort_keys=True),))
@@ -191,16 +195,39 @@ def _transaction(auth, transition, *args):
                 db.commit()
             return calls
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
-        raise ProviderDispatchPaused("Independent spend record unconfirmed") from None
+        raise ProviderJournalUnavailable("Independent spend record unconfirmed") from None
 
 
 def inspect(auth):
     return _transaction(auth, lambda plan, calls: None)
 
 
-def _within(limit, rows, kind, amount):
-    _require(sum(row["kind"] == kind for row in rows) < limit[0 if kind == "text" else 1])
-    _require(sum(row["maximum"] for row in rows) + amount <= limit[2])
+async def slot_busy():
+    """Advisory Web preclaim check. Never a dispatch permit or a release."""
+    if not settings.PROVIDER_JOURNAL_PATH or settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING:
+        return False
+
+    def probe(plan, calls):
+        if "policies" in plan and any(r["state"] in {"reserved", "dispatching"} for r in calls.values()):
+            raise _Busy()
+
+    auth = Authority(settings.PROVIDER_JOURNAL_PATH, settings.PROVIDER_JOURNAL_PIN,
+                     settings.PROVIDER_RECOVERY_EPOCH)
+    try:
+        await asyncio.to_thread(_transaction, auth, probe)
+    except _Busy:
+        return True
+    except ProviderDispatchPaused:
+        # Keep the actual authorization decision in the transport. Local
+        # operations with no provider call may still be available.
+        pass
+    return False
+
+
+def _within(limit, rows, kind, amount, count=1):
+    if (sum(row["kind"] == kind for row in rows) + count > limit[0 if kind == "text" else 1]
+            or sum(row["maximum"] for row in rows) + amount > limit[2]):
+        raise ProviderBudgetExhausted("Independent spend limit exhausted")
 
 
 def _reserve(plan, calls, entry):
@@ -221,15 +248,15 @@ def _reserve(plan, calls, entry):
             cost = rule["stages"][name][3] + sum(slot[3] for slot in slots)
             prior = [r for r in calls.values() if r["operation"] == op]
             for limits, rows in ((rule["limit"], prior), (plan["total"], calls.values())):
-                _require(sum(r["kind"] == "image" for r in rows) + images <= limits[1])
-                _require(sum(r["maximum"] for r in rows) + cost <= limits[2])
+                _within(limits, rows, "image", cost, images)
         if "variant" in entry:
             entry["stage"] = name = entry.pop("variant")
         for row in calls.values():
             if row["operation"] == op:
                 _require((row["policy"], row["binding"]) == (policy, binding))
             if row["state"] in _PENDING:
-                _require(row["state"] != "unknown" and row["operation"] != op)
+                if row["state"] == "unknown" or row["operation"] == op:
+                    raise ProviderSpendUnknown("Unresolved independent spend")
                 raise _Busy()
     else:
         _require(not any(r["state"] in _PENDING for r in calls.values()))
@@ -323,20 +350,17 @@ class Ticket:
                         for k, bound in (("input_tokens", self.input_limit), ("output_tokens", self.output_limit))
                     ):
                         state = "confirmed"
-            elif response.status_code == 429 and not ambiguous_response(response):
-                try:
-                    error = response.json().get("error")
-                except (ValueError, AttributeError):
-                    error = None
-                if isinstance(error, dict) and error.get("code") == "rate_limit_exceeded":
-                    state = "refused"
+            elif confirmed_refusal(response):
+                state = "refused"
         await asyncio.to_thread(_transaction, self.authority, _advance, self.call, state, receipt)
 
 
 async def standard(call, kind, payload, name):
     from app.llm import monetary_guard
 
-    _require(payload and settings.PROVIDER_JOURNAL_PATH)
+    if not settings.PROVIDER_JOURNAL_PATH:
+        raise ProviderJournalUnavailable("Missing independent spend authority")
+    _require(payload)
     price = monetary_guard._new_reservation(call, kind, payload)
     return await begin(call, kind, payload, name, price.max_microusd, price=price)
 
@@ -364,15 +388,20 @@ async def begin(call, kind, payload, name, maximum, *, source=None, token=None, 
     if continuation is not None:
         entry["template"], entry["parent"] = continuation
     deadline = time.monotonic() + _WAIT_SECONDS
+    interval = 0.05
     while True:
         try:
             await asyncio.to_thread(_transaction, auth, _reserve, entry.copy())
             break
         except _Busy:
             # Retry only an uncommitted reservation. Never displace a pending call.
-            await asyncio.sleep(0.05)
-            _require(time.monotonic() < deadline)
-            await check_provider_admission()
+            await asyncio.sleep(interval)
+            interval = min(0.5, 2 * interval)
+            current = await check_provider_admission()
+            if expected is not None:
+                _require(expected == current)
+            if time.monotonic() >= deadline:
+                raise ProviderBusy("Dispatch slot still occupied") from None
     current = await check_provider_admission()
     if expected is not None:
         _require(expected == current)

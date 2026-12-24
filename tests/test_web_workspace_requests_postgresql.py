@@ -27,6 +27,7 @@ from app.web_security import SESSION
 from app.workflows.queue import GRAPH_WAKEUP_KEY, RedisWakeups
 from tests.postgresql_support import mvp_database
 from tests.test_recovery_read_postgresql import recovery_mode
+from tests.test_dynamic_spend import runtime
 from tests.test_copilot_api_postgresql import CONTEXT
 from tests.test_copilot_application import intent_model
 from tests.test_module_executors import FakeModel, analyzer
@@ -37,9 +38,12 @@ from tests.test_web_session_http import ORIGIN, client, configured
 
 @pytest.mark.parametrize("kind", [
     "direct", "local_after_pause", "module_rejection", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
-    "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
+    "authenticated_dialogue", "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
+    "queue_resume", "queue_cancel", "queue_budget", "queue_paused",
 ])
-def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path):
+def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path, request):
+    if kind.startswith("queue_"):
+        authority = request.getfixturevalue("runtime")
     url = os.getenv("REDIS_TEST_URL")
     if not url:
         pytest.skip("REDIS_TEST_URL is required for the Redis/worker test")
@@ -56,7 +60,13 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     live = kind == "live_graph"
     if live:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
-    if kind in {"dialogue", "rejected", "provider_invalid"}:
+    authenticated = kind == "authenticated_dialogue"
+    if authenticated:
+        kind = "dialogue"
+        monkeypatch.setattr(settings, "WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED", True)
+        monkeypatch.setattr(settings, "PROVIDER_SPEND_GUARD_ENABLED", True)
+        assert not synthetic_dialogue_enabled()
+    elif kind in {"dialogue", "rejected", "provider_invalid"}:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED", True)
         monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://api.openai.com/v1")
         monkeypatch.setattr(settings, "OPENAI_API_KEY", "w2-synthetic-offline")
@@ -230,6 +240,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     interpreter.assert_awaited_once()
                     return
                 if kind == "dialogue":
+                    assert features["web_chat"]
                     attempts = []
                     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -277,6 +288,12 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     assert "QA-FIRST" in history[0]["text"] and "QA-ANCHOR" in history[1]["text"]
                     assert all(set(turn) == {"role", "text"} for turn in history)
                     assert thread not in json.dumps(attempts) and key not in json.dumps(attempts)
+                    if authenticated:
+                        async with mvp_database() as db:
+                            row = await db.get(WorkspaceMessage, UUID(second.json()["user_message"]["id"]))
+                            assert "dialogue" not in row.generation_context
+                            assert "QA-FIRST" not in json.dumps(row.generation_context)
+                            assert (await workspace_requests.resume_context(db, row)).dialogue[0]["user"] == history[0]["text"]
                     before = len(attempts)
                     assert (await second_device.post(path, json=body)).json() == second.json()
                     reply = second.json()["assistant_message"]["id"]
@@ -284,6 +301,13 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     assert len(attempts) == before
                     brief, _ = await send(owner, "Сократи предыдущий ответ до трёх предложений")
                     assert brief.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"].count(".") == 3
+                    if authenticated:
+                        # Even after later replies, retry/revision uses the original cutoff.
+                        async with mvp_database() as db:
+                            row = await db.get(WorkspaceMessage, UUID(second.json()["user_message"]["id"]))
+                            original_context = await workspace_requests.resume_context(db, row)
+                            assert len(original_context.dialogue) == 1
+                            assert original_context.dialogue[0]["user"] == history[0]["text"]
                     table, _ = await send(owner, "Представь предыдущий ответ в виде таблицы из трёх строк")
                     table_text = table.json()["assistant_message"]["result"]["presentation"]["payload"]["reply"]
                     assert table_text.splitlines()[1] == "| --- | --- |" and "| Канал |" in table_text
@@ -389,6 +413,76 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         assert await db.scalar(select(WorkspaceResultSnapshot.id).join(WorkspaceMessage,
                             WorkspaceMessage.id == WorkspaceResultSnapshot.request_id).where(
                             WorkspaceMessage.author_id == uid, WorkspaceMessage.request_key == revoked_body["request_key"])) is None
+                    return
+                if kind.startswith("queue_"):
+                    from app.llm import spend_journal as journal
+                    from app.llm.provider_admission import ProviderBudgetExhausted
+                    from tests.test_spend_journal import OK, WIRE
+
+                    payload = {"request_key": key, "revision": 1, "message": "Рассчитай лиды при бюджете 10000 и CPL 500"}
+                    if kind == "queue_paused":
+                        monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", False)
+                        response = await owner.post(path, json=payload)
+                        assert response.json()["state"] == "failed"
+                        assert response.json()["user_message"]["state_reason"] == "provider_paused"
+                        assert response.json()["next_action"] == "none"
+                        interpreter.assert_not_awaited()
+                        return
+                    if kind == "queue_budget":
+                        interpreter.side_effect = ProviderBudgetExhausted("UNSAFE_PROVIDER_DETAILS")
+                        response = await owner.post(path, json=payload)
+                        assert response.json()["state"] == "failed"
+                        assert response.json()["user_message"]["state_reason"] == "provider_budget_exhausted"
+                        assert response.json()["next_action"] == "none"
+                        assert "UNSAFE_PROVIDER_DETAILS" not in response.text
+                        async with mvp_database() as db:
+                            receipt = await db.scalar(select(MarketingRun).where(
+                                MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
+                            assert receipt.state_json == {} and receipt.error == "provider_budget_exhausted"
+                        assert (await owner.post(path, json=payload)).json() == response.json()
+                        interpreter.assert_awaited_once()
+                        return
+                    with journal.runtime_operation("telegram", [viewer_uid, "key"], ["other"]):
+                        ticket = await journal.standard(uuid4().hex, "text", WIRE, "main")
+                    response = await owner.post(path, json=payload)
+                    assert response.status_code == 202 and response.headers["retry-after"] == "2"
+                    assert response.json()["state"] == "pending"
+                    assert response.json()["user_message"]["state_reason"] == "provider_busy"
+                    assert response.json()["next_action"] == "resubmit_same_key"
+                    assert (await owner.post(path, json=payload)).status_code == 202
+                    assert (await owner.post(path, json=dict(payload, message="Changed"))).status_code == 409
+                    interpreter.assert_not_awaited()
+                    mid = response.json()["user_message"]["id"]
+                    cancel = f"/v2/messages/{mid}/cancel"
+                    assert (await viewer.post(cancel)).status_code == 404
+                    assert (await stranger.post(cancel)).status_code == 404
+                    app.state.copilot_api = composition()
+                    if kind == "queue_resume":
+                        from app.services import web_usage
+                        with monkeypatch.context() as patch:
+                            denied = AsyncMock(side_effect=web_usage.UsageDenied(403, "feature_disabled"))
+                            patch.setattr(web_usage, "require_paid_dispatch", denied)
+                            assert (await second_device.post(path, json=payload)).status_code == 403
+                            assert (await owner.get(f"/v2/messages/{mid}")).json()["state"] == "pending"
+                            interpreter.assert_not_awaited()
+                    if kind == "queue_cancel":
+                        stopped = await second_device.post(cancel)
+                        assert stopped.status_code == 200 and stopped.json()["state"] == "expired"
+                        assert stopped.json()["user_message"]["state_reason"] == "never_admitted"
+                    await ticket.finish(httpx.Response(200, json=OK), True)
+                    recovered = await owner.get(f"/v2/threads/{thread}/requests/{key}")
+                    if kind == "queue_cancel":
+                        assert recovered.json()["state"] == "expired"
+                        assert (await owner.post(path, json=payload)).json()["state"] == "expired"
+                        interpreter.assert_not_awaited()
+                    else:
+                        assert recovered.json()["user_message"]["state_reason"] is None
+                        assert recovered.json()["next_action"] == "resubmit_same_key"
+                        await asyncio.gather(owner.post(path, json=payload), second_device.post(path, json=payload))
+                        assert (await owner.get(f"/v2/messages/{mid}")).json()["state"] == "completed"
+                        assert (await owner.post(cancel)).status_code == 409
+                        interpreter.assert_awaited_once()
+                    assert len(journal.inspect(authority)) == 1
                     return
                 if kind == "remove_pending":
                     parked, resume = asyncio.Event(), asyncio.Event()
@@ -516,12 +610,15 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                 assert recovered.status_code == 200, recovered.text
                 if kind == "ambiguous":
                     assert recovered.json()["state"] == "ambiguous"
+                    assert recovered.json()["next_action"] == "none"
+                    assert recovered.json()["user_message"]["state_reason"] == "provider_spend_unknown"
                     assert (await owner.get(result_path)).status_code == 410
                     assert (await owner.post(path, json=payload)).json()["state"] == "ambiguous"
                     async with mvp_database.begin() as db:
                         await db.execute(delete(MarketingRun).where(
                             MarketingRun.user_id == uid, MarketingRun.workflow_type == WORKSPACE_RECEIPT))
-                    assert (await owner.post(path, json=payload)).json()["state"] == "expired"
+                    expired = (await owner.post(path, json=payload)).json()
+                    assert expired["state"] == "expired" and expired["next_action"] == "none"
                 else:
                     assert recovered.json()["state"] == "completed", recovered.text
                     snap = recovered.json()["assistant_message"]["result"]

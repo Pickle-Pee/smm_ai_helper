@@ -156,6 +156,31 @@ def test_missing_image_slot_blocks_before_brief(runtime, monkeypatch, tmp_path, 
     assert len(j.inspect(auth)) == 1
 
 
+@pytest.mark.parametrize("image", [{}, {"variants": 3}])
+def test_workspace_image_slots_checked_before_paid_brief(runtime, monkeypatch, tmp_path, image):
+    from app.services.workspace_execution import WorkspaceScope, _workspace_identity
+
+    monkeypatch.setattr(settings, "DEFAULT_IMAGE_MODEL", MODEL)
+    stages = {"brief": ["text", MODEL, 1, 20]}
+    if image:
+        stages["image"] = ["image", MODEL, 1, 20]
+    auth = j.provision(tmp_path / "workspace", {
+        "series": j.digest("workspace"), "pricing": j.pricing(), "total": [1, 3, 80],
+        "policies": {"workspace": {"limit": [1, 3, 80], "stages": stages}},
+    })
+    monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PATH", auth.path)
+    monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PIN", auth.pin)
+    scope = WorkspaceScope(owner_id=4, org_id=uuid4(), project_id=uuid4(), thread_id=uuid4(), message_id=uuid4(),
+                           request_key="banner", revision=1, membership_version=1, brand_version=1)
+
+    async def check():
+        return await _workspace_identity(None, scope, SimpleNamespace(input_json={"message": "banner", "image": image}))
+
+    with provider_admission(check, workspace=True), j.stage("brief"), pytest.raises(Closed):
+        asyncio.run(post(ok))
+    assert not j.inspect(auth)
+
+
 def test_dynamic_image_slots_are_independent_and_not_retries(runtime):
     data = {"data": [{"b64_json": "YQ=="}]}
     with j.runtime_operation("image", [1, "key"], ["binding"]):

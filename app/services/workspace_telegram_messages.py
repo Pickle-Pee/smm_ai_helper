@@ -13,7 +13,7 @@ from app.llm.staging_policy import live_staging_enabled
 from app.models import ProjectBrand, User, WorkspaceMessage
 from app.services import web_usage, workspace_requests, workspace_results
 from app.services.web_shared_history import saved_reply
-from app.services.workspace_dialogue import select_dialogue
+from app.services.workspace_dialogue import document_edit_parts, freeze_dialogue, select_dialogue
 from app.services.workspace_execution import SYNTHETIC_PROVENANCE, WorkspaceAccessChanged, WorkspaceExecutionContext
 from app.services.workspace_execution import approved_synthetic_submission, brand_fields, has_synthetic_record
 from app.services.workspace_execution import require_scope, synthetic_record
@@ -63,8 +63,14 @@ async def prepare(db, permission, telegram_message_id: int, text: str, reader):
         state = await workspace_results.inspect(db, message, permission.author_id)
         payload = workspace_requests.copilot_payload(message.request_key, message.input_json)
         retry = state.state == "pending" and (not live_staging_enabled() or has_synthetic_record(message))
-        return message.id, context if retry else None, payload
+        if not retry:
+            return message.id, None, payload
+        if document_edit_parts(text):
+            raise WebFailure(403, "feature_disabled")
+        return message.id, await workspace_requests.resume_context(db, message), payload
 
+    if document_edit_parts(text):
+        raise WebFailure(403, "feature_disabled")
     previous = await workspace_requests.latest_message(db, thread.id)
     if previous is not None:
         outcome = await workspace_results.inspect(db, previous, permission.author_id)
@@ -98,7 +104,7 @@ async def prepare(db, permission, telegram_message_id: int, text: str, reader):
         raise WebFailure(403, "feature_disabled")
     dialogue = await select_dialogue(db, scope, telegram_grant=permission)
     saved_scope = scope.model_dump(mode="json")
-    context = {"scope": saved_scope, "brand": fields, **({"dialogue": dialogue} if dialogue else {})}
+    context = {"scope": saved_scope, "brand": fields, **freeze_dialogue(dialogue)}
     if synthetic:
         context[SYNTHETIC_PROVENANCE] = synthetic_record(message, saved_scope, context)
     message.generation_context = context
@@ -109,7 +115,7 @@ async def prepare(db, permission, telegram_message_id: int, text: str, reader):
     if thread.title is None:
         thread.title = " ".join(text.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)
-    return message.id, restored_context(message), payload
+    return message.id, workspace_requests.context_of(message, dialogue=dialogue), payload
 
 
 async def delivery_result(db, actor, thread_id, message_id, reader):

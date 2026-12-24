@@ -1,9 +1,9 @@
-"""Bounded accepted dialogue for offline tests and guarded live synthetic staging."""
+"""Select bounded accepted turns for one authorized Workspace execution."""
 import json
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.config import settings
 from app.llm.staging_policy import live_staging_enabled
@@ -51,7 +51,7 @@ _DOCUMENT_EDIT_BOUNDARY = (
 
 
 def synthetic_dialogue_enabled():
-    """Keep stored dialogue local until a production data policy is approved."""
+    """Offline fixtures are valid only on the dedicated local stack."""
     database = urlsplit(settings.DATABASE_URL).path.removeprefix("/")
     return (
         settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
@@ -62,6 +62,8 @@ def synthetic_dialogue_enabled():
 
 
 def workspace_dialogue_enabled():
+    if settings.WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED:
+        return settings.authenticated_dialogue_enabled()
     return synthetic_dialogue_enabled() or live_staging_enabled()
 
 
@@ -69,10 +71,16 @@ def redact_provider_text(value):
     return _PRIVATE_TEXT.sub("[скрыто]", value)
 
 
+def document_edit_parts(message):
+    instruction, separator, source = message.partition(_DOCUMENT_EDIT_BOUNDARY)
+    if separator and instruction in _DOCUMENT_EDIT_INSTRUCTIONS:
+        return instruction, source
+
+
 def is_document_edit_request(message):
     """Recognize the current Documents editor's self-contained Workspace handoff."""
-    instruction, separator, source = message.partition(_DOCUMENT_EDIT_BOUNDARY)
-    return bool(separator and instruction in _DOCUMENT_EDIT_INSTRUCTIONS and source.strip())
+    parts = document_edit_parts(message)
+    return bool(parts and parts[1].strip())
 
 
 def references_dialogue(message, *, has_strategy):
@@ -158,7 +166,7 @@ def _business_excerpt(text):
                                        r"budget|revenue|profit|sales|cost|example|if)\b", part, re.I))
 
 
-async def select_dialogue(db, scope, *, telegram_grant=None):
+async def select_dialogue(db, scope, *, telegram_grant=None, restoring=False):
     """Freeze excerpts and immutable references while holding the thread lock."""
     from app.web_security import WebFailure
 
@@ -197,6 +205,20 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
                  WorkspaceResultSnapshot.payload["code"].astext == "observed_metrics_incomplete"),
         ),
     ).order_by(WorkspaceResultSnapshot.seq.desc()).limit(MAX_TURNS)
+    if settings.authenticated_dialogue_enabled():
+        if restoring:
+            # Clarification revisions may follow other completed messages. Freeze
+            # the original cutoff even when a later revision itself is resumed.
+            cutoff = select(func.min(WorkspaceMessage.seq)).where(
+                WorkspaceMessage.thread_id == scope.thread_id,
+                WorkspaceMessage.author_id == scope.owner_id,
+                WorkspaceMessage.request_key == scope.request_key,
+            ).correlate(None).scalar_subquery()
+            query = query.where(WorkspaceResultSnapshot.seq < cutoff)
+        # Never opt legacy or QA data into provider history on a mode switch.
+        query = query.where(WorkspaceMessage.generation_context["authenticated_v1"].astext.is_not(None))
+    else:
+        query = query.where(WorkspaceMessage.generation_context["authenticated_v1"].astext.is_(None))
     dialogue = []
     financial_barrier = False
     for request, snapshot in (await db.execute(query)).all():
@@ -210,6 +232,8 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
         if financial_barrier and snapshot.kind != "CHAT_REPLY":
             continue
         user_text = request.input_json["message"]
+        if is_document_edit_request(user_text):
+            continue  # An editor selection is not context for subsequent prompts.
         if financial_barrier:
             user_text = _business_excerpt(user_text) if not excludes_saved_brand(user_text) else ""
             if not user_text or len(user_text.encode("utf-8")) > 600:
@@ -238,6 +262,32 @@ async def select_dialogue(db, scope, *, telegram_grant=None):
             selected = [turn, *dialogue]
             if len(json.dumps(provider_history(selected), ensure_ascii=False).encode("utf-8")) <= MAX_CONTEXT_BYTES:
                 dialogue = selected
+    return dialogue
+
+
+def freeze_dialogue(dialogue):
+    """Normal mode persists a commitment only, never additional copies of earlier turns."""
+    from app.llm.staging_policy import payload_digest
+
+    if settings.authenticated_dialogue_enabled():
+        return {"authenticated_v1": payload_digest(dialogue)}
+    return {"dialogue": dialogue} if dialogue else {}
+
+
+async def restore_dialogue(db, scope, saved):
+    from app.llm.staging_policy import payload_digest
+    from app.services.workspace_execution import WorkspaceAccessChanged
+
+    if settings.authenticated_dialogue_enabled() != ("authenticated_v1" in saved):
+        raise WorkspaceAccessChanged()
+    if "authenticated_v1" not in saved:
+        return saved.get("dialogue", [])
+    if saved["authenticated_v1"] == payload_digest([]):
+        return []
+    grant = getattr(scope, "delegation", None) or getattr(scope, "telegram_history_grant", None)
+    dialogue = await select_dialogue(db, scope, telegram_grant=grant, restoring=True)
+    if saved["authenticated_v1"] != payload_digest(dialogue):
+        raise WorkspaceAccessChanged()
     return dialogue
 
 

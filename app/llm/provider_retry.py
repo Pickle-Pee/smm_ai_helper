@@ -19,6 +19,17 @@ def ambiguous_response(response):
     )
 
 
+def confirmed_refusal(response):
+    """Only this envelope is a retry-eligible refusal in the spend journal."""
+    if response.status_code != 429 or ambiguous_response(response):
+        return False
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, dict) and error.get("code") == "rate_limit_exceeded"
+
+
 def retry_available_at(value, *, now, attempts, remaining=None):
     """Return a timestamp, or None when an explicit provider delay exceeds the deadline."""
     backoff = 5 * 2 ** (attempts - 1)

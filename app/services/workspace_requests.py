@@ -7,6 +7,8 @@ from sqlalchemy import exists, literal, select, union_all
 
 from app import web_workspace_dto as dto
 from app.config import settings
+from app.llm import spend_journal
+from app.llm.provider_admission import ProviderDispatchPaused
 from app.marketing_copilot.api_contracts import BusinessContext, ExecuteRequest
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.models import User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
@@ -15,11 +17,13 @@ from app.services import web_workspace as threads
 from app.services import workspace_images as images
 from app.services import workspace_results as results
 from app.llm.staging_policy import live_staging_enabled
-from app.services.workspace_dialogue import select_dialogue, workspace_dialogue_enabled
+from app.services.workspace_dialogue import (
+    document_edit_parts, freeze_dialogue, restore_dialogue, select_dialogue, workspace_dialogue_enabled,
+)
 from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, web_history_grant
 from app.services.workspace_execution import (
     SYNTHETIC_PROVENANCE, WorkspaceAccessChanged, WorkspaceExecutionContext, parse_scope,
-    approved_synthetic_submission, build_execution_context, has_synthetic_record, synthetic_record,
+    approved_synthetic_submission, build_execution_context, has_synthetic_record, require_scope, synthetic_record, usage_authority,
 )
 from app.web_security import WebFailure
 from app.web_shared_history_model import WorkspaceTelegramOrigin
@@ -58,6 +62,8 @@ async def previous_context(db, scope):
     ).order_by(WorkspaceMessage.seq.desc()).limit(1))
     if previous is None or previous.generation_context is None:
         return None
+    if settings.authenticated_dialogue_enabled() != ("authenticated_v1" in previous.generation_context):
+        return None
     if live_staging_enabled() and not has_synthetic_record(previous):
         return None
     original = previous.generation_context["scope"]
@@ -74,6 +80,34 @@ async def previous_context(db, scope):
 
 def copilot_payload(request_key, submitted):
     return ExecuteRequest.model_validate({**submitted, "request_key": request_key})
+
+
+def check_document_edit(submitted):
+    parts = document_edit_parts(submitted["message"])
+    if parts is None:
+        return False
+    if not workspace_dialogue_enabled() or (
+        settings.authenticated_dialogue_enabled() and not settings.WEB_DOCUMENTS_ENABLED
+    ):
+        raise WebFailure(403, "feature_disabled")
+    if set(submitted) != {"message"} or not parts[1].strip():
+        raise WebFailure(422, "invalid_request")
+    return True
+
+
+async def resume_context(db, message):
+    context = context_of(message)
+    try:
+        if settings.authenticated_dialogue_enabled():
+            await require_scope(db, message.author_id, context.scope)
+        entitlement_owner, _ = usage_authority(context.scope)
+        await web_usage.require_paid_dispatch(db, context.scope.org_id, entitlement_owner)
+        dialogue = await restore_dialogue(db, context.scope, message.generation_context)
+    except web_usage.UsageDenied as exc:
+        raise WebFailure(exc.status, exc.code, quota=exc.quota) from None
+    except WorkspaceAccessChanged:
+        raise WebFailure(409, "request_conflict") from None
+    return context_of(message, dialogue=dialogue)
 
 
 async def prepared(db, uid, thread_id, body, reader):
@@ -108,7 +142,11 @@ async def prepared(db, uid, thread_id, body, reader):
         if existing is None or existing.input_json != submitted:
             raise WebFailure(409, "request_conflict")
         state = await results.inspect(db, existing, uid)
-        return existing.id, context_of(existing) if state.state == "pending" else None, payload
+        if state.state != "pending":
+            return existing.id, None, payload
+        check_document_edit(submitted)
+        return existing.id, await resume_context(db, existing), payload
+    editing = check_document_edit(submitted)
     if previous is None and body.revision != 1:
         raise WebFailure(409, "revision_conflict")
     if previous is not None:
@@ -141,17 +179,17 @@ async def prepared(db, uid, thread_id, body, reader):
         raise WebFailure(403, "feature_disabled")
     synthetic = live_staging_enabled()
     if previous is not None:
-        frozen = context_of(previous)
+        frozen = await resume_context(db, previous)
         if (context.scope.brand_version != frozen.scope.brand_version
                 or context.scope.membership_version != frozen.scope.membership_version):
             raise WebFailure(409, "revision_conflict")
     continuation = None
     dialogue = []
     history_grant = None
-    if body.image is None:
+    if body.image is None and not editing:
         continuation = (previous.generation_context.get("continuation") if previous else await previous_context(db, context.scope))
         if previous is not None:
-            dialogue = previous.generation_context.get("dialogue", [])
+            dialogue = list(frozen.dialogue)
             history_grant = getattr(frozen.scope, "telegram_history_grant", None)
         elif workspace_dialogue_enabled():
             grant = await web_history_grant(db, context.scope)
@@ -167,23 +205,24 @@ async def prepared(db, uid, thread_id, body, reader):
     saved_scope = scope.model_dump(mode="json")
     generation_context = {"scope": saved_scope, "brand": context.brand,
                           **({"continuation": continuation} if continuation else {}),
-                          **({"dialogue": dialogue} if dialogue else {})}
+                          **freeze_dialogue(dialogue)}
     if synthetic:
         generation_context[SYNTHETIC_PROVENANCE] = synthetic_record(message, saved_scope, generation_context)
     message.generation_context = generation_context
     if thread.title is None:
-        thread.title = " ".join(body.message.split())[:200]
+        thread.title = "Редактирование документа" if editing else " ".join(body.message.split())[:200]
     thread.updated_at = datetime.now(timezone.utc)
-    return message.id, context_of(message), payload
+    return message.id, context_of(message, dialogue=dialogue), payload
 
 
-def context_of(message):
+def context_of(message, *, dialogue=None):
     saved = message.generation_context
     if saved is None:
         raise WebFailure(409, "request_conflict")
     return WorkspaceExecutionContext(
         parse_scope(saved["scope"]), saved["brand"], message.input_json,
-        saved.get("continuation", {}).get("context", {}), tuple(saved.get("dialogue", ())),
+        saved.get("continuation", {}).get("context", {}),
+        tuple(saved.get("dialogue", ()) if dialogue is None else dialogue),
     )
 
 
@@ -196,7 +235,8 @@ def author_action(outcome, caller_is_author, current):
         return "resubmit_same_key" if caller_is_author else "wait_for_author"
     if outcome.state == "needs_input":
         return "answer_clarification" if caller_is_author else "wait_for_author"
-    if outcome.state in {"ambiguous", "expired", "failed"} and caller_is_author:
+    # A missing receipt or failed continuation can follow paid work.
+    if caller_is_author and (outcome.rejected or outcome.reason == "never_admitted"):
         return "start_new_request"
     return "none"
 
@@ -259,6 +299,10 @@ async def execution_result(db, uid, message_id, reader, *, result_only=False):
         ):
             raise WebFailure(410, "result_gone")
         raise WebFailure(409, "result_not_ready")
+    if (outcome.state == "pending" and uid == message.author_id and not db.info.get("recovery_read")
+            and "delegation" not in (message.generation_context or {}).get("scope", {})
+            and await spend_journal.slot_busy()):
+        outcome.reason = "provider_busy"
     user = await user_message(db, uid, message, outcome)
     action = "none" if db.info.get("recovery_read") else author_action(outcome, user.author.is_self, user.is_latest_revision)
     timeout = settings.WORKFLOW_TIMEOUT_SECONDS if message.input_json.get("image") is not None else settings.GRAPH_TIMEOUT_SECONDS
@@ -374,13 +418,41 @@ async def abort_preclaim(db, message_id):
         message.generation_context = {**message.generation_context, "aborted": True}
 
 
+async def cancel_pending(db, uid, message_id, reader):
+    """Serialize against both Web submission and the atomic core claim."""
+    message = await db.get(WorkspaceMessage, message_id)
+    if message is None or message.author_id != uid:
+        raise WebFailure(404, "not_found")
+    await lock_thread(db, uid, message.thread_id, "editor")
+    message = await db.scalar(select(WorkspaceMessage).where(
+        WorkspaceMessage.id == message_id).with_for_update().execution_options(populate_existing=True))
+    saved = message.generation_context or {}
+    if "delegation" in saved.get("scope", {}) or message.input_json.get("image") is not None:
+        raise WebFailure(409, "request_conflict")
+    if (await results.inspect(db, message, uid)).state != "pending":
+        raise WebFailure(409, "request_conflict")
+    message.generation_context = {**saved, "aborted": True}
+    await db.flush()
+    return await execution_result(db, uid, message_id, reader)
+
+
 async def execute_prepared(api, context, payload):
     """The request and frozen brand are already committed. No transaction spans a provider call."""
     if context is not None:
+        # Browser clients have a durable pending state and explicit same-key recovery.
+        # A delegated Telegram delivery relies on the synchronous claim instead.
+        if not hasattr(context.scope, "delegation") and await spend_journal.slot_busy():
+            return True
         try:
             await api.execute_for_workspace(context, payload)
         except WorkspaceAccessChanged:
             return False
+        except web_usage.UsageDenied as exc:
+            raise WebFailure(exc.status, exc.code, quota=exc.quota) from None
+        except ProviderDispatchPaused:
+            # The initial admission check can fail immediately after the claim.
+            # Only the durable receipt can determine the response.
+            pass
         except CopilotAPIError as exc:
             if exc.status not in {500, 503}:
                 raise WebFailure(exc.status, exc.code) from None
