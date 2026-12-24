@@ -96,7 +96,8 @@ def test_invalid_span_or_draft_identity_blocks_approval(change):
             report["reviews"] = {}
 
     decision, _ = audit(rows, {"evd_product": source("Materials included.")}, mutate)
-    assert decision == {"status": "blocked", "reason": "invalid_claim_review"}
+    reason = "claim_text_coverage" if change == "omitted_token" else "invalid_claim_review"
+    assert decision == {"status": "blocked", "reason": reason}
 
 
 @pytest.mark.parametrize("text", [
@@ -169,7 +170,7 @@ def test_single_final_word_cannot_be_omitted_by_anchor_selection():
 
     decision, captured = audit([statement(text)], {}, omit_final_word)
     assert Draft202012Validator(captured["schema"]).is_valid(captured["report"])
-    assert decision == {"status": "blocked", "reason": "invalid_claim_review"}
+    assert decision == {"status": "blocked", "reason": "claim_text_coverage"}
 
 
 def test_numeric_offsets_are_not_part_of_the_public_auditor_contract():
@@ -441,3 +442,25 @@ def test_provider_capability_cannot_mutate_the_authoritative_review_schema():
     result = SimpleNamespace(payload={"outputs": [statement("Test which task the audience wants to complete when choosing.")]})
     decision = asyncio.run(review_positioning(mutate_schema, result, {}))
     assert decision == {"status": "blocked", "reason": "invalid_claim_review"}
+
+
+def test_wave10_incomplete_review_retains_private_coverage_reason():
+    from app.module_execution.executors.rejections import positioning_rejection
+
+    # Synthetic 44-token draft with the same missing ranges as QA-BIZ-13.
+    punctuation = {17: ",", 23: ",", 26: ".", 31: ".", 43: "."}
+    text = " ".join(f"w{i}" + punctuation.get(i, "") for i in range(44))
+
+    def gap(report, data):
+        report["assessment"] = "REJECT"
+        report["reviews"]["points_of_difference"]["claims"] = [
+            atom("clause_18", verdict="UNSUPPORTED"), atom("sentence_27"), atom("sentence_32"),
+        ]
+
+    decision, captured = audit([statement(text, name="points_of_difference", ids=())], {}, gap)
+    Draft202012Validator(captured["schema"]).validate(captured["report"])
+    assert decision["status"] == "blocked"
+    diagnostic = positioning_rejection({"decision": decision, "verification": {"text": "PRIVATE"}})
+    assert diagnostic["failed_rule"] == "claim_text_coverage"
+    assert diagnostic["provider_response"] and not diagnostic["accepted_result"]
+    assert "PRIVATE" not in json.dumps(diagnostic)

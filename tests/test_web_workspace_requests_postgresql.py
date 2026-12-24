@@ -39,7 +39,7 @@ from tests.test_web_session_http import ORIGIN, client, configured
 @pytest.mark.parametrize("kind", [
     "direct", "local_after_pause", "module_rejection", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
     "authenticated_dialogue", "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
-    "queue_resume", "queue_cancel", "queue_budget", "queue_paused",
+    "queue_resume", "queue_cancel", "queue_budget", "queue_paused", "graph_timeout", "graph_bad_output", "graph_reserved",
 ])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path, request):
     if kind.startswith("queue_") or kind == "authenticated_dialogue":
@@ -56,7 +56,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
     revoke_after_call = kind in {"graph_revoke_after_answer", "graph_revoke_after_timeout"}
-    graph_case = kind in {"graph", "live_graph"} or revoke_after_call
+    wire_failure = kind in {"graph_timeout", "graph_bad_output", "graph_reserved"}
+    graph_case = kind in {"graph", "live_graph"} or revoke_after_call or wire_failure
     live = kind == "live_graph"
     if live:
         monkeypatch.setattr(settings, "WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING", True)
@@ -89,6 +90,24 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         }.get(kind, IntentKind.LEAD_FUNNEL_CALCULATION)
         interpreter = AsyncMock(side_effect=httpx.ReadTimeout("UNSAFE_PROVIDER_DETAILS") if kind == "ambiguous" else intent_model(intent))
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
+        if wire_failure:
+            from app.orchestration_runtime.model_adapter import production_model_call
+            from tests.mock_provider import isolate_wire_test
+
+            modules = production_model_call
+            sends = []
+
+            async def adapter(self, request):
+                assert request.method == "POST"
+                sends.append(1)
+                if kind != "graph_bad_output":
+                    raise httpx.ReadTimeout("PRIVATE", request=request)
+                return httpx.Response(200, json={"status": "completed", "output_text": "{}",
+                                                 "usage": {"input_tokens": 23, "output_tokens": 19}})
+
+            isolate_wire_test(monkeypatch)
+            monkeypatch.setattr(settings, "RESPONSES_WORKFLOW_GOVERNANCE_ENABLED", True)
+            monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", adapter)
         mentor_model = AsyncMock(return_value=json.dumps({
             "focus": "verification", "paragraphs": ["Проверьте качество заявок."],
             "source_sections": ["verification"], "unknowns": [],
@@ -613,7 +632,32 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                         run_id = await db.scalar(select(MarketingRun.run_id).where(
                             MarketingRun.user_id == uid, MarketingRun.input_json.has_key("workspace_scope"),
                             MarketingRun.workflow_type != WORKSPACE_RECEIPT))
-                    await drain(restarted.copilot.graph_service, mvp_database, run_id)
+                    if kind == "graph_reserved":
+                        from tests.test_responses_governance_postgresql import fault
+
+                        async with fault(mvp_database, run_id, "receipt"):
+                            await drain(restarted.copilot.graph_service, mvp_database, run_id)
+                    else:
+                        await drain(restarted.copilot.graph_service, mvp_database, run_id)
+                    if wire_failure:
+                        uncertain = kind != "graph_bad_output"
+                        async with mvp_database() as db:
+                            run = await db.get(MarketingRun, run_id)
+                            assert run.status == "failed"
+                            call, = run.input_json["responses_retry"]["calls"]
+                            assert call["outcome"] == {
+                                "graph_reserved": "reserved", "graph_timeout": "unknown", "graph_bad_output": "success",
+                            }[kind]
+                        for response in (await second_device.get(key_path), await owner.post(path, json=payload)):
+                            result = response.json()
+                            assert result["state"] == ("ambiguous" if uncertain else "failed")
+                            assert result["next_action"] == "none"
+                            assert result["user_message"]["state_reason"] == ("provider_spend_unknown" if uncertain else None)
+                            assert (result["assistant_message"] is None) == uncertain
+                            assert "PRIVATE" not in response.text
+                        assert (await owner.get(result_path)).status_code == (410 if uncertain else 200)
+                        assert len(sends) == interpreter.await_count == 1
+                        return
                     assert modules.calls
                     if not live:
                         with recovery_mode(monkeypatch, tmp_path, mvp_database):
