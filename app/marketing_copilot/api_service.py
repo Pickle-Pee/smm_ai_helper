@@ -4,6 +4,7 @@ from dataclasses import replace
 import logging
 import time
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -20,6 +21,7 @@ from app.product_context.projection import attach_acquisition, project_confirmat
 from app.product_context.contracts import AcquisitionResult
 from app.product_context.errors import SourceOutcome
 from app.product_context.snapshot_store import OwnedSnapshotStore
+from app.services.assistant_core import edit_workspace_selection
 from app.services.brand_profile_service import BrandProfileService
 from app.services.chat_memory_service import ChatMemoryService
 from app.services.chat_response_service import ChatResponseService
@@ -29,7 +31,7 @@ from app.llm.staging_policy import live_staging_enabled
 from app.services.workspace_execution import workspace_provider
 from app.services.brand_context_scope import excludes_saved_brand
 from app.services.workspace_dialogue import (
-    factual_update_format,
+    document_edit_parts, factual_update_format,
     is_document_edit_request, provider_history, redact_provider_text, references_dialogue, workspace_dialogue_enabled,
 )
 from app.web_workspace_dto import WebChatReply
@@ -121,7 +123,7 @@ class CopilotAPIService:
         scope = context.scope
         if scope.request_key != payload.request_key or payload.context_version is not None:
             raise CopilotAPIError(409, "request_conflict")
-        if live_staging_enabled() and payload.model_dump(
+        if (live_staging_enabled() or settings.authenticated_dialogue_enabled()) and payload.model_dump(
             mode="json", exclude={"request_key"}, exclude_unset=True,
         ) != context.submitted:
             raise CopilotAPIError(409, "request_conflict")
@@ -146,8 +148,9 @@ class CopilotAPIService:
                 scope.owner_id, payload, token, workspace_scope=scope, rejected=True, diagnostic=diagnostic,
             ))
             raise
-        except BaseException:
-            await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope))
+        except BaseException as exc:
+            await asyncio.shield(self.executions.finish(scope.owner_id, payload, token, workspace_scope=scope,
+                                                        failure=exc))
             raise
         await self.executions.finish(scope.owner_id, payload, token, response, workspace_scope=scope)
         return response
@@ -158,10 +161,10 @@ class CopilotAPIService:
 
     async def _execute_claimed(self, actor, owner, brand, payload, started, *, telegram_brand=None,
                                workspace_scope=None, conversation=(), dialogue=()):
-        synthetic_chat = workspace_scope is not None and workspace_dialogue_enabled()
-        if not synthetic_chat:
+        workspace_chat = workspace_scope is not None and workspace_dialogue_enabled()
+        if not workspace_chat:
             dialogue = ()
-        interpretation_message = redact_provider_text(payload.message) if synthetic_chat else payload.message
+        interpretation_message = redact_provider_text(payload.message) if workspace_chat else payload.message
         staging = workspace_scope is not None and live_staging_enabled()
         prior = (calculation_history([turn["user"] for turn in dialogue])
                  if dialogue and not excludes_saved_brand(payload.message) else None)
@@ -176,7 +179,7 @@ class CopilotAPIService:
         acquired = None
         try:
             async with asyncio.timeout(settings.GRAPH_TIMEOUT_SECONDS):
-                if (synthetic_chat and "delegation" not in workspace_scope and is_document_edit_request(payload.message)
+                if (workspace_chat and "delegation" not in workspace_scope and is_document_edit_request(payload.message)
                         and not (payload.owned_site_url or payload.competitor_urls or payload.market_sources
                                  or payload.market_source_urls or payload.confirmation or payload.context.model_fields_set)):
                     return await self._workspace_reply(payload, brand, (), ())
@@ -234,7 +237,7 @@ class CopilotAPIService:
                         request = replace(request, has_prior_chat=bool(memory.previous_answer_topic(messages)))
                 log.info("Copilot interpretation source=%s request_key=%s user_id=%s",
                          source, payload.request_key, owner)
-                if (synthetic_chat and dialogue
+                if (workspace_chat and dialogue
                         and interpreted.intent.kind not in {IntentKind.MARKETING_STRATEGY,
                                                             IntentKind.COMPARATIVE_POSITIONING}
                         and not interpreted.intent.external_evidence_required
@@ -261,7 +264,7 @@ class CopilotAPIService:
                     if workspace_scope is not None:
                         options["workspace_scope"] = workspace_scope
                     result = await self.copilot.execute(request, interpreted=interpreted, **options)
-                if result.kind is ResultKind.CONVERSATION and synthetic_chat:
+                if result.kind is ResultKind.CONVERSATION and workspace_chat:
                     return await self._workspace_reply(payload, brand, conversation, dialogue)
         except StartIdentityConflict as exc:
             raise CopilotAPIError(409, "request_conflict") from exc
@@ -307,12 +310,24 @@ class CopilotAPIService:
             entry(key, value) for key, value in payload.context.model_dump(exclude_unset=True).items()
         )})
         facts = {key: redact_provider_text(value) for key, value in fields.items() if isinstance(value, str)}
-        result = await self.chat_response.generate(
-            user_message=redact_provider_text(payload.message), summary="", facts_json=facts,
-            last_messages=provider_history(dialogue), workspace_dialogue=True,
-            **({"continued_format": continued_format} if continued_format else {}),
-        )
+        if settings.authenticated_dialogue_enabled() and (edit := document_edit_parts(payload.message)):
+            if not settings.WEB_DOCUMENTS_ENABLED:
+                raise CopilotAPIError(403, "feature_disabled")
+            instruction, source = edit
+            audience = {k: v for k, v in facts.items() if k == "target_or_target_hypothesis"}
+            result = await edit_workspace_selection(
+                instruction, redact_provider_text(source), audience if instruction.startswith("Адаптируй") else {},
+            )
+        else:
+            result = await self.chat_response.generate(
+                user_message=redact_provider_text(payload.message), summary="", facts_json=facts,
+                last_messages=provider_history(dialogue), workspace_dialogue=True,
+                **({"continued_format": continued_format} if continued_format else {}),
+            )
         reply = result.get("reply")
-        if not reply or len(reply) > 16000:
+        if not isinstance(reply, str) or not reply.strip():
             raise _WorkspaceReplyRejected()
-        return WebChatReply(reply=reply, follow_up_question=result.get("follow_up_question"))
+        try:
+            return WebChatReply(reply=reply, follow_up_question=result.get("follow_up_question"))
+        except ValidationError:
+            raise _WorkspaceReplyRejected() from None

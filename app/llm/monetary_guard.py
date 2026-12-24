@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
 from app.db import AsyncSessionLocal
-from app.llm.provider_admission import ProviderDispatchPaused
+from app.llm.provider_admission import ProviderBudgetExhausted, ProviderDispatchPaused
 from app.models import ProviderSpendBudget, ProviderSpendReservation
 
 log = logging.getLogger(__name__)
@@ -56,10 +56,10 @@ async def reserve(call_id, kind, payload):
     try:
         async with asyncio.timeout(3), AsyncSessionLocal() as db, db.begin():
             budget = await db.get(ProviderSpendBudget, 1, with_for_update=True)
-            if budget is None or budget.blocked or (
-                budget.charged_microusd + budget.held_microusd + reservation.max_microusd > budget.limit_microusd
-            ):
-                raise ProviderDispatchPaused("Provider budget is closed or exhausted")
+            if budget is None or budget.blocked:
+                raise ProviderDispatchPaused("Provider budget is closed")
+            if budget.charged_microusd + budget.held_microusd + reservation.max_microusd > budget.limit_microusd:
+                raise ProviderBudgetExhausted("Provider budget is exhausted")
             if await db.get(ProviderSpendReservation, reservation.call_id) is not None:
                 raise ProviderDispatchPaused("Provider attempt already has a reservation")
             budget.held_microusd += reservation.max_microusd

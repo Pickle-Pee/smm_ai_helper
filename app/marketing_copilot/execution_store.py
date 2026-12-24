@@ -12,11 +12,16 @@ import hashlib
 import json
 import uuid
 
+import httpx
 from pydantic import TypeAdapter
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
+from app.llm.provider_admission import (
+    ProviderBudgetExhausted, ProviderBusy, ProviderDispatchPaused, ProviderJournalUnavailable, ProviderSpendUnknown,
+)
+from app.llm.provider_retry import confirmed_refusal
 from app.services import native_operation_markers as markers
 from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User, WorkspaceMessage
@@ -31,6 +36,30 @@ REJECTED_TYPE = markers.REJECTED_TYPE
 WORKSPACE_RECEIPT = "web_copilot_execution.v1"
 RETENTION = markers.RECEIPT_TTL
 RESPONSE = TypeAdapter(ExecuteResponse)
+
+
+def _failure_reason(exc):
+    """Persist only bounded state, never exception strings or provider bodies."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ProviderBusy):
+            return "provider_busy"
+        if isinstance(exc, ProviderBudgetExhausted):
+            return "provider_budget_exhausted"
+        if isinstance(exc, ProviderJournalUnavailable):
+            return "provider_journal_unavailable"
+        if isinstance(exc, ProviderSpendUnknown):
+            return "provider_spend_unknown"
+        if isinstance(exc, ProviderDispatchPaused):
+            return "provider_paused"
+        if isinstance(exc, httpx.HTTPStatusError) and confirmed_refusal(exc.response):
+            return "provider_refused"
+        if isinstance(exc, (httpx.HTTPError, TimeoutError)):
+            return "provider_spend_unknown"
+        if not isinstance(exc, (CopilotAPIError, RuntimeError)):
+            break
+        exc = exc.__cause__
 
 
 def fingerprint(payload):
@@ -222,7 +251,8 @@ class ExecutionStore:
             raise ProviderUnavailable()
 
     @fenced_result_write
-    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False, diagnostic=None):
+    async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False,
+                     diagnostic=None, failure=None):
         from app.services.workspace_telegram_delegation import LinkedHistoryWorkspaceScope, TelegramWorkspaceScope
 
         rid = (self.identity(owner, payload.request_key) if workspace_scope is None else
@@ -251,6 +281,10 @@ class ExecutionStore:
                 # interpret a new receipt status as an in-progress request.
                 row.status = "ambiguous"
                 row.state_json = {"outcome": "rejected"} if rejected else {}
+                if workspace_scope is not None and not rejected:
+                    # Preserve the exact no-result state used by offline
+                    # investigation and erasure. This label is never evidence.
+                    row.error = _failure_reason(failure)
                 if rejected and diagnostic:
                     row.state_json = {**row.state_json, "diagnostic": {
                         **diagnostic, "correlation_id": rid, "attempts": 1,
@@ -266,6 +300,10 @@ class ExecutionStore:
                 # is immutable receipt state and never becomes model instructions.
                 message = getattr(payload, "message", "")
                 title = " ".join(message.split())[:140] if isinstance(message, str) else ""
+                if workspace_scope is not None:
+                    from app.services.workspace_dialogue import is_document_edit_request
+                    if is_document_edit_request(message):
+                        title = "Редактирование документа"
                 brand = {k: row.state_json[k] for k in ("web_brand_reference",) if k in row.state_json}
                 row.state_json = {"response": wire, "history_title": title or "Сохранённый запрос", **brand}
         if access_changed:

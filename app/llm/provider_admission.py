@@ -25,6 +25,22 @@ class ProviderDispatchPaused(RuntimeError):
     """The operator stopped admission to paid provider operations."""
 
 
+class ProviderBusy(ProviderDispatchPaused):
+    """The dispatch wait expired without reserving the requested POST."""
+
+
+class ProviderBudgetExhausted(ProviderDispatchPaused):
+    """The reviewed limit cannot cover the next attempt."""
+
+
+class ProviderSpendUnknown(ProviderDispatchPaused):
+    """The series has a hold that cannot be retried online."""
+
+
+class ProviderJournalUnavailable(ProviderDispatchPaused):
+    """The independent expenditure record could not be verified."""
+
+
 def _file_allows_dispatch(path: str) -> bool:
     try:
         with open(path, "rb") as state:

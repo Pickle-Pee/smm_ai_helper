@@ -4,7 +4,7 @@ from app.marketing_copilot.mentor import MentorAnswerRejected
 from app.models import User
 from app.services import web_usage, web_workspace, workspace_results
 from app.services import workspace_requests as requests
-from app.services.workspace_execution import WorkspaceAccessChanged, parse_scope, require_scope
+from app.services.workspace_execution import WorkspaceAccessChanged, parse_scope, require_dialogue_mode, require_scope
 from app.web_security import WebFailure
 
 
@@ -29,6 +29,7 @@ async def mentor_source(db, uid, message_id):
     if can_ask:
         try:
             await require_scope(db, uid, scope, lock=False)
+            require_dialogue_mode(message)
             await web_usage.require_paid_dispatch(db, scope.org_id, uid)
         except (WorkspaceAccessChanged, web_usage.UsageDenied):
             can_ask = False

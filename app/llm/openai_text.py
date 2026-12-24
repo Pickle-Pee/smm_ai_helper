@@ -479,7 +479,6 @@ async def chat(
     payload: Dict[str, Any] = {
         "model": model,
         "input": messages,
-        # "store": False,
     }
 
     if model.startswith("gpt-5"):
@@ -526,7 +525,8 @@ async def chat(
     # A governed workflow accounts for every POST, including nested capabilities.
     hooks = provider_hooks()
     staging = live_staging_enabled()
-    if staging:
+    private_runtime = staging or settings.authenticated_dialogue_enabled()
+    if private_runtime:
         payload["store"] = False
     single_attempt = single_attempt or hooks is not None or staging
     if hooks is not None and len(hooks) >= 3:
@@ -537,8 +537,8 @@ async def chat(
     posts = 1 if single_attempt else min(MAX_LEGACY_POSTS, max(1, settings.HTTP_RETRIES + 1))
 
     client_options = {}
-    if staging or (settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
-                   and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"):
+    if private_runtime or (settings.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
+                           and settings.OPENAI_BASE_URL == "http://127.0.0.1:8090/v1"):
         client_options["trust_env"] = False
     async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
         for attempt in range(posts):

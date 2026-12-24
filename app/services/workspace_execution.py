@@ -186,7 +186,16 @@ async def _workspace_identity(db, scope, message):
     else:
         identity = ["workspace", scope.owner_id, scope.request_key, scope.revision]
     binding = [scope.model_dump(mode="json", exclude={"message_id"}), message.input_json]
-    return runtime_identity("workspace", identity, binding)
+    image = message.input_json.get("image")
+    variants = image.get("variants", 1) if image is not None else 0
+    return runtime_identity("workspace", identity, binding, images=variants)
+
+
+def require_dialogue_mode(message):
+    """Saved results stay readable across cutovers, paid continuations require matching provenance."""
+    saved = message.generation_context or {}
+    if settings.authenticated_dialogue_enabled() != ("authenticated_v1" in saved):
+        raise WorkspaceAccessChanged()
 
 
 async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False, question=None):
@@ -196,11 +205,23 @@ async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None,
         if settings.WEB_USAGE_ENABLED:
             entitlement_user_id, _ = usage_authority(scope)
             await require_paid_dispatch(db, scope.org_id, entitlement_user_id)
+        saved = message.generation_context or {}
         if not synthetic:
+            require_dialogue_mode(message)
+            if settings.authenticated_dialogue_enabled():
+                if saved.get("scope") != scope.model_dump(mode="json") or saved.get("brand") != brand_fields(brand):
+                    raise WorkspaceAccessChanged()
+                if context is not None:
+                    from app.services.workspace_dialogue import is_document_edit_request
+                    if (context.submitted != message.input_json or context.brand != saved["brand"]
+                            or context.conversation != saved.get("continuation", {}).get("context", {})
+                            or payload_digest(context.dialogue) != saved["authenticated_v1"]
+                            or (is_document_edit_request(context.submitted["message"])
+                                and not settings.WEB_DOCUMENTS_ENABLED)):
+                        raise WorkspaceAccessChanged()
             if mentor:
                 return None  # The separate question claim owns this operation.
             return await _workspace_identity(db, scope, message)
-        saved = message.generation_context or {}
         if (saved.get("scope") != scope.model_dump(mode="json")
                 or not has_synthetic_record(message, mentor=mentor)
                 or saved.get("brand") != brand_fields(brand)

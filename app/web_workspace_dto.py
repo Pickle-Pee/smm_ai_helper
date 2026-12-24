@@ -16,7 +16,11 @@ RequestKey = Annotated[str, Field(pattern=r"^w-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]
 
 RequestState = Literal["pending", "running", "needs_input", "completed", "completed_with_limitations",
                        "blocked", "failed", "ambiguous", "expired", "unsupported"]
-StateReason = Literal["receipt_expired", "recovery_window_elapsed", "never_admitted"]
+StateReason = Literal[
+    "receipt_expired", "recovery_window_elapsed", "never_admitted", "provider_busy",
+    "provider_budget_exhausted", "provider_journal_unavailable", "provider_spend_unknown",
+    "provider_paused", "provider_refused",
+]
 NextAction = Literal["none", "poll", "resubmit_same_key", "answer_clarification", "start_new_request", "wait_for_author"]
 
 

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     WEB_SHARED_HISTORY_ENABLED: bool = False
     WEB_SHARED_HISTORY_WRITES_ENABLED: bool = False
     WEB_TELEGRAM_ORIGIN_BRIDGE_ENABLED: bool = False
+    WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED: bool = False
     WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED: bool = False
     WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING: bool = False
     WEB_WORKSPACE_STAGING_MODELS: frozenset[str] = frozenset()
@@ -189,6 +190,22 @@ class Settings(BaseSettings):
     def graph_execution_window(self):
         if not 0 < self.HTTP_TIMEOUT < self.GRAPH_TIMEOUT_SECONDS < self.GRAPH_LEASE_SECONDS:
             raise ValueError("Require 0 < HTTP_TIMEOUT < GRAPH_TIMEOUT_SECONDS < GRAPH_LEASE_SECONDS")
+        return self
+
+    def authenticated_dialogue_enabled(self) -> bool:
+        return (self.WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED and self.WEB_API_ENABLED
+                and self.WEB_WORKSPACE_ENABLED and self.PROVIDER_SPEND_GUARD_ENABLED
+                and not self.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED
+                and not self.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING)
+
+    @model_validator(mode="after")
+    def dialogue_mode(self):
+        if self.WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED and not self.authenticated_dialogue_enabled():
+            raise ValueError("Authenticated dialogue requires Web, Workspace, SQL guard and no synthetic mode")
+        if self.DEPLOYMENT_ENV == "production" and (
+            self.WEB_WORKSPACE_SYNTHETIC_CONVERSATION_ENABLED or self.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING
+        ):
+            raise ValueError("Synthetic dialogue is unavailable in production")
         return self
 
     @model_validator(mode="after")

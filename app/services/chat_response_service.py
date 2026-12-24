@@ -3,6 +3,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
+from pydantic import ValidationError
+
+from app.config import settings
 from app.llm.spend_journal import stage
 from app.llm.provider_admission import ProviderDispatchPaused
 from app.llm.staging_policy import StagingBudgetExhausted, StagingProviderDenied
@@ -93,12 +96,27 @@ class ChatResponseService:
             elif workspace_dialogue and reply_format.table_only:
                 reply = reply_format.markdown_table(reply)
             return {"reply": reply, "actions": [], "follow_up_question": None}
+        if workspace_dialogue and settings.authenticated_dialogue_enabled():
+            from app.web_workspace_dto import WebChatReply
+
+            # QC receives only the two display fields. Model extras are neither
+            # product data nor authorized input for a second provider call.
+            try:
+                draft = WebChatReply(reply=assistant_raw.get("reply"),
+                                      follow_up_question=assistant_raw.get("follow_up_question"))
+            except ValidationError:
+                return {"reply": ""}
+            assistant_raw = draft.model_dump(include={"reply", "follow_up_question"})
+        if workspace_dialogue and not assistant_raw.get("reply"):
+            return {"reply": ""}
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))
 
         try:
             with stage("qc"):
                 assistant_qc = await qc_shorten(assistant_policy)
         except (StagingBudgetExhausted, ProviderDispatchPaused):
+            if workspace_dialogue and settings.authenticated_dialogue_enabled():
+                raise
             # The draft returned, but staging QC was not admitted. Never publish it.
             if workspace_dialogue:
                 return {"reply": "", "actions": [], "follow_up_question": None}
@@ -106,6 +124,8 @@ class ChatResponseService:
         except StagingProviderDenied:
             raise
         except Exception as exc:
+            if workspace_dialogue and settings.authenticated_dialogue_enabled():
+                raise
             self.logger.error("qc_shorten failed unexpectedly error_type=%s", type(exc).__name__)
             assistant_qc = assistant_policy
 

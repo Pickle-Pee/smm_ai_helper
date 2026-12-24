@@ -95,8 +95,17 @@ async def submit(thread_id: UUID, body: dto.SubmitMessage, request: Request, res
         await db.commit()
     result = await requests.execution_result(db, uid, message_id, api.reader)
     await db.commit()
-    if result.state == "running":
+    if result.state in {"running", "pending"}:
         response.status_code = 202
+    if result.state == "pending":
+        response.headers["Retry-After"] = "2"
+    return result
+
+
+@router.post("/messages/{message_id}/cancel")
+async def cancel_pending(message_id: UUID, request: Request, db: DB, principal: Principal) -> dto.MessageResult:
+    result = await requests.cancel_pending(db, principal.user_id, message_id, graph_reader(request))
+    await db.commit()
     return result
 
 

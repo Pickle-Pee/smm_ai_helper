@@ -33,6 +33,7 @@ class Outcome:
     reason: dto.StateReason | None = None
     snapshot: WorkspaceResultSnapshot | None = None
     live: RunResponse | None = None
+    rejected: bool = False
 
 
 def canonical_hash(payload):
@@ -124,8 +125,15 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
             return Outcome(state, snapshot=saved, live=live)
     if receipt is not None:
         if receipt.status == "ambiguous" and receipt.state_json.get("outcome") == "rejected":
-            return Outcome("failed")
-        return Outcome("ambiguous" if receipt.status == "ambiguous" else "running")
+            return Outcome("failed", rejected=True)
+        if receipt.status == "ambiguous":
+            reason = receipt.error
+            if reason in {"provider_busy", "provider_budget_exhausted", "provider_paused", "provider_refused"}:
+                return Outcome("failed", reason=reason)
+            if reason in {"provider_journal_unavailable", "provider_spend_unknown"}:
+                return Outcome("ambiguous", reason=reason)
+            return Outcome("ambiguous")
+        return Outcome("running")
     if message.core_claimed:
         return Outcome("expired", reason="receipt_expired")
     if (message.generation_context or {}).get("aborted") is True:
