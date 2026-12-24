@@ -259,6 +259,39 @@ def test_main_starts_independent_counts_and_closes_both_queues(monkeypatch, star
     asyncio.run(exercise())
 
 
+def test_authenticated_worker_composes_one_workspace_lane(monkeypatch):
+    from app.services.workspace_queue import WorkspaceWorker
+
+    for flag in ("WEB_API_ENABLED", "WEB_WORKSPACE_ENABLED", "PROVIDER_SPEND_GUARD_ENABLED",
+                 "WEB_WORKSPACE_AUTHENTICATED_DIALOGUE_ENABLED"):
+        monkeypatch.setattr(settings, flag, True)
+
+    async def exercise():
+        ready = asyncio.Event()
+        lanes = []
+
+        async def watch(worker, wakeups, *, lane):
+            if lane == "workspace":
+                lanes.append(worker)
+                ready.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr("app.worker.run_lane", watch)
+        task = asyncio.create_task(main(queue_factory=queue))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        worker, = lanes
+        assert isinstance(worker, WorkspaceWorker)
+        assert worker.api.sessions is worker.sessions
+        assert worker.api.queue.key == GRAPH_WAKEUP_KEY
+
+    asyncio.run(exercise())
+
+
 def test_architecture_worker_execution_has_no_context_acquisition_or_ingress():
     root = Path(__file__).resolve().parents[1]
     runtime = "\n".join(p.read_text(encoding="utf-8") for p in (root / "app/orchestration_runtime").glob("*.py"))

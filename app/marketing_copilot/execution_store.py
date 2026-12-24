@@ -222,33 +222,39 @@ class ExecutionStore:
         return RESPONSE.validate_python(value)
 
     async def claim_workspace(self, scope, payload):
+        async with self.sessions() as session, session.begin():
+            return await self.claim_workspace_in(session, scope, payload, queued=False)
+
+    async def claim_workspace_in(self, session, scope, payload, *, queued):
+        """The caller commits this receipt together with any worker claim."""
         owner = scope.owner_id
         rid = self.workspace_identity(owner, payload.request_key, scope.revision)
         mark, token = fingerprint(payload), uuid.uuid4().hex
         provenance = scope.model_dump(mode="json")
         expected = {"fingerprint": mark, SCOPE_KEY: provenance}
-        async with self.sessions() as session, session.begin():
-            await require_scope(session, owner, scope)
-            created = await session.scalar(insert(MarketingRun).values(
-                run_id=rid, user_id=owner, workflow_type=WORKSPACE_RECEIPT, status="running",
-                input_json=expected, state_json={"token": token},
-            ).on_conflict_do_nothing(index_elements=[MarketingRun.run_id]).returning(MarketingRun.run_id))
-            if created:
-                updated = await session.execute(update(WorkspaceMessage).where(
-                    WorkspaceMessage.id == scope.message_id, WorkspaceMessage.core_claimed.is_(False),
-                    WorkspaceMessage.generation_context["aborted"].astext.is_(None),
-                ).values(core_claimed=True))
-                if updated.rowcount != 1:
-                    # A lost or deleted receipt is never permission to re-execute.
-                    raise ProviderUnavailable()
-                return token, None
-            row = await session.get(MarketingRun, rid)
-            if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
-                raise CopilotAPIError(409, "request_conflict")
-            if row.status in {"completed", "needs_input"}:
-                return None, self.decode_workspace_response(row.state_json["response"])
-            # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
+        message, _ = await require_scope(session, owner, scope)
+        if queued != bool((message.generation_context or {}).get("queue_v1")):
             raise ProviderUnavailable()
+        created = await session.scalar(insert(MarketingRun).values(
+            run_id=rid, user_id=owner, workflow_type=WORKSPACE_RECEIPT, status="running",
+            input_json=expected, state_json={"token": token},
+        ).on_conflict_do_nothing(index_elements=[MarketingRun.run_id]).returning(MarketingRun.run_id))
+        if created:
+            updated = await session.execute(update(WorkspaceMessage).where(
+                WorkspaceMessage.id == scope.message_id, WorkspaceMessage.core_claimed.is_(False),
+                WorkspaceMessage.generation_context["aborted"].astext.is_(None),
+            ).values(core_claimed=True))
+            if updated.rowcount != 1:
+                # A lost or deleted receipt is never permission to re-execute.
+                raise ProviderUnavailable()
+            return token, None
+        row = await session.get(MarketingRun, rid)
+        if row.user_id != owner or row.workflow_type != WORKSPACE_RECEIPT or row.input_json != expected:
+            raise CopilotAPIError(409, "request_conflict")
+        if row.status in {"completed", "needs_input"}:
+            return None, self.decode_workspace_response(row.state_json["response"])
+        # Another claimant owns in-flight work, or an earlier provider outcome is uncertain.
+        raise ProviderUnavailable()
 
     @fenced_result_write
     async def finish(self, owner, payload, token, response=None, *, workspace_scope=None, rejected=False,

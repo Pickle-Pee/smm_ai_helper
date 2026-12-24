@@ -100,6 +100,24 @@ async def admit_workspace_request(db, org_id, user_id, *, image, entitlement_use
         await _check_limit(db, org_times.where(_IMAGE_REQUEST), images, policy.organization_image_limit, "organization")
 
 
+async def recheck_workspace_limits(db, org_id, message):
+    """The accepted request already counts. Check all other usage against current caps."""
+    since = _window(datetime.now(timezone.utc))
+    member = await db.scalar(select(func.count()).select_from(WorkspaceMessage).where(
+        WorkspaceMessage.author_id == message.author_id, WorkspaceMessage.id != message.id,
+        WorkspaceMessage.created_at >= since))
+    if member >= settings.WEB_WORKSPACE_DAILY_LIMIT:
+        raise UsageDenied(429, "quota_exceeded")
+    if settings.WEB_USAGE_ENABLED:
+        policy = await allowance(db, org_id, message.author_id)
+        if not policy.access_enabled:
+            raise UsageDenied(403, "feature_disabled")
+        if policy.organization_request_limit is not None:
+            others = _org_request_times(org_id, since).where(WorkspaceMessage.id != message.id)
+            if await db.scalar(others.with_only_columns(func.count())) >= policy.organization_request_limit:
+                raise UsageDenied(429, "quota_exceeded")
+
+
 async def require_paid_dispatch(db, org_id, user_id):
     if settings.WEB_USAGE_ENABLED and not (await allowance(db, org_id, user_id)).access_enabled:
         raise UsageDenied(403, "feature_disabled")

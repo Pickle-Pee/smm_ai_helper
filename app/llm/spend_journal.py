@@ -32,6 +32,10 @@ class _Busy(Exception):
     """A different operation still owns the single dispatch slot."""
 
 
+class QueuedIdentity(RuntimeIdentity):
+    """An accepted Web operation has no authority to retry a physical stage."""
+
+
 def runtime_identity(policy, identity, binding, *, images=0):
     _require(policy in _POLICIES and identity and binding)
     return RuntimeIdentity(policy, digest(["runtime.v1", identity]), digest(binding), images)
@@ -202,6 +206,25 @@ def inspect(auth):
     return _transaction(auth, lambda plan, calls: None)
 
 
+async def queue_ready(operation):
+    """Check independent history before claiming. Reservation repeats the stage fence."""
+    auth = Authority(settings.PROVIDER_JOURNAL_PATH, settings.PROVIDER_JOURNAL_PIN,
+                     settings.PROVIDER_RECOVERY_EPOCH)
+
+    def verify(plan, calls):
+        _require("workspace" in plan.get("policies", {}) and plan["pricing"] == pricing())
+        if any(r["operation"] == operation or r["state"] == "unknown" for r in calls.values()):
+            raise ProviderSpendUnknown("Unresolved or previously dispatched operation")
+        if any(r["state"] in _PENDING for r in calls.values()):
+            raise _Busy()
+
+    try:
+        await asyncio.to_thread(_transaction, auth, verify)
+    except _Busy:
+        return False
+    return True
+
+
 async def slot_busy():
     """Advisory Web preclaim check. Never a dispatch permit or a release."""
     if not settings.PROVIDER_JOURNAL_PATH or settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING:
@@ -251,8 +274,11 @@ def _reserve(plan, calls, entry):
                 _within(limits, rows, "image", cost, images)
         if "variant" in entry:
             entry["stage"] = name = entry.pop("variant")
+        first_only = entry.pop("first_attempt_only", False)
         for row in calls.values():
             if row["operation"] == op:
+                if first_only and row["stage"] == name:
+                    raise ProviderSpendUnknown("Workspace stage already reserved")
                 _require((row["policy"], row["binding"]) == (policy, binding))
             if row["state"] in _PENDING:
                 if row["state"] == "unknown" or row["operation"] == op:
@@ -383,6 +409,8 @@ async def begin(call, kind, payload, name, maximum, *, source=None, token=None, 
             elif not identity or identity.policy != "mentor":
                 identity = None
         entry["runtime"] = identity
+        if isinstance(identity, QueuedIdentity):
+            entry["first_attempt_only"] = True
         if kind == "image" and _stage.get() in {"image.2", "image.3"}:
             entry["variant"] = _stage.get()
     if continuation is not None:

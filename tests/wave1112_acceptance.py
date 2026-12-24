@@ -198,7 +198,15 @@ async def account(browser, name, first, *, link=False):
 async def send(owner, thread, text, **kwargs):
     payload = {"message": text, "request_key": key(), "revision": 1, **kwargs}
     queued = "image" in kwargs or "context" in kwargs
-    receipt = await request(owner, "POST", thread + "/messages", 202 if queued else 200, json=payload)
+    from app.db import AsyncSessionLocal
+    from app.main import app
+    from app.services.workspace_queue import WorkspaceWorker
+
+    receipt = await request(owner, "POST", thread + "/messages", 202, json=payload)
+    if "image" not in kwargs:
+        assert receipt["state"] == "queued" and receipt["next_action"] == "poll"
+        assert await WorkspaceWorker(AsyncSessionLocal, app.state.copilot_api).once()
+        receipt = await request(owner, "GET", thread + "/requests/" + payload["request_key"])
     assert receipt["state"] == ("running" if queued else "completed"), receipt["state"]
     return receipt, payload
 
@@ -372,17 +380,28 @@ async def exercise(phase, state):
         other = await account(peer, "Coffee", phase == "first")
         if phase == "first":
             thread = state["thread"] = await thread_path(owner, project)
-            first, payload = await send(owner, thread, "Как оценить стартовый пилот?")
-            state["dialogue"] = thread + "/requests/" + payload["request_key"]
-            assert first["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY"
-            assert not ANSWERS[-1]["last_messages"]
-            count = len(POSTS)
-            assert await request(owner, "POST", thread + "/messages", json=payload) == first
-            assert len(POSTS) == count
             await send(peer, await thread_path(peer, other), "Где купить кофе?")
             assert not ANSWERS[-1]["last_messages"]
+            count = len(POSTS)
+            payload = {"message": "Как оценить стартовый пилот?", "request_key": key(), "revision": 1}
+            state["dialogue"] = thread + "/requests/" + payload["request_key"]
+            accepted = await request(owner, "POST", thread + "/messages", 202, json=payload)
+            assert accepted["state"] == "queued" and len(POSTS) == count
+            state["pending_id"] = accepted["user_message"]["id"]
+            # Exit with no poll or worker. Lose all hints in this disposable Redis DB.
+            from redis.asyncio import Redis
+            async with Redis.from_url(settings.REDIS_URL) as hints:
+                await hints.flushdb()
         elif phase == "resume":
+            from app.services.workspace_queue import WorkspaceWorker
             thread = state["thread"]
+            worker = WorkspaceWorker(AsyncSessionLocal, app.state.copilot_api)
+            assert await worker.once()
+            assert not await worker.once(state["pending_id"])
+            first = await request(owner, "GET", state["dialogue"])
+            assert first["user_message"]["id"] == state["pending_id"]
+            assert first["assistant_message"]["result"]["result_kind"] == "CHAT_REPLY"
+            assert not ANSWERS[-1]["last_messages"]
             await send(owner, thread, "Продолжи предыдущий ответ")
             history = json.dumps(ANSWERS[-1]["last_messages"], ensure_ascii=False)
             assert "стартовый" in history and ANSWER in history and "кофе" not in history

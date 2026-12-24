@@ -19,7 +19,7 @@ from app.services import workspace_images as images
 from app.web_security import WebFailure
 
 RECOVERY_WINDOW = timedelta(days=7)
-ACTIVE = {"pending", "running"}
+ACTIVE = {"pending", "queued", "running"}
 GRAPH_STATES = {"COMPLETED": "completed", "COMPLETED_WITH_LIMITATIONS": "completed_with_limitations",
                 "FAILED": "failed", "BLOCKED": "blocked"}
 RECEIPT_STATES = {"DIRECT_RESULT": "completed", "MODULE_RESULT": "completed",
@@ -65,6 +65,16 @@ async def store_snapshot(db, message, state, kind, payload, source, *, graph):
     return snapshot
 
 
+async def matching_graph(db, message):
+    scope = (message.generation_context or {}).get("scope")
+    rid = identity("copilot.run.v1", message.author_id, message.request_key)
+    graph = await db.get(MarketingRun, rid)
+    if scope and graph is not None and graph.input_json.get(SCOPE_KEY) == scope:
+        if graph.user_id != message.author_id or graph.workflow_type != WORKFLOW_TYPE:
+            raise WebFailure(404, "not_found")
+        return graph
+
+
 async def inspect(db, message, viewer, reader=None, *, project=False):
     """Materialization requires a locked thread. Recovery only reads existing snapshots."""
     if db.info.get("recovery_read"):
@@ -106,11 +116,9 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
 
     # A process can die after committing the graph but before finalizing its HTTP receipt.
     if message.core_claimed and scope is not None:
-        rid = identity("copilot.run.v1", message.author_id, message.request_key)
-        graph = await db.get(MarketingRun, rid)
-        if graph is not None and graph.input_json.get(SCOPE_KEY) == scope:
-            if graph.user_id != message.author_id or graph.workflow_type != WORKFLOW_TYPE:
-                raise WebFailure(404, "not_found")
+        graph = await matching_graph(db, message)
+        if graph is not None:
+            rid = graph.run_id
             state = GRAPH_STATES.get(graph.status.upper(), "running")
             live = None
             if project:
@@ -136,6 +144,9 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
         return Outcome("running")
     if message.core_claimed:
         return Outcome("expired", reason="receipt_expired")
+    if (message.generation_context or {}).get("queue_v1"):
+        from app.services.workspace_queue import queued_outcome
+        return await queued_outcome(db, message)
     if (message.generation_context or {}).get("aborted") is True:
         return Outcome("expired", reason="never_admitted")
     if datetime.now(timezone.utc) - message.created_at >= RECOVERY_WINDOW:
