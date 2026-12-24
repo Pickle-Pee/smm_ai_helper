@@ -234,3 +234,32 @@ def test_stop_after_durable_dispatch_transition_prevents_post(campaign, monkeypa
         asyncio.run(post(lambda _: pytest.fail("stopped")))
     row, = j.inspect(auth).values()
     assert row["state"] == "dispatching"
+
+
+def test_native_handoff_requires_the_exact_saved_conversation():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.marketing_copilot.api_contracts import ExecuteRequest
+    from app.marketing_copilot.api_errors import ProviderUnavailable
+    from app.marketing_copilot.execution_store import ExecutionStore, WORKFLOW_TYPE, fingerprint
+    from app.models import MarketingRun
+
+    key = "tg:71:71:81"
+    request = ExecuteRequest(request_key=key, message="test", context_version=0)
+    row = MarketingRun(user_id=7, workflow_type=WORKFLOW_TYPE, status="completed",
+                       state_json={"response": {"kind": "CONVERSATION"}},
+                       input_json={"fingerprint": fingerprint(request)})
+    sessions = MagicMock()
+    get = sessions.return_value.__aenter__.return_value.get = AsyncMock(return_value=row)
+    store = ExecutionStore(sessions)
+    asyncio.run(store.require_conversation_source(7, key, "test", 0))
+    get.assert_awaited_once_with(MarketingRun, store.identity(7, key))
+    for owner, text, version in ((7, "changed", 0), (7, "test", None), (8, "test", 0)):
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(store.require_conversation_source(owner, key, text, version))
+    row.state_json = {"response": {"kind": "NEEDS_INPUT"}}
+    with pytest.raises(ProviderUnavailable):
+        asyncio.run(store.require_conversation_source(7, key, "test", 0))
+    get.return_value = None
+    with pytest.raises(ProviderUnavailable):
+        asyncio.run(store.require_conversation_source(7, key, "test", 0))
