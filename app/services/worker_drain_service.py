@@ -99,12 +99,12 @@ class WorkerDrainControl:
                                 Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
                                 JobExecution.available_at > now),
         ).outerjoin(JobExecution).outerjoin(outstanding, outstanding.c.job_id == Job.job_id)
-            .where(Job.kind.in_(["marketing.step", "orchestration.module"]))
+            .where(Job.kind.in_(["marketing.step", "orchestration.module", "workspace.request"]))
             .group_by(Job.kind))).all()
         lanes = {name: dict(outstanding_attempts=0, active_leases=0, pending_jobs=0, deferred_jobs=0)
-                 for name in ("fixed", "graph")}
+                 for name in ("fixed", "graph", "workspace")}
         for kind, outstanding, active, pending, deferred in counts:
-            name = "fixed" if kind == "marketing.step" else "graph"
+            name = {"marketing.step": "fixed", "orchestration.module": "graph", "workspace.request": "workspace"}[kind]
             lanes[name] = dict(outstanding_attempts=int(outstanding), active_leases=active,
                                pending_jobs=pending, deferred_jobs=deferred)
         mail = EmailDeliveryJob

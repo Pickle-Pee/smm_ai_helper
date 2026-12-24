@@ -206,7 +206,7 @@ def _log_provider_event(fields, *, level=logging.INFO):
 async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None, task=None):
     """Observe exactly one POST using the same envelope barrier as the caller."""
     payload = deepcopy(payload)  # Keep pricing, approval and dispatch on a single snapshot.
-    await check_provider_admission()
+    identity = await check_provider_admission()
     reject_service_credentials(payload)
     schema = payload.get("text", {}).get("format", {}).get("schema")
     fields = {
@@ -291,7 +291,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             # Retain the staging fence on an unusable 2xx envelope.
             # Preserve the observed envelope and counters even on cancellation.
             await record_staging_response(response, reservation)
-        if hooks:
+        if hooks or isinstance(identity, spend_journal.QueuedIdentity):
             # Establish the provider failure before saving diagnostics so a
             # receipt outage cannot replace the original HTTP/envelope error.
             response.raise_for_status()

@@ -90,6 +90,12 @@ class MarketingWorker:
         return True
 
 
+class ScanInterval:
+    """The single-slot Workspace lane needs only the PostgreSQL due scan."""
+    async def wait(self):
+        await asyncio.sleep(1)
+
+
 async def run_lane(worker, queue, *, lane):
     """Every iteration scans PostgreSQL before consulting an expendable hint."""
     # Python 3.11 asyncio.wait_for (used by Redis socket writes) can return
@@ -133,6 +139,11 @@ async def main(*, sessions=AsyncSessionLocal, queue_factory=RedisWakeups,
             log.info("Worker lanes ready fixed=%s graph=%s registry=%s",
                      settings.WORKER_CONCURRENCY, settings.GRAPH_WORKER_CONCURRENCY, graph.metadata.version)
             async with asyncio.TaskGroup() as group:
+                if settings.authenticated_dialogue_enabled():
+                    from app.marketing_copilot.production import build_production_copilot_api
+                    from app.services.workspace_queue import WorkspaceWorker
+                    api = build_production_copilot_api(sessions=sessions, queue=graph_queue)
+                    group.create_task(run_lane(WorkspaceWorker(sessions, api), ScanInterval(), lane="workspace"))
                 if settings.WEB_API_ENABLED and settings.WEB_EMAIL_AUTH_ENABLED and email_outbox.configured():
                     email_queue = queue_factory(key=email_outbox.QUEUE_KEY)
                     resources.push_async_callback(email_queue.close)

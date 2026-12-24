@@ -119,7 +119,8 @@ class CopilotAPIService:
         await self.executions.finish(owner, payload, token, response)
         return response
 
-    async def execute_for_workspace(self, context, payload):
+    @staticmethod
+    def validate_workspace(context, payload):
         scope = context.scope
         if scope.request_key != payload.request_key or payload.context_version is not None:
             raise CopilotAPIError(409, "request_conflict")
@@ -127,11 +128,18 @@ class CopilotAPIService:
             mode="json", exclude={"request_key"}, exclude_unset=True,
         ) != context.submitted:
             raise CopilotAPIError(409, "request_conflict")
-        token, replay = await self.executions.claim_workspace(scope, payload)
+
+    async def execute_for_workspace(self, context, payload):
+        self.validate_workspace(context, payload)
+        token, replay = await self.executions.claim_workspace(context.scope, payload)
         if replay is not None:
             return replay
+        return await self.execute_claimed_workspace(context, payload, token)
+
+    async def execute_claimed_workspace(self, context, payload, token):
+        scope = context.scope
         try:
-            with workspace_provider(self.sessions, scope.owner_id, scope, context=context):
+            with workspace_provider(self.sessions, scope.owner_id, scope, context=context, token=token):
                 await check_provider_admission()
                 response = await self._execute_claimed(
                     None, scope.owner_id, brand_entries(context.brand), payload, time.monotonic(),
