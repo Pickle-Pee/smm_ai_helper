@@ -69,6 +69,8 @@ def test_only_explicit_workflow_services_integrate_job_persistence():
         SERVICE,
         ROOT / "app" / "workflows" / "service.py",
         ROOT / "app" / "orchestration_runtime" / "service.py",
+        # Owns workspace.request transitions for admission, cancellation and execution.
+        ROOT / "app" / "services" / "workspace_queue.py",
     }
     offenders = []
     for path in (ROOT / "app").rglob("*.py"):
