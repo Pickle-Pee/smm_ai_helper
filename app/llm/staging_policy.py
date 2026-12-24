@@ -16,7 +16,7 @@ from redis.exceptions import RedisError
 
 from app.config import settings
 from app.llm.provider_admission import (
-    check_provider_admission, has_native_admission, has_synthetic_workspace_admission, has_workspace_admission,
+    check_provider_admission, derived_parent, has_native_admission, has_synthetic_workspace_admission, has_workspace_admission,
 )
 from app.model_generation_policy import ModuleOutputBudget
 from app.redis_keys import STAGING_BUDGET_KEY as BUDGET_KEY
@@ -111,7 +111,40 @@ _CREDENTIAL = re.compile(
 )
 
 
-def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None):
+def native_template(stage, payload):
+    """Pin all but one server-produced value. Domain-separated from exact wires."""
+    if stage == "image":
+        field = payload["prompt"]
+        frozen = dict(payload, prompt=None)
+    elif stage == "answer":
+        system, user = payload["input"]
+        prefix = "INPUT_JSON:\n"
+        if user["role"] != "user" or not user["content"].startswith(prefix):
+            raise ValueError
+        data = json.loads(user["content"][len(prefix):])
+        field = data.pop("facts_json")
+        if not isinstance(field, dict):
+            raise ValueError
+        frozen = dict(payload, input=[system, dict(user, content=data)])
+    else:
+        raise ValueError
+    return payload_digest(["native.continuation.v1", stage, frozen]), field
+
+
+def _continuation(stage, payload):
+    if not has_native_admission() or stage not in ("answer", "image"):
+        return None
+    try:
+        template, field = native_template(stage, payload)
+        parent = derived_parent("brief" if stage == "image" else "facts", field)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if parent and template in settings.WEB_WORKSPACE_STAGING_PAYLOAD_SHA256:
+        return template, parent
+
+
+def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None,
+                             stage=None):
     """Validate the actual endpoint envelope and its server-owned source admission."""
     kind = {
         f"{OFFICIAL_BASE}/responses": "text",
@@ -180,14 +213,16 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
     if _CREDENTIAL.search(json.dumps(payload, ensure_ascii=False)):
         raise StagingProviderDenied("Staging payload contains credential markers")
     if (not has_synthetic_workspace_admission()
-            and payload_digest(payload) not in settings.WEB_WORKSPACE_STAGING_PAYLOAD_SHA256):
+            and payload_digest(payload) not in settings.WEB_WORKSPACE_STAGING_PAYLOAD_SHA256
+            and not _continuation(stage, payload)):
         raise StagingProviderDenied("Staging fixture payload is unapproved")
     return kind
 
 
 async def reserve_staging_post(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None,
                                call_id=None, stage=None):
-    kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget)
+    kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget, stage=stage)
+    continuation = _continuation(stage, payload)
     digest = await check_provider_admission()
     operations = settings.WEB_WORKSPACE_STAGING_OPERATION_LIMITS
     # Dynamic workspace calls are authorized by source, not a fixed wire
@@ -228,7 +263,7 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
         if call_id is None:
             return reservation  # Redis-only budget probe. No transport authority.
         ticket = await spend_journal.begin(call_id, kind, payload, stage, charge, source=digest,
-                                           token=reservation, input_limit=wire_size + 1024)
+                                           token=reservation, input_limit=wire_size + 1024, continuation=continuation)
         return reservation, ticket
     except BaseException:
         await asyncio.shield(_release_before_send(reservation, kind, charge, limits, prefix, row))

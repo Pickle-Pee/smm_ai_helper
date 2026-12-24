@@ -17,6 +17,7 @@ from app.services.chat_response_service import ChatResponseService
 from app.services.chat_url_service import ChatUrlService
 from app.services.intent_router import detect_intent
 from app.services.requested_reply_format import RequestedReplyFormat
+from app.llm.provider_admission import native_derivation
 from app.services.scope_guard import scope_guard
 
 
@@ -120,6 +121,8 @@ class ChatService:
             # Only the conversation overlay changes for this generation.
             if selected_brand and "brand_name" in selected_brand:
                 brand_context["brand_name"] = selected_brand["brand_name"]
+            if not profile_context:
+                native_derivation("facts", brand_context)
             summary = context_update.summary
 
         clarify_channels = not isolated and context_update.facts_json.get("channels_withdrawn")

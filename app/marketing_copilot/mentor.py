@@ -45,7 +45,7 @@ from . import mentor_structured
 from .mentor_coverage import prepare_evidence
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
-from app.llm.spend_journal import stage
+from app.llm.spend_journal import runtime_operation, stage
 from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission
 from app.services.telegram_brand_selection import require_generation_reference, selected_brand_provider
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -631,7 +631,10 @@ class CaseMentorService:
             boundary = (workspace_provider(self.sessions, actor.owner_id, actor, mentor=True, question=request.question)
                         if isinstance(actor, WorkspaceScope)
                         else selected_brand_provider(actor, reference, sessions=self.sessions))
-            with boundary:
+            owner = actor.owner_id if isinstance(actor, WorkspaceScope) else actor
+            identity = (["mentor", owner, run_id, key] if isinstance(actor, WorkspaceScope)
+                        else ["telegram", actor, request.request_key])
+            with boundary, runtime_operation("mentor", identity, [run_id, request.question, reference]):
                 if needs_channel_choice(scope):
                     await check_provider_admission()
                     focus = "verification"

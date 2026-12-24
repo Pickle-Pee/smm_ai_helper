@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy.exc import SQLAlchemyError
 from app.llm.telemetry import graph_call_context, remaining_execution_seconds
 from app.llm.openai_text import ModelResponseError
+from app.llm.spend_journal import runtime_operation
 from app.llm.provider_admission import check_provider_admission
 
 from app.module_execution import ModuleExecutorDispatcher
@@ -68,6 +69,13 @@ class ModuleGraphWorker:
             return nullcontext()
         return selected_brand_provider(provenance["actor"], provenance["reference"], sessions=self.service.sessions)
 
+    @staticmethod
+    def _operation(item):
+        if getattr(item, "workspace_scope", None) is not None or not getattr(item, "owner_id", None):
+            return nullcontext()
+        return runtime_operation("graph", ["graph", item.owner_id, item.run_id],
+                                 [item.run_id, getattr(item, "telegram_brand", None)])
+
     async def once(self, job_id=None):
         item = await self.service.claim(job_id)
         if item is None:
@@ -81,7 +89,7 @@ class ModuleGraphWorker:
             binding, request = work
             hooks = await self.service.provider_hooks(item) if hasattr(self.service, "provider_hooks") else None
             async with asyncio.timeout(self.timeout_seconds) as timeout:
-                with self._brand_admission(item), graph_call_context(item, request, timeout, hooks):
+                with self._brand_admission(item), self._operation(item), graph_call_context(item, request, timeout, hooks):
                     await check_provider_admission()
                     result = await self.dispatcher.dispatch(binding, request)
             if result.normalized_result.module_status is ModuleResultStatus.BLOCKED:
@@ -95,7 +103,8 @@ class ModuleGraphWorker:
                         raise RuntimeContractError("POSITIONING verifier unavailable")
                     hooks = await self.service.provider_hooks(item, verification=True)
                     async with asyncio.timeout_at(timeout.when()) as verification_timeout:
-                        with self._brand_admission(item), graph_call_context(item, request, verification_timeout, hooks):
+                        with (self._brand_admission(item), self._operation(item),
+                              graph_call_context(item, request, verification_timeout, hooks)):
                             await check_provider_admission()
                             decision = await review_positioning(verifier, result, evidence)
                     await self.service.record_verification(item, decision)
