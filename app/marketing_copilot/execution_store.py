@@ -24,7 +24,7 @@ from app.services.telegram_brand_selection import SelectionUnavailable
 from app.services.workspace_execution import SCOPE_KEY, WorkspaceAccessChanged, require_scope
 from app.telegram_request_identity import COPILOT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
 from app.web_workspace_dto import WebChatReply
-from .api_contracts import ExecuteResponse
+from .api_contracts import ExecuteRequest, ExecuteResponse
 from .api_errors import CopilotAPIError, ProviderUnavailable
 
 REJECTED_TYPE = markers.REJECTED_TYPE
@@ -47,6 +47,18 @@ class ExecutionStore:
     @staticmethod
     def identity(owner, key):
         return execution_record_id(WORKFLOW_TYPE, owner, key)
+
+    async def require_conversation_source(self, owner, key, message, context_version):
+        """Check the exact completed native handoff before a synthetic chat send."""
+        context = {"context_version": context_version} if context_version is not None else {}
+        source = ExecuteRequest(request_key=key, message=message, **context)
+        async with self.sessions() as db:
+            receipt = await db.get(MarketingRun, self.identity(owner, key))
+            if (receipt is None or receipt.user_id != owner or receipt.workflow_type != WORKFLOW_TYPE
+                    or receipt.input_json != {"fingerprint": fingerprint(source)}
+                    or receipt.status != "completed"
+                    or (receipt.state_json or {}).get("response", {}).get("kind") != "CONVERSATION"):
+                raise ProviderUnavailable()
 
     async def _validate_admission(self, session, owner, payload, actor, reference):
         # A completed Copilot receipt can delegate CONVERSATION to ordinary

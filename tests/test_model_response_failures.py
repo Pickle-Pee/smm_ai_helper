@@ -107,6 +107,8 @@ def install_response(monkeypatch, response):
     def client(**kwargs):
         return original(**kwargs, transport=httpx.MockTransport(handle), trust_env=False)
 
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", client)
     monkeypatch.setattr(logging.getLogger("app.llm.openai_text"), "disabled", False)
     return requests

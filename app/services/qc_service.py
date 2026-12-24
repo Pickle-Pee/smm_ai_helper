@@ -4,6 +4,7 @@ from typing import List
 
 from app.agents.utils import safe_json_parse
 from app.config import settings
+from app.llm.spend_journal import stage
 from app.llm.openai_text import chat as openai_chat
 
 
@@ -29,13 +30,14 @@ class QCService:
             {"role": "user", "content": prompt},
         ]
 
-        content_resp, _usage = await openai_chat(
-            messages=messages,
-            model=settings.DEFAULT_TEXT_MODEL_LIGHT,
-            temperature=None,
-            max_output_tokens=1500,
-            response_format={"type": "json_object"},
-        )
+        with stage("qc"):
+            content_resp, _usage = await openai_chat(
+                messages=messages,
+                model=settings.DEFAULT_TEXT_MODEL_LIGHT,
+                temperature=None,
+                max_output_tokens=1500,
+                response_format={"type": "json_object"},
+            )
 
         data = safe_json_parse(content_resp)
         if data.get("status") == "revise":

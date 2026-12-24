@@ -24,6 +24,8 @@ def install_transport(monkeypatch, responder):
         result = original(**kwargs, transport=httpx.MockTransport(responder))
         clients.append(result)
         return result
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", client)
     monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://provider.test/v1")
     monkeypatch.setattr(settings, "HTTP_RETRIES", 8)  # Graph explicitly opts out.

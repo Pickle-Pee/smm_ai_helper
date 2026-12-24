@@ -272,6 +272,8 @@ def test_strategy_http_real_stores_fake_transport_worker_and_readonly_polling(mv
         def http_client(**kwargs):
             kwargs.setdefault("transport", httpx.MockTransport(respond))
             return original(**kwargs)
+        from tests.mock_provider import isolate_wire_test
+        isolate_wire_test(monkeypatch)
         monkeypatch.setattr(httpx, "AsyncClient", http_client)
         api = build_production_copilot_api(sessions=mvp_database, queue=q, analyzer=site)
         runtime = build_production_graph_runtime(sessions=mvp_database, queue=q, analyzer=site)

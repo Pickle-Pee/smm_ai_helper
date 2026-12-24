@@ -1,6 +1,6 @@
 """Request-local admission callback shared by text and image transports."""
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 import anyio
@@ -32,6 +32,58 @@ def provider_admission(check, *, workspace=False, synthetic=False):
         yield
     finally:
         _admission.reset(token)
+
+
+_native = ContextVar("native_fixture", default=False)
+
+
+def has_native_admission():
+    return has_provider_admission() and _native.get() is _admission.get()[0]
+
+
+def native_digest(actor, lane, message, options):
+    from app.llm.spend_journal import digest
+
+    return digest(["native.v1", actor, lane, message, options])
+
+
+@contextmanager
+def _native_scope(source):
+    async def approved():
+        if source not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256:
+            raise ProviderDispatchPaused("Unapproved native fixture")
+        return source
+
+    token = _native.set(approved)
+    try:
+        with provider_admission(approved):
+            yield
+    finally:
+        _native.reset(token)
+
+
+def native_fixture(actor, payload, lane, reference):
+    """Only direct keyed synthetic QA. Exact wire approval is additionally mandatory."""
+    if not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING or reference is not None or has_provider_admission():
+        return nullcontext()
+    if lane not in {"chat", "intent", "image"} or not payload.request_key:
+        return nullcontext()
+    if lane == "image":
+        if payload.variants != 1 or payload.brand is not None or payload.overlay is not None:
+            return nullcontext()
+        options = [payload.platform, payload.use_case, payload.variants]
+        message = payload.message
+    else:
+        if lane == "chat":
+            if payload.attachments or payload.user_id != f"tg:{actor}":
+                return nullcontext()
+            message = payload.text
+        else:
+            if payload.model_fields_set - {"message", "request_key", "context_version"}:
+                return nullcontext()
+            message = payload.message
+        lane, options = "conversation", [payload.context_version]
+    return _native_scope(native_digest(actor, lane, message, options))
 
 
 def has_provider_admission():

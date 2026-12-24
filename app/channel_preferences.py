@@ -81,8 +81,10 @@ _SWITCH = re.compile(
     rf"(?:со?|из)\s+(?P<front>.+?)\s+{_OWNER}{_TRANSITION}|"
     r"(?:замен(?:и(?:те)?|яем|им)|меняем)\s+(?P<old>.+?))\s+(?:только\s+)?(?:на|в|во)\s+(?P<items>.+)", re.I,
 )
+_USE = r"(?:будем использовать|используем|будем работать во?)\s+"
+_AFTER = re.compile(rf"{_WHEN}(?:{_USE})?(?P<items>\S+)\s+вместо\s+(?P<source>\S+)", re.I)
 _INSTEAD = re.compile(
-    rf"{_WHEN}вместо\s+(?P<source>\S+)\s*[—–-]?\s+{_WHEN}(?:только\s+)?(?P<items>.+)", re.I,
+    rf"{_WHEN}вместо\s+(?P<source>\S+)\s*[—–-]?\s+{_WHEN}(?:{_USE})?(?:только\s+)?(?P<items>.+)", re.I,
 )
 _INVERTED = re.compile(rf"{_WHEN}(?:на|во?)\s+(?P<items>.+?)\s+(?:переходим|перейд[её]м)", re.I)
 _CONTRAST = re.compile(rf"{_WHEN}не\s+(?P<old>.+?),?\s+а\s+(?P<items>.+)", re.I)
@@ -151,7 +153,7 @@ def _clause(text):
     if match := _CONTRAST.fullmatch(text):
         if _names_only(match["old"]):
             return _choice(match["items"])
-    if match := _SWITCH.fullmatch(text) or _INSTEAD.fullmatch(text):
+    if match := _SWITCH.fullmatch(text) or _INSTEAD.fullmatch(text) or _AFTER.fullmatch(text):
         source = match["source"] or match.groupdict().get("front") or match.groupdict().get("old")
         if not source or _names_only(source):
             choice = _choice(match["items"])
@@ -205,6 +207,9 @@ def _sentence(text):
             return []
         text = lead
     body = text.rstrip(".!")
+    if re.fullmatch(rf"{_WHEN}{_OWNER}(?:не\s+{_USE}\S+\s+вместо\s+\S+|"
+                    rf"вместо\s+\S+\s+не\s+{_USE}\S+)", body, re.I):
+        return []
     if change := _clause(body):
         if change.original == body:
             return [_Change(change.kind, change.names, original=text)]

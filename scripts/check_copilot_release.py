@@ -111,6 +111,12 @@ def main():
     assert saved["keys"] == before["keys"] and sorted(saved["attempts"]) == [1, 2]
     assert provider()["module_calls"] == 2
 
+    # The fake server confirms the interrupted second module call. Fence
+    # the idle worker before retiring its full reserve in the next epoch.
+    clean_stop("worker")
+    print(compose("exec", "-T", "backend", "python", "-m", "tests.release_spend", "recover"))
+    compose("start", "worker")
+
     # Exercise complete delivery independently on a new synthetic request.
     fresh = json.loads(request("/copilot/execute", actor=456, payload={
         "request_key": "release-control", "message": "Build a strategy", "context": context}))
@@ -121,6 +127,7 @@ def main():
     assert control["statuses"] == ["succeeded"] * 3 and control["artifacts"] == len(set(control["keys"])) == 3
     assert control["attempts"] == [1, 1, 1]
     assert provider()["module_calls"] == 5
+    print(compose("exec", "-T", "backend", "python", "-m", "tests.release_spend", "verify"))
     assert database_probe(rid)["keys"] == before["keys"]
     compose("start", "redis")
     wait(lambda: json.loads(request("/ready"))["status"] == "ready")

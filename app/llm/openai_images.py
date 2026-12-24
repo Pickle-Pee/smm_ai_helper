@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from app.config import settings
-from app.llm import monetary_guard, usage_observer
+from app.llm import monetary_guard, spend_journal, usage_observer
 from app.services.result_commit import complete_before_cancel
 from app.llm.provider_retry import ambiguous_response
 from app.llm.provider_admission import check_provider_admission
@@ -74,7 +74,7 @@ async def _observed_image_post(model, send, *, spend_payload=None, staging_reque
     observed = await usage_observer.started(call_id, "image", model, correlation_fields())
     response = None
     sent = False
-    finish_spend = None
+    finish_spend = ticket = None
     try:
         if observed:
             await check_provider_admission()
@@ -83,17 +83,26 @@ async def _observed_image_post(model, send, *, spend_payload=None, staging_reque
             await check_provider_admission()
         if staging_request is not None:
             request, payload = staging_request
-            reservation = await reserve_staging_post(str(request.url), payload, len(request.content))
+            reservation, ticket = await reserve_staging_post(
+                str(request.url), payload, len(request.content), call_id=call_id, stage="image",
+            )
             log_staging_post(request, reservation)
+        else:
+            ticket = await spend_journal.standard(call_id, "image", spend_payload, "image")
         sent = True
         response = await send()
-        if staging_request is not None and _staging_image_received(response, model):
+        valid = _staging_image_received(response, model)
+        if ticket is not None:
+            await ticket.finish(response, valid)
+        if staging_request is not None and valid:
             await record_staging_response(response, reservation)
         return response
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         sent = False
         raise
     finally:
+        if ticket is not None and response is None:
+            await ticket.lost()
         if observed or finish_spend is not None:
             status = response.status_code if response is not None else None
             try:

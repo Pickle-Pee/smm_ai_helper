@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.llm.provider_admission import has_native_admission
 from app.models import Conversation
 from app.services.facts_extractor import extract_facts
 from app.services.summary_updater import update_summary
@@ -39,7 +40,13 @@ class ChatContextService:
         )
         conversation.facts_json = facts_update["facts"]
 
-        summary = await update_summary(conversation.summary or "", last_messages[-20:])
+        # A first-turn native fixture has no previous dialogue to summarize.
+        # The full turn is already present in the answer packet.
+        if (has_native_admission() and not conversation.summary
+                and last_messages == [{"role": "user", "text": user_message}]):
+            summary = ""
+        else:
+            summary = await update_summary(conversation.summary or "", last_messages[-20:])
         conversation.summary = summary
         conversation.updated_at = datetime.utcnow()
         await self.db_session.commit()

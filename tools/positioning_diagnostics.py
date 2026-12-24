@@ -78,7 +78,7 @@ async def capture_wire(arguments, *, model):
     from app.config import settings
     from app.orchestration_runtime.model_adapter import production_model_call
     import httpx
-    payload = {}
+    captured = {}
 
     class CaptureClient:
         def __init__(self, **kwargs):
@@ -90,19 +90,21 @@ async def capture_wire(arguments, *, model):
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, url, *, headers, json):
-            payload.update(copy.deepcopy(json))
-            raise _Captured()
+    async def capture(client, url, *, payload, **kwargs):
+        captured.update(copy.deepcopy(payload))
+        raise _Captured()
 
-    # No real client is constructed, no credentials/URL are copied or emitted.
-    with patch.object(httpx, "AsyncClient", CaptureClient), patch.object(settings, "DEFAULT_TEXT_MODEL_HARD", model):
+    # Capture at the envelope boundary, before any spend or provider authority.
+    with (patch.object(httpx, "AsyncClient", CaptureClient),
+          patch("app.llm.openai_text._post_response", capture),
+          patch.object(settings, "DEFAULT_TEXT_MODEL_HARD", model)):
         try:
             await production_model_call(**arguments)
         except _Captured:
             pass
-    if not payload:
+    if not captured:
         raise DiagnosticError("wire_not_captured")
-    return payload
+    return captured
 
 
 def metadata(replay):
@@ -299,14 +301,15 @@ async def live_probe(payloads, *, cases, max_calls, opt_in=False):
         raise DiagnosticError("live_policy_rejected")
     import httpx
     from app.config import settings
-    from app.llm.openai_text import _response_metadata
+    from app.llm.openai_text import _post_response, _response_metadata
     results = []
     async with httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT) as client:
         for case in cases:
             record = {"case": case}
             try:
-                response = await client.post(settings.OPENAI_BASE_URL.rstrip("/") + "/responses",
-                    headers={"Authorization": "Bearer " + settings.OPENAI_API_KEY}, json=payloads[case])
+                response = await _post_response(client, settings.OPENAI_BASE_URL.rstrip("/") + "/responses",
+                    headers={"Authorization": "Bearer " + settings.OPENAI_API_KEY},
+                    payload=payloads[case], single_attempt=True)
                 record["http_status"] = response.status_code
                 request_id = response.headers.get("x-request-id", "")
                 if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):

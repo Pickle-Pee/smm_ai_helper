@@ -60,6 +60,8 @@ def install(monkeypatch, *responses):
         result = original(**kwargs, transport=httpx.MockTransport(respond), trust_env=False)
         clients.append(result)
         return result
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return requests, clients
 
@@ -306,6 +308,8 @@ def test_token_exhaustion_cannot_expand_capped_payload(monkeypatch, caplog, empt
         assert payload["max_output_tokens"] <= MAX_OUTPUT_TOKENS_CAP
         assert payload["text"]["format"] == FORMAT
         return httpx.Response(200, json=body)
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
         **kw, transport=httpx.MockTransport(respond), trust_env=False))
     with pytest.raises(ModelResponseError) as caught:

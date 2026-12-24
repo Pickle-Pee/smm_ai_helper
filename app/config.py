@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     NATIVE_OPERATION_MARKER_KEY: SecretStr = SecretStr("")
     PROVIDER_DISPATCH_ENABLED: bool = True
     PROVIDER_DISPATCH_STATE_FILE: str = ""
+    PROVIDER_JOURNAL_PATH: str = ""
+    PROVIDER_JOURNAL_PIN: str = ""
+    PROVIDER_RECOVERY_EPOCH: int = Field(default=0, ge=0)
     PROVIDER_SPEND_GUARD_ENABLED: bool = False
     PROVIDER_TEXT_RATES_MICROUSD_PER_MILLION: dict[str, tuple[int, int]] = Field(default_factory=dict)
     PROVIDER_IMAGE_MAX_POST_MICROUSD: dict[str, int] = Field(default_factory=dict)

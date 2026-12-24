@@ -45,6 +45,7 @@ from . import mentor_structured
 from .mentor_coverage import prepare_evidence
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
 from .provider_adapters import application_model_call, expected_provider_failure
+from app.llm.spend_journal import stage
 from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission
 from app.services.telegram_brand_selection import require_generation_reference, selected_brand_provider
 from app.services.expert_instruction_composer import ExpertInstructionComposer
@@ -672,7 +673,8 @@ class CaseMentorService:
         try:
             await check_provider_admission()
             attempts.count += 1
-            return await self.model_call(**kwargs)
+            with stage("repair"):
+                return await self.model_call(**kwargs)
         except (StagingBudgetExhausted, ProviderDispatchPaused) as exc:
             raise _RejectedOutput() from exc
         except ProviderUnavailable as exc:
@@ -749,7 +751,8 @@ class CaseMentorService:
         async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
             await check_provider_admission()
             attempts.count += 1
-            raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
+            with stage("mentor"):
+                raw = await self.model_call(instruction=instruction, text=provider_input, response_schema=schema)
             if catalog is not None:
                 generated = _parse_answer(generation, raw)
                 try:

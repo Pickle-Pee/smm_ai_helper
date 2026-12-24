@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import hashlib
 import time
@@ -15,7 +16,7 @@ from app.llm.provider_retry import ambiguous_response
 
 from app.llm.provider_admission import check_provider_admission
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
-from app.llm import monetary_guard, usage_observer
+from app.llm import monetary_guard, spend_journal, usage_observer
 from app.services.result_commit import complete_before_cancel
 from app.llm.telemetry import DurableHooks, correlation_fields, cancellation_outcome, safe_label, safe_provider_id, provider_hooks
 from app.config import settings, TOKEN_BUDGETS, MAX_OUTPUT_TOKENS_CAP
@@ -202,8 +203,9 @@ def _log_provider_event(fields, *, level=logging.INFO):
             *fields.values(), extra=fields)
 
 
-async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None):
+async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None, task=None):
     """Observe exactly one POST using the same envelope barrier as the caller."""
+    payload = deepcopy(payload)  # Keep pricing, approval and dispatch on a single snapshot.
     await check_provider_admission()
     reject_service_credentials(payload)
     schema = payload.get("text", {}).get("format", {}).get("schema")
@@ -237,7 +239,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
     request_started = False
     usage_started = False
     finish_spend = None
-    reservation = None
+    reservation = ticket = None
+    stage = spend_journal.text_stage(task, output_budget)
     try:
         if hooks:
             # The durable reservation can outlive a Web brand grant.
@@ -247,7 +250,10 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             await check_provider_admission()
         if live_staging_enabled():
             request = client.build_request("POST", url, headers=headers, json=payload)
-            reservation = await reserve_staging_post(url, payload, len(request.content), output_budget=output_budget)
+            reservation, ticket = await reserve_staging_post(
+                url, payload, len(request.content), output_budget=output_budget,
+                call_id=fields["provider_call_id"], stage=stage,
+            )
             log_staging_post(request, reservation)
             request_started = True
             response = await client.send(request)
@@ -256,6 +262,7 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
             if monetary_guard.required():
                 finish_spend = await monetary_guard.reserve(fields["provider_call_id"], "text", payload)
                 await check_provider_admission()
+            ticket = await spend_journal.standard(fields["provider_call_id"], "text", payload, stage)
             request_started = True
             response = await client.post(url, headers=headers, json=payload)
         try:
@@ -276,6 +283,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                 # Malformed provider data must not escape the bounded diagnostics contract.
                 reason = ModelResponseFailureReason.INVALID_ENVELOPE
                 outcome = "rejected"
+        if ticket is not None:
+            await ticket.finish(response, outcome == "success")
         if reservation is not None and outcome != "rejected":
             # Retain the staging fence on an unusable 2xx envelope.
             # Preserve the observed envelope and counters even on cancellation.
@@ -300,6 +309,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
         primary_error = exc
         raise
     finally:
+        if ticket is not None and response is None:
+            await ticket.lost()
         fields.update(
             event="finished", outcome=outcome,
             duration_ms=min(max(round((time.monotonic() - started) * 1000), 0), 2 ** 31 - 1),
@@ -532,7 +543,7 @@ async def chat(
             # The payload is never enlarged; the one loop accounts for every POST.
             # Do not catch transport errors: a lost response has an unknown outcome.
             resp = await _post_response(client, url, headers=headers, payload=payload,
-                                        single_attempt=single_attempt, output_budget=output_budget)
+                                        single_attempt=single_attempt, output_budget=output_budget, task=task)
             if not single_attempt and resp.status_code == 400 and "temperature" in payload and not ambiguous_response(resp):
                 try:
                     error = resp.json().get("error")

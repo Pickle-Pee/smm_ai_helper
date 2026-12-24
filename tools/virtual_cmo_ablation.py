@@ -107,7 +107,9 @@ async def probe_once(request, payload, *, expected_sha256, authorized=False):
         raise DiagnosticError("live_policy_rejected")
     import httpx
     from app.config import settings
-    from app.llm.openai_text import _response_metadata, _single_attempt_output, ModelResponseError, ModelResponseFailureReason
+    from app.llm.openai_text import (
+        _post_response, _response_metadata, _single_attempt_output, ModelResponseError, ModelResponseFailureReason,
+    )
     from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor
     from app.module_execution.executors.common import ExecutorOutputError
     from app.orchestration_runtime.service import evaluate_result
@@ -117,10 +119,13 @@ async def probe_once(request, payload, *, expected_sha256, authorized=False):
               "quality_gates_checked": False, "quality_accepted": False}
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT) as client:
-            report["provider_calls"] = 1
-            response = await client.post(settings.OPENAI_BASE_URL.rstrip("/") + "/responses",
-                headers={"Authorization": "Bearer " + settings.OPENAI_API_KEY}, json=payload)
+        async def count(request):
+            report["provider_calls"] += 1
+
+        async with httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT, event_hooks={"request": [count]}) as client:
+            response = await _post_response(client, settings.OPENAI_BASE_URL.rstrip("/") + "/responses",
+                headers={"Authorization": "Bearer " + settings.OPENAI_API_KEY},
+                payload=payload, single_attempt=True)
         report["http_status"] = response.status_code
         import re
         request_id = response.headers.get("x-request-id", "")

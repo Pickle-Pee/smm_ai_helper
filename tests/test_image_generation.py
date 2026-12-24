@@ -121,6 +121,8 @@ def test_provider_media_uses_bounded_https_transport(monkeypatch, outcome):
         kwargs.setdefault("transport", httpx.MockTransport(provider_response))
         return original_client(**kwargs)
 
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", client)
     monkeypatch.setattr(safe_http, "PublicHTTPTransport", lambda: httpx.MockTransport(media_response))
     if outcome == "oversize":
