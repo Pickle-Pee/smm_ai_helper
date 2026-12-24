@@ -75,6 +75,14 @@ async def matching_graph(db, message):
         return graph
 
 
+def _uncertain_graph_spend(graph):
+    # A terminal workflow does not settle a lost provider response. A committed
+    # result, including one with optional limitations, remains authoritative.
+    calls = graph.input_json.get("responses_retry", {}).get("calls", ())
+    return any(call.get("outcome") in {"reserved", "unknown"} or call.get("outcome_unknown") is True
+               for call in calls)
+
+
 async def inspect(db, message, viewer, reader=None, *, project=False):
     """Materialization requires a locked thread. Recovery only reads existing snapshots."""
     if db.info.get("recovery_read"):
@@ -120,17 +128,22 @@ async def inspect(db, message, viewer, reader=None, *, project=False):
         if graph is not None:
             rid = graph.run_id
             state = GRAPH_STATES.get(graph.status.upper(), "running")
-            live = None
+            result = None
             if project:
                 if reader is None:
                     raise WebFailure(503, "temporarily_unavailable")
                 result = await reader.get_for_owner(message.author_id, rid)
                 state = GRAPH_STATES.get(result.status.value, "running")
-                if state == "running":
-                    live = result
-                else:
-                    saved = await store_snapshot(db, message, state, "RUN", result.model_dump(mode="json"), graph, graph=True)
-            return Outcome(state, snapshot=saved, live=live)
+                if state == "failed" and graph.status.upper() != "FAILED":
+                    # The reader uses a separate transaction. The worker may
+                    # have committed failure and its receipt since matching_graph.
+                    await db.refresh(graph)
+            if state == "failed" and _uncertain_graph_spend(graph):
+                return Outcome("ambiguous", reason="provider_spend_unknown")
+            if result is None or state == "running":
+                return Outcome(state, live=result)
+            saved = await store_snapshot(db, message, state, "RUN", result.model_dump(mode="json"), graph, graph=True)
+            return Outcome(state, snapshot=saved)
     if receipt is not None:
         if receipt.status == "ambiguous" and receipt.state_json.get("outcome") == "rejected":
             return Outcome("failed", rejected=True)

@@ -16,6 +16,10 @@ from app.module_execution.executors.positioning_strategy import (
 )
 
 
+class _IncompleteTextCoverage(ModuleExecutionContractError):
+    """The review omitted part of the immutable draft."""
+
+
 class ClaimStatus(StrEnum):
     SUPPORTED = "SUPPORTED"
     UNSUPPORTED = "UNSUPPORTED"
@@ -166,11 +170,11 @@ def verify_claim_review(
                     raise ModuleExecutionContractError("Claim review immutable range mismatch")
                 covered.update(range(claim.start_token, claim.end_token))
             if covered != set(range(len(tokens))):
-                raise ModuleExecutionContractError("Claim review text coverage mismatch")
+                raise _IncompleteTextCoverage("Claim review text coverage mismatch")
         elif any(claim.start_token is not None or claim.end_token is not None for claim in review.claims):
             raise ModuleExecutionContractError("Claim review mixed ranges")
         elif "".join(claim.span for claim in review.claims) != row.text:
-            raise ModuleExecutionContractError("Claim review text coverage mismatch")
+            raise _IncompleteTextCoverage("Claim review text coverage mismatch")
         verified_ranges = []
         cursor = 0
         for index, claim in enumerate(review.claims):
@@ -494,6 +498,8 @@ async def review_positioning(model_call, result, evidence):
                              for identity in atom["support_ids"]], asserts_no_follow_up=asserts_no_follow_up(span)))
             reviews.append(OutputReview(output_name=name, claims=claims))
         findings = verify_claim_review(draft, sources, tuple(reviews))
+    except _IncompleteTextCoverage:
+        return {"status": "blocked", "reason": "claim_text_coverage"}
     except (ValueError, TypeError, KeyError, RecursionError, ModuleExecutionContractError):
         return {"status": "blocked", "reason": "invalid_claim_review"}
     return {

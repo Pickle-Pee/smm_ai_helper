@@ -42,7 +42,9 @@ def positioning_rejection(checkpoint):
             "unverified_factual_premise", "review_rejected",
         ) if value in reasons), None)
         if not rule:
-            if decision.get("reason") == "invalid_claim_review":
+            if decision.get("reason") == "claim_text_coverage":
+                rule = "claim_text_coverage"
+            elif decision.get("reason") == "invalid_claim_review":
                 rule = "invalid_claim_review"
             elif decision.get("assessment") == "REJECT":
                 rule = "review_veto"
