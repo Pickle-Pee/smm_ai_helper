@@ -2,13 +2,21 @@
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from typing import NamedTuple
 
 import anyio
 
 from app.config import settings
 
 
-_admission: ContextVar[tuple[Callable[[], Awaitable[str | None]], bool, bool] | None] = ContextVar(
+class RuntimeIdentity(NamedTuple):
+    policy: str
+    operation: str
+    binding: str
+    images: int = 0
+
+
+_admission: ContextVar[tuple[Callable[[], Awaitable[str | RuntimeIdentity | None]], bool, bool] | None] = ContextVar(
     "provider_admission", default=None,
 )
 
@@ -35,6 +43,28 @@ def provider_admission(check, *, workspace=False, synthetic=False):
 
 
 _native = ContextVar("native_fixture", default=False)
+_parent = ContextVar("native_parent", default=None)
+
+
+def native_parent(stage, call):
+    if has_native_admission() and stage in {"facts", "brief"}:
+        _parent.set((stage, call))
+
+
+def native_derivation(stage, value):
+    """Only the server assembler can bind the derived slot in this request."""
+    if has_native_admission() and (parent := _parent.get()) and parent[0] == stage:
+        from app.llm.spend_journal import digest
+
+        _parent.set((stage, parent[1], digest(value)))
+
+
+def derived_parent(stage, value):
+    from app.llm.spend_journal import digest
+
+    if has_native_admission() and (parent := _parent.get()) and len(parent) == 3:
+        if parent[0] == stage and parent[2] == digest(value):
+            return parent[1]
 
 
 def has_native_admission():
@@ -55,18 +85,29 @@ def _native_scope(source):
         return source
 
     token = _native.set(approved)
+    lineage = _parent.set(None)
     try:
         with provider_admission(approved):
             yield
     finally:
+        _parent.reset(lineage)
         _native.reset(token)
 
 
 def native_fixture(actor, payload, lane, reference):
-    """Only direct keyed synthetic QA. Exact wire approval is additionally mandatory."""
-    if not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING or reference is not None or has_provider_admission():
+    """Bind a claimed native request. Dedicated QA always requires a fixture."""
+    if lane not in {"chat", "intent", "image"} or not getattr(payload, "request_key", None):
         return nullcontext()
-    if lane not in {"chat", "intent", "image"} or not payload.request_key:
+    if not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING:
+        from app.llm.spend_journal import runtime_operation
+
+        route = "image" if lane == "image" else "telegram"
+        message = payload.text if lane == "chat" else payload.message
+        binding = payload.model_dump(mode="json") if lane == "image" else [
+            message, getattr(payload, "context_version", None)]
+        images = max(1, min(payload.variants, 3)) if lane == "image" else 0
+        return runtime_operation(route, ["telegram", actor, payload.request_key], [binding, reference], images=images)
+    if reference is not None or has_provider_admission():
         return nullcontext()
     if lane == "image":
         if payload.variants != 1 or payload.brand is not None or payload.overlay is not None:

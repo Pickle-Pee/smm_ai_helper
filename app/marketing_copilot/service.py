@@ -148,13 +148,15 @@ class MarketingCopilotService:
 
         if decision.module_id is ModuleId.COPY_EDITOR:
             return needs("original_text_required", (("original_text",),))
+        missing_market_source = False
         if decision.module_id is ModuleId.MARKET_ANALYSIS:
             known = {fact.input_key.value if fact.input_key else fact.label
                      for fact in (*context.known_facts, *context.project_context)}
             if not known.intersection({"product", "product_or_category"}):
                 return needs("market_category_required", (("product_or_category",),))
-            if intent.external_evidence_required and not known.intersection(
-                    {"market_source_urls", "market_sources", "inline_market_excerpts"}):
+            missing_market_source = not known.intersection(
+                {"market_source_urls", "market_sources", "inline_market_excerpts"})
+            if intent.external_evidence_required and missing_market_source:
                 return needs("external_evidence_required", (("market_research_source",),))
 
         strategy_evidence = None
@@ -223,7 +225,10 @@ class MarketingCopilotService:
         except QualityGateContractError:
             return needs("quality_contract_rejected")
         if normalized.module_status is ModuleResultStatus.BLOCKED:
-            return needs("module_blocked", reasons=tuple(sorted(r.value for r in normalized.blocking_reasons)))
+            reasons = tuple(sorted(r.value for r in normalized.blocking_reasons))
+            if missing_market_source:
+                return needs("module_blocked", (("market_research_source",),), reasons)
+            return needs("module_blocked", reasons=reasons)
         manifest = evaluation.synthesis_manifest
         if not fully_accepted(output, manifest.accepted_result_ids, manifest.accepted_claim_ids):
             return needs("quality_rejected", (("revised_context_or_supported_request",),))

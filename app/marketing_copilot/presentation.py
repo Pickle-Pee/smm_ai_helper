@@ -25,6 +25,7 @@ SCHEMAS = {ModuleId.COMPETITOR_ANALYSIS: CompetitorOutput, ModuleId.POSITIONING:
 
 _BUSINESS_QUESTIONS = {
     **QUESTIONS,
+    "market_research_source": "Какие данные о спросе у вас есть? Пришлите, например, выдержки из интервью с клиентами с указанием места и периода наблюдений.",
     "product": "Какой продукт или услугу вы предлагаете?",
     "business_goal": "Какого результата вы хотите достичь?",
     "target_or_target_hypothesis": "Кто ваша целевая аудитория?",
@@ -40,6 +41,12 @@ def clarification_actions(clarification, message):
     if re.search("[а-яё]", message, re.I):
         if len(clarification.alternatives) == 1:
             fields = clarification.alternatives[0]
+            if tuple(fields) == ("cohort_counts",):
+                if re.search(r"\bCPL\b", message, re.I) and re.search(r"рабоч\w* д", message, re.I):
+                    return ["Сколько рабочих дней было в отчётном периоде или сколько всего лидов получили за него?"]
+                if all(re.search(part, message, re.I) for part in ("конверси", "заяв", "оплат", "выходн")):
+                    return ["Сколько заявок из этой группы фактически оплатили за весь период, включая выходные? "
+                            "Исключите оплаты по более ранним заявкам."]
             if fields and all(key in _BUSINESS_QUESTIONS for key in fields):
                 return [_BUSINESS_QUESTIONS[key] for key in fields]
         return ["Уточните задачу или дополните исходные данные."]

@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.llm.provider_admission import provider_admission
+from app.llm.spend_journal import runtime_identity
 from app.llm.staging_policy import live_staging_enabled, payload_digest
 from app.llm.usage_observer import observe_usage
 from app.services.web_usage import require_paid_dispatch, workspace_usage_hooks
@@ -168,16 +169,37 @@ async def require_scope(db, owner_id, value, *, lock=True):
     return message, brand
 
 
+async def _workspace_identity(db, scope, message):
+    from app.services.workspace_telegram_delegation import TelegramWorkspaceScope
+    from app.web_shared_history_model import WorkspaceTelegramDelivery
+
+    # A Telegram redelivery can create another Workspace UUID after SQL restore.
+    # Fence by the original private-chat event across all Telegram routes.
+    if isinstance(scope, TelegramWorkspaceScope):
+        actor = scope.delegation.telegram_actor_id
+        number = await db.scalar(select(WorkspaceTelegramDelivery.telegram_message_id).where(
+            WorkspaceTelegramDelivery.message_id == message.id,
+            WorkspaceTelegramDelivery.telegram_actor_id == actor))
+        if not number:
+            return None
+        identity = ["telegram", actor, f"tg:{actor}:{actor}:{number}"]
+    else:
+        identity = ["workspace", scope.owner_id, scope.request_key, scope.revision]
+    binding = [scope.model_dump(mode="json", exclude={"message_id"}), message.input_json]
+    return runtime_identity("workspace", identity, binding)
+
+
 async def _provider_check(sessions, owner_id, scope, *, synthetic, context=None, mentor=False, question=None):
     async with sessions() as db:
         message, brand = await require_scope(db, owner_id, scope, lock=False)
-        if settings.WEB_USAGE_ENABLED or synthetic:
-            scope = parse_scope(scope)
+        scope = parse_scope(scope)
         if settings.WEB_USAGE_ENABLED:
             entitlement_user_id, _ = usage_authority(scope)
             await require_paid_dispatch(db, scope.org_id, entitlement_user_id)
         if not synthetic:
-            return
+            if mentor:
+                return None  # The separate question claim owns this operation.
+            return await _workspace_identity(db, scope, message)
         saved = message.generation_context or {}
         if (saved.get("scope") != scope.model_dump(mode="json")
                 or not has_synthetic_record(message, mentor=mentor)

@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingArtifact, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
+from app.llm.spend_journal import runtime_operation
 from app.llm.provider_admission import check_provider_admission
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.execution_store import ExecutionStore
@@ -309,7 +310,10 @@ class ProjectContextService:
                 if selected is not None:
                     packet["brand_profile"] = selected.fields
                 instruction = ExpertInstructionComposer().compose(PROJECT_INSTRUCTIONS).rendered_text
-                with selected_brand_provider(actor, selected.reference if selected else None, sessions=self.sessions):
+                operation = runtime_operation("discussion", ["telegram", actor, request_key],
+                                              [thread.public_id, turn.fingerprint])
+                with selected_brand_provider(actor, selected.reference if selected else None,
+                                             sessions=self.sessions), operation:
                     await check_provider_admission()
                     async with asyncio.timeout(30):
                         raw = await self.model_call(instruction=instruction, text=json.dumps(packet, ensure_ascii=False),

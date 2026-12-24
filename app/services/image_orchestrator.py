@@ -16,7 +16,8 @@ from app.agents.image_brief_agent import ImageBriefAgent
 from app.config import settings
 from app.images.presets import resolve_preset
 from app.images.template_renderer import TemplateRenderer
-from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_admission import check_provider_admission, native_derivation
+from app.llm.spend_journal import stage
 from app.llm.openai_images import generate_image
 from app.services.image_storage import opaque_owner_directory, resolve_telegram_image_path
 
@@ -174,21 +175,17 @@ class ImageOrchestrator:
 
         if before_generation is not None:
             await before_generation()
-        for _ in range(max_variants):
-            if mode == "simple":
-                bg = await self._get_background(prompt, generation_size, user_id=user_id)
-                image_bytes = self._resize_cover(bg, target_size)
-
-            elif mode == "template" or confidence == "low":
-                # Low-confidence hybrid already displays the template fallback.
-                bg = await self._get_background(prompt, generation_size, user_id=user_id)
-                bg = self._resize_cover(bg, target_size)
-                image_bytes = self.renderer.render(bg, overlay_data, layout, palette)
-
-            else:
-                hybrid_prompt = f"{prompt}\nText overlay: {overlay_data}"
-                bg = await self._get_background(hybrid_prompt, generation_size, user_id=user_id)
-                image_bytes = self._resize_cover(bg, target_size)
+        for index in range(max_variants):
+            simple = mode == "simple"
+            template = not simple and (mode == "template" or confidence == "low")
+            if simple:
+                native_derivation("brief", prompt)
+            background = prompt if simple or template else f"{prompt}\nText overlay: {overlay_data}"
+            with stage("image" if not index else f"image.{index + 1}"):
+                bg = await self._get_background(background, generation_size, user_id=user_id)
+            image_bytes = self._resize_cover(bg, target_size)
+            if template:
+                image_bytes = self.renderer.render(image_bytes, overlay_data, layout, palette)
 
             if before_last_save is None:
                 image_ids.append(self._save_image(image_bytes, user_id))

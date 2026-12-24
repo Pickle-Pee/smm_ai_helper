@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from app.config import settings
-from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission, has_native_admission
+from app.llm.provider_admission import (
+    ProviderDispatchPaused, RuntimeIdentity, check_provider_admission, has_native_admission, has_workspace_admission,
+)
 from app.llm.provider_retry import ambiguous_response
 from app.llm.telemetry import correlation_fields
 from app.model_generation_policy import ModuleOutputBudget
@@ -19,6 +22,28 @@ from app.model_generation_policy import ModuleOutputBudget
 _stage = ContextVar("spend_stage", default=None)
 _PENDING = {"reserved", "dispatching", "unknown"}
 _PROTOCOL = 1
+_runtime = ContextVar("runtime_spend", default=None)
+_POLICIES = {"workspace", "telegram", "image", "mentor", "graph", "discussion"}
+_WAIT_SECONDS = 10
+
+
+class _Busy(Exception):
+    """A different operation still owns the single dispatch slot."""
+
+
+def runtime_identity(policy, identity, binding, *, images=0):
+    _require(policy in _POLICIES and identity and binding)
+    return RuntimeIdentity(policy, digest(["runtime.v1", identity]), digest(binding), images)
+
+
+@contextmanager
+def runtime_operation(policy, identity, binding, *, images=0):
+    """Only enter after a server claim. Never use payload content as a replay key."""
+    token = _runtime.set(runtime_identity(policy, identity, binding, images=images))
+    try:
+        yield
+    finally:
+        _runtime.reset(token)
 
 
 @contextmanager
@@ -71,13 +96,21 @@ def pricing():
 
 
 def _validate(plan):
-    _require(set(plan) == {"series", "pricing", "total", "operations"})
+    dynamic = "policies" in plan
+    table = "policies" if dynamic else "operations"
+    _require(set(plan) == {"series", "pricing", "total", table})
+    if dynamic:
+        _require(not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING and plan[table])
     for key in ("series", "pricing"):
         _require(re.fullmatch("[0-9a-f]{64}", plan[key]))
     _limit(plan["total"])
     wires = set()
-    for op, row in plan["operations"].items():
-        _require(re.fullmatch("[0-9a-f]{64}", op) and set(row) in ({"limit", "stages"}, {"limit", "stages", "wires"}))
+    for op, row in plan[table].items():
+        if dynamic:
+            _require(op in _POLICIES and set(row) == {"limit", "stages"})
+        else:
+            _require(re.fullmatch("[0-9a-f]{64}", op) and set(row) in (
+                {"limit", "stages"}, {"limit", "stages", "wires"}))
         _limit(row["limit"])
         for wire, name in row.get("wires", {}).items():
             _require(re.fullmatch("[0-9a-f]{64}", wire) and wire not in wires and name in row["stages"])
@@ -171,17 +204,51 @@ def _within(limit, rows, kind, amount):
 
 
 def _reserve(plan, calls, entry):
-    _require(entry["call"] not in calls and not any(r["state"] in _PENDING for r in calls.values()))
+    _require(entry["call"] not in calls)
     _require(plan["pricing"] == pricing())
     op, name = entry["operation"], entry["stage"]
-    if op is None:
-        op, = [key for key, row in plan["operations"].items()
-               if row.get("wires", {}).get(entry["wire"]) == name]
-        entry["operation"] = op
+    if "policies" in plan:
+        _require(not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING and op is None and entry.get("runtime"))
+        policy, op, binding, images = entry.pop("runtime")
+        entry.update(policy=policy, operation=op, binding=binding)
+        rule = plan["policies"][policy]
+        if name == "brief" and images:
+            # Do not buy a brief for variants missing from the approved plan.
+            slots = [rule["stages"][key] for key in ("image", "image.2", "image.3")[:images]]
+            _require(all(slot[0] == "image" and slot[1] == settings.DEFAULT_IMAGE_MODEL
+                         and 0 < settings.PROVIDER_IMAGE_MAX_POST_MICROUSD.get(slot[1], 0) <= slot[3]
+                         for slot in slots))
+            cost = rule["stages"][name][3] + sum(slot[3] for slot in slots)
+            prior = [r for r in calls.values() if r["operation"] == op]
+            for limits, rows in ((rule["limit"], prior), (plan["total"], calls.values())):
+                _require(sum(r["kind"] == "image" for r in rows) + images <= limits[1])
+                _require(sum(r["maximum"] for r in rows) + cost <= limits[2])
+        if "variant" in entry:
+            entry["stage"] = name = entry.pop("variant")
+        for row in calls.values():
+            if row["operation"] == op:
+                _require((row["policy"], row["binding"]) == (policy, binding))
+            if row["state"] in _PENDING:
+                _require(row["state"] != "unknown" and row["operation"] != op)
+                raise _Busy()
+    else:
+        _require(not any(r["state"] in _PENDING for r in calls.values()))
+        entry.pop("runtime", None)
+        entry.pop("variant", None)
+        if op is None:
+            op, = [key for key, row in plan["operations"].items()
+                   if row.get("wires", {}).get(entry["wire"]) == name]
+            entry["operation"] = op
+        rule = plan["operations"][op]
+        if entry["native"] or "wires" in rule:
+            approval = entry.get("template", entry["wire"])
+            _require(rule.get("wires", {}).get(approval) == name)
+        if "template" in entry:
+            parent = calls[entry["parent"]]
+            _require(entry["native"] and parent["native"] and parent["operation"] == op
+                     and parent["state"] == "confirmed" and parent["epoch"] == entry["epoch"]
+                     and (parent["stage"], name) in {("facts", "answer"), ("brief", "image")})
     entry["replay"] = digest([op, name])
-    rule = plan["operations"][op]
-    if entry["native"] or "wires" in rule:
-        _require(rule.get("wires", {}).get(entry["wire"]) == name)
     kind, model, attempts, maximum = rule["stages"][name]
     _require((kind, model) == (entry["kind"], entry["model"]) and 0 < entry["maximum"] <= maximum)
     entry["maximum"] = maximum
@@ -274,7 +341,7 @@ async def standard(call, kind, payload, name):
     return await begin(call, kind, payload, name, price.max_microusd, price=price)
 
 
-async def begin(call, kind, payload, name, maximum, *, source=None, token=None, price=None, input_limit=0):
+async def begin(call, kind, payload, name, maximum, *, source=None, token=None, price=None, input_limit=0, continuation=None):
     auth = Authority(settings.PROVIDER_JOURNAL_PATH, settings.PROVIDER_JOURNAL_PIN,
                      settings.PROVIDER_RECOVERY_EPOCH)
     wire = digest(payload)
@@ -282,13 +349,36 @@ async def begin(call, kind, payload, name, maximum, *, source=None, token=None, 
                  native=has_native_admission(),
                  call=call, epoch=auth.epoch, wire=wire,
                  reservation=token or call)
-    await asyncio.to_thread(_transaction, auth, _reserve, entry)
+    expected = source
+    if price is not None and source is None and not settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING:
+        identity = _runtime.get()
+        if has_workspace_admission():
+            expected = await check_provider_admission()
+            if isinstance(expected, RuntimeIdentity):
+                identity = expected
+            elif not identity or identity.policy != "mentor":
+                identity = None
+        entry["runtime"] = identity
+        if kind == "image" and _stage.get() in {"image.2", "image.3"}:
+            entry["variant"] = _stage.get()
+    if continuation is not None:
+        entry["template"], entry["parent"] = continuation
+    deadline = time.monotonic() + _WAIT_SECONDS
+    while True:
+        try:
+            await asyncio.to_thread(_transaction, auth, _reserve, entry.copy())
+            break
+        except _Busy:
+            # Retry only an uncommitted reservation. Never displace a pending call.
+            await asyncio.sleep(0.05)
+            _require(time.monotonic() < deadline)
+            await check_provider_admission()
     current = await check_provider_admission()
-    if source is not None:
-        _require(source == current)
+    if expected is not None:
+        _require(expected == current)
     await asyncio.to_thread(_transaction, auth, _advance, call, "dispatching")
     # A slow fsync must not make the pre-reservation stop/rights check final.
     current = await check_provider_admission()
-    if source is not None:
-        _require(source == current)
+    if expected is not None:
+        _require(expected == current)
     return Ticket(auth, call, price, payload["model"], payload.get("max_output_tokens", 0), input_limit)

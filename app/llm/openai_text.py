@@ -14,7 +14,7 @@ import httpx
 
 from app.llm.provider_retry import ambiguous_response
 
-from app.llm.provider_admission import check_provider_admission
+from app.llm.provider_admission import check_provider_admission, native_parent
 from app.llm.staging_policy import live_staging_enabled, log_staging_post, record_staging_response, reserve_staging_post
 from app.llm import monetary_guard, spend_journal, usage_observer
 from app.services.result_commit import complete_before_cancel
@@ -285,6 +285,8 @@ async def _post_response(client, url, *, headers, payload, single_attempt, outpu
                 outcome = "rejected"
         if ticket is not None:
             await ticket.finish(response, outcome == "success")
+            if reservation is not None and outcome == "success":
+                native_parent(stage, fields["provider_call_id"])
         if reservation is not None and outcome != "rejected":
             # Retain the staging fence on an unusable 2xx envelope.
             # Preserve the observed envelope and counters even on cancellation.
