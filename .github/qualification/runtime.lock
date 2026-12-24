@@ -75,7 +75,7 @@ apk alpine-baselayout-data=3.7.2-r1 Q1xvm97RfYRLbxsLtXZtLDXA1chQg=
 apk alpine-baselayout=3.7.2-r1 Q18Pz9wvTaBYr2RzvEXE6rYpFiJbI=
 apk alpine-keys=2.6-r0 Q12Na4DlPAWad+SRXaeLqWTz/+okA=
 apk alpine-release=3.24.4-r0 Q1h7+HsQcocLeEQ30mu7t6tN+FFZA=
-apk apk-tools=3.0.13-r0 Q1VTURtqPjAjzAa01l0YU8coYEYfI=
+apk apk-tools=3.0.15-r0 Q1AdZ1tdrPV66OifUgF5hFd/ru2JY=
 apk brotli-libs=1.2.1-r0 Q19ILQ4/bsNv1JEDWEcsa0i+Y4hYQ=
 apk busybox-binsh=1.37.0-r35 Q1WY3q3Sm+VbDGHYiwZA2qwiY6F1k=
 apk busybox=1.37.0-r35 Q1Knb/XsusgSLK0sxt3DbtcmEK7ms=
@@ -89,7 +89,7 @@ apk gdbm=1.26-r0 Q1YZST2BJP5JqO4dj3oTcs9+OXczc=
 apk keyutils-libs=1.6.3-r4 Q1tzMclvB3/DUi7kNhpEHRCXIEzZA=
 apk krb5-conf=1.0-r2 Q1QKEeBpClnhEDZ7YqgGYQJOmUKi0=
 apk krb5-libs=1.22.5-r0 Q1zLa4FA6Wt4ROBbU+2Wz1b8Uhv2o=
-apk libapk=3.0.13-r0 Q1f9Belv7lYpXP+HSxCyfLCSKbZlE=
+apk libapk=3.0.15-r0 Q1HusYxjPG3Icsh1Cg/9ZE06gh+Iw=
 apk libbz2=1.0.8-r6 Q1CFZrpcevl8JUdL6LJOi0jwEWtn0=
 apk libcom_err=1.47.4-r0 Q1S5+1iZ6gscDPuyosWVJwRDfU7O8=
 apk libcrypto3=3.5.10-r0 Q12DIotz1BRwXHvzuX/0smESEbadw=
