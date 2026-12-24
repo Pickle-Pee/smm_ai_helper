@@ -12,6 +12,7 @@ from app.llm import openai_text, spend_journal as j
 from app.llm.provider_admission import ProviderDispatchPaused as Closed, native_fixture, native_digest
 from app.llm.staging_policy import StagingProviderDenied, validate_staging_payload, OFFICIAL_BASE
 from app.schemas import ImageGenerateRequest
+from tests.postgresql_support import mvp_database
 from tests.test_workspace_staging_policy import reviewed
 
 MODEL = "fixture"
@@ -165,3 +166,71 @@ def test_native_fixture_needs_both_actor_input_and_wire_approval(reviewed, monke
                 assert asyncio.run(j.check_provider_admission()) == source
                 with pytest.raises(StagingProviderDenied):
                     validate_staging_payload(OFFICIAL_BASE + "/responses", dict(reviewed, temperature=1), 1024)
+
+
+@pytest.mark.parametrize("cut", ["reserve", "receipt"])
+def test_real_commit_ack_loss_with_independent_wire_fence(campaign, mvp_database, monkeypatch, cut):
+    from contextlib import asynccontextmanager
+    from sqlalchemy.exc import OperationalError
+    from app.llm import monetary_guard
+    from app.models import ProviderSpendBudget
+    from tests.test_provider_spend_postgresql import set_envelope
+
+    auth, _ = campaign
+    commits = []
+    sends = []
+
+    @asynccontextmanager
+    async def lost_ack():
+        async with mvp_database() as db:
+            yield db
+        commits.append(True)
+        if len(commits) == (1 if cut == "reserve" else 2):
+            raise OperationalError("lost commit acknowledgement", {}, Exception())
+
+    monkeypatch.setattr(monetary_guard, "AsyncSessionLocal", lost_ack)
+    monkeypatch.setattr(settings, "PROVIDER_SPEND_GUARD_ENABLED", True)
+
+    def send(request):
+        sends.append(request.method)
+        return httpx.Response(200, json=OK)
+
+    async def exercise():
+        await set_envelope(mvp_database, 100)
+        try:
+            if cut == "reserve":
+                with pytest.raises(Closed):
+                    await post(send)
+                assert not sends and not j.inspect(auth)
+            else:
+                await post(send)
+                with pytest.raises(Closed):
+                    await post(send)
+                assert sends == ["POST"]
+                row, = j.inspect(auth).values()
+                assert row["state"] == "confirmed"
+            async with mvp_database() as db:
+                budget = await db.get(ProviderSpendBudget, 1)
+                assert budget.held_microusd == int(cut == "reserve")
+                assert budget.charged_microusd == int(cut == "receipt")
+        finally:
+            await set_envelope(mvp_database, 0)
+
+    asyncio.run(exercise())
+
+
+def test_stop_after_durable_dispatch_transition_prevents_post(campaign, monkeypatch):
+    auth, _ = campaign
+    transaction = j._transaction
+
+    def stop_after_write(authority, transition, *args):
+        result = transaction(authority, transition, *args)
+        if transition is j._advance:
+            monkeypatch.setattr(settings, "PROVIDER_DISPATCH_ENABLED", False)
+        return result
+
+    monkeypatch.setattr(j, "_transaction", stop_after_write)
+    with pytest.raises(Closed):
+        asyncio.run(post(lambda _: pytest.fail("stopped")))
+    row, = j.inspect(auth).values()
+    assert row["state"] == "dispatching"

@@ -227,7 +227,8 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
             raise StagingProviderDenied("Staging operation changed")
         if call_id is None:
             return reservation  # Redis-only budget probe. No transport authority.
-        ticket = await spend_journal.begin(call_id, kind, payload, stage, charge, source=digest, token=reservation)
+        ticket = await spend_journal.begin(call_id, kind, payload, stage, charge, source=digest,
+                                           token=reservation, input_limit=wire_size + 1024)
         return reservation, ticket
     except BaseException:
         await asyncio.shield(_release_before_send(reservation, kind, charge, limits, prefix, row))

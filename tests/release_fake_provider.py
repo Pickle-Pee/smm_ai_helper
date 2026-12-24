@@ -60,8 +60,10 @@ class Handler(BaseHTTPRequestHandler):
                     state["waiting"] -= 1
             output = asyncio.run(StrategyModel(use_parents=True)(instruction=body["input"][0]["content"],
                 text=body["input"][1]["content"], response_schema=schema))
-        self.reply({"status": "completed", "output_text": output})
+        self.reply({"status": "completed", "output_text": output, "usage": {"input_tokens": 2, "output_tokens": 1}})
 
 
 if __name__ == "__main__":
+    from tests.release_spend import provision
+    provision()
     ThreadingHTTPServer(("0.0.0.0", 8090), Handler).serve_forever()

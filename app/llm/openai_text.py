@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import hashlib
 import time
@@ -204,6 +205,7 @@ def _log_provider_event(fields, *, level=logging.INFO):
 
 async def _post_response(client, url, *, headers, payload, single_attempt, output_budget=None, task=None):
     """Observe exactly one POST using the same envelope barrier as the caller."""
+    payload = deepcopy(payload)  # Keep pricing, approval and dispatch on a single snapshot.
     await check_provider_admission()
     reject_service_credentials(payload)
     schema = payload.get("text", {}).get("format", {}).get("schema")

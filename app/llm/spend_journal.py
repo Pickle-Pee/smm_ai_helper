@@ -11,7 +11,7 @@ import re
 import sqlite3
 
 from app.config import settings
-from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission
+from app.llm.provider_admission import ProviderDispatchPaused, check_provider_admission, has_native_admission
 from app.llm.provider_retry import ambiguous_response
 from app.llm.telemetry import correlation_fields
 from app.model_generation_policy import ModuleOutputBudget
@@ -60,7 +60,7 @@ class Authority:
 
 
 def _limit(values):
-    _require(len(values) == 3 and all(type(n) is int and 0 <= n <= 10**15 for n in values))
+    _require(isinstance(values, (tuple, list)) and len(values) == 3 and all(type(n) is int and 0 <= n <= 10**15 for n in values))
 
 
 def pricing():
@@ -84,6 +84,7 @@ def _validate(plan):
             wires.add(wire)
         for name, spec in row["stages"].items():
             _require(re.fullmatch("[a-zA-Z0-9_.-]{1,128}", name))
+            _require(isinstance(spec, (tuple, list)) and len(spec) == 4)
             kind, model, attempts, ceiling = spec
             _require(kind in ("text", "image") and re.fullmatch("[a-zA-Z0-9_.-]{1,120}", model))
             _limit([attempts, ceiling, attempts * ceiling])
@@ -179,6 +180,8 @@ def _reserve(plan, calls, entry):
         entry["operation"] = op
     entry["replay"] = digest([op, name])
     rule = plan["operations"][op]
+    if entry["native"] or "wires" in rule:
+        _require(rule.get("wires", {}).get(entry["wire"]) == name)
     kind, model, attempts, maximum = rule["stages"][name]
     _require((kind, model) == (entry["kind"], entry["model"]) and 0 < entry["maximum"] <= maximum)
     entry["maximum"] = maximum
@@ -205,6 +208,7 @@ def _advance(plan, calls, call, state, receipt=None):
 def reconcile(auth, call, evidence_sha256):
     """Offline, with all senders fenced. Retire a hold at its FULL ceiling."""
     def retire(plan, calls):
+        _require(call is None or call in calls)
         pending = [key for key, row in calls.items() if row["state"] in _PENDING]
         _require(pending == ([call] if call else []) and re.fullmatch("[a-f0-9]{64}", evidence_sha256))
         return dict(call=call, state="reconciled", evidence=evidence_sha256, new_epoch=auth.epoch + 1)
@@ -217,9 +221,10 @@ def reconcile(auth, call, evidence_sha256):
 class Ticket:
     authority: Authority
     call: str
-    price: object
+    price: object | None
     model: str
     output_limit: int
+    input_limit: int
 
     async def lost(self):
         try:
@@ -247,8 +252,8 @@ class Ticket:
                 elif data.get("model", self.model) == self.model:
                     usage = data.get("usage")
                     if isinstance(usage, dict) and all(
-                        type(usage.get(k)) is int and 0 <= usage[k] <= bound
-                        for k, bound in (("input_tokens", 202000), ("output_tokens", self.output_limit))
+                        type(usage.get(k)) is int and 0 < usage[k] <= bound
+                        for k, bound in (("input_tokens", self.input_limit), ("output_tokens", self.output_limit))
                     ):
                         state = "confirmed"
             elif response.status_code == 429 and not ambiguous_response(response):
@@ -269,12 +274,12 @@ async def standard(call, kind, payload, name):
     return await begin(call, kind, payload, name, price.max_microusd, price=price)
 
 
-async def begin(call, kind, payload, name, maximum, *, source=None, token=None, price=None):
+async def begin(call, kind, payload, name, maximum, *, source=None, token=None, price=None, input_limit=0):
     auth = Authority(settings.PROVIDER_JOURNAL_PATH, settings.PROVIDER_JOURNAL_PIN,
                      settings.PROVIDER_RECOVERY_EPOCH)
     wire = digest(payload)
-    operation = source
-    entry = dict(operation=operation, stage=name, kind=kind, model=payload["model"], maximum=maximum,
+    entry = dict(operation=source, stage=name, kind=kind, model=payload["model"], maximum=maximum,
+                 native=has_native_admission(),
                  call=call, epoch=auth.epoch, wire=wire,
                  reservation=token or call)
     await asyncio.to_thread(_transaction, auth, _reserve, entry)
@@ -282,4 +287,8 @@ async def begin(call, kind, payload, name, maximum, *, source=None, token=None, 
     if source is not None:
         _require(source == current)
     await asyncio.to_thread(_transaction, auth, _advance, call, "dispatching")
-    return Ticket(auth, call, price, payload["model"], payload.get("max_output_tokens", 0))
+    # A slow fsync must not make the pre-reservation stop/rights check final.
+    current = await check_provider_admission()
+    if source is not None:
+        _require(source == current)
+    return Ticket(auth, call, price, payload["model"], payload.get("max_output_tokens", 0), input_limit)

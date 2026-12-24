@@ -3,21 +3,32 @@ services:
   fake-provider:
     build: .
     command: python -m tests.release_fake_provider
+    environment:
+      OPENAI_BASE_URL: http://fake-provider:8090/v1
     env_file: .env
     volumes:
       - ./tests:/app/tests:ro
+      - release_finance:/data/images
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/state')"]
       interval: 2s
       timeout: 2s
       retries: 20
   backend:
+    command: python -m tests.release_spend backend
+    volumes:
+      - ./tests:/app/tests:ro
+      - release_finance:/finance
     environment:
       OPENAI_BASE_URL: http://fake-provider:8090/v1
     depends_on:
       fake-provider:
         condition: service_healthy
   worker:
+    command: python -m tests.release_spend worker
+    volumes:
+      - ./tests:/app/tests:ro
+      - release_finance:/finance
     environment:
       OPENAI_BASE_URL: http://fake-provider:8090/v1
       GRAPH_WORKER_CONCURRENCY: 2
@@ -28,3 +39,6 @@ services:
     command: python -m tests.release_offline_bot
     volumes:
       - ./tests:/app/tests:ro
+
+volumes:
+  release_finance:

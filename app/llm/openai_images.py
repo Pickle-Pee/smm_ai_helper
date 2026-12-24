@@ -91,9 +91,10 @@ async def _observed_image_post(model, send, *, spend_payload=None, staging_reque
             ticket = await spend_journal.standard(call_id, "image", spend_payload, "image")
         sent = True
         response = await send()
+        valid = _staging_image_received(response, model)
         if ticket is not None:
-            await ticket.finish(response, _staging_image_received(response, model))
-        if staging_request is not None and _staging_image_received(response, model):
+            await ticket.finish(response, valid)
+        if staging_request is not None and valid:
             await record_staging_response(response, reservation)
         return response
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
