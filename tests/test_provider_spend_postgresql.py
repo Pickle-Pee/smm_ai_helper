@@ -67,6 +67,8 @@ def test_production_budget_reserves_atomically_and_settles_once(mvp_database, mo
 
 def test_image_transport_releases_unsent_attempt_and_retains_uncertain_attempt(mvp_database, monkeypatch):
     monkeypatch.setattr(monetary_guard, "AsyncSessionLocal", mvp_database)
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(settings, "PROVIDER_SPEND_GUARD_ENABLED", True)
     monkeypatch.setattr(settings, "PROVIDER_IMAGE_MAX_POST_MICROUSD", {"offline-image": 200})
     payload = {"model": "offline-image"}
@@ -102,6 +104,8 @@ def test_image_snapshot_settles_without_resubmission(mvp_database, monkeypatch, 
     import logging
 
     caplog.set_level(logging.INFO, logger="app.llm.openai_images")
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(settings, "PROVIDER_SPEND_GUARD_ENABLED", True)
     monkeypatch.setattr(settings, "PROVIDER_IMAGE_MAX_POST_MICROUSD", {"offline-image": 200})
     posts = []

@@ -20,10 +20,12 @@ from app.db import AsyncSessionLocal
 from app.services.result_commit import fenced_result_write
 from app.models import ActiveProjectBinding, MarketingRun, ProjectDiscussionTurn, ProjectSession, User
 from app.schemas import ChatMessageResponse
-from app.marketing_copilot.api_contracts import StrictDTO
-from app.marketing_copilot.execution_store import ExecutionStore
+from app.config import settings
+from app.marketing_copilot.api_contracts import ExecuteRequest, StrictDTO
+from app.marketing_copilot.execution_store import ExecutionStore, fingerprint as execution_fingerprint
 from app.marketing_copilot.api_errors import CopilotAPIError, ProviderUnavailable
 from app.marketing_copilot.provider_adapters import expected_provider_failure
+from app.llm.provider_admission import native_fixture
 from app.services.telegram_brand_selection import SelectionUnavailable
 from app.telegram_request_identity import CHAT_EXECUTION as WORKFLOW_TYPE, execution_record_id, image_workflow_id
 
@@ -158,7 +160,18 @@ class ChatExecutionService:
         if replay is not None:
             return replay
         try:
-            response = validated_response(await operation())
+            if settings.WEB_WORKSPACE_LIVE_SYNTHETIC_STAGING:
+                source = ExecuteRequest(request_key=request_key, message=payload.text,
+                                        **({"context_version": payload.context_version}
+                                           if payload.context_version is not None else {}))
+                async with self.sessions() as db:
+                    receipt = await db.get(MarketingRun, ExecutionStore.identity(owner, request_key))
+                    if (receipt is None or receipt.input_json != {"fingerprint": execution_fingerprint(source)}
+                            or receipt.status != "completed"
+                            or receipt.state_json.get("response", {}).get("kind") != "CONVERSATION"):
+                        raise ProviderUnavailable()
+            with native_fixture(actor, payload, "chat", reference):
+                response = validated_response(await operation())
         except BaseException as exc:
             await asyncio.shield(self._finish(actor, request_key, owner, token, mark))
             if isinstance(exc, (TimeoutError, ValidationError)) or expected_provider_failure(exc):

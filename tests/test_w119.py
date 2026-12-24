@@ -54,6 +54,8 @@ from app.services.facts_extractor import extract_facts
     ("VK", "Вместо ВК будем использовать Telegram.", "Telegram"),
     ("VK", "Теперь Telegram вместо ВКонтакте.", "Telegram"),
     ("Telegram", "Не будем использовать ВК вместо Telegram.", "Telegram"),
+    ("Telegram", "Вместо Telegram не будем использовать ВК.", "Telegram"),
+    ("Telegram", "Мы не будем использовать ВК вместо Telegram.", "Telegram"),
     ("Telegram", "А если будем использовать ВК вместо Telegram?", "Telegram"),
     ("Telegram", "Клиент сказал «Теперь ВК вместо Telegram».", "Telegram"),
     ("Telegram", "Не исключайте Telegram.", "Telegram"),

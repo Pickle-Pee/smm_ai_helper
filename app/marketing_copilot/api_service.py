@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
-from app.llm.provider_admission import check_provider_admission, check_request_scope
+from app.llm.spend_journal import stage
+from app.llm.provider_admission import check_provider_admission, check_request_scope, native_fixture
 from app.models import User
 from app.marketing_tools.observation_revisions import calculation_history
 from app.module_execution.executors.rejections import executor_rejection, rejection
@@ -95,7 +96,8 @@ class CopilotAPIService:
             return replay
         try:
             options = {"telegram_brand": {"actor": actor, "reference": reference}} if selected else {}
-            with selected_brand_provider(actor, reference, sessions=self.sessions):
+            with (selected_brand_provider(actor, reference, sessions=self.sessions),
+                  native_fixture(actor, payload, "intent", reference)):
                 await check_provider_admission()
                 response = await self._execute_claimed(actor, owner, brand, payload, started, **options)
         except CopilotAPIError as exc:
@@ -209,7 +211,8 @@ class CopilotAPIService:
                     interpreted = await self.interpretations.load(owner, payload.request_key, interpretation_message)
                 source = "persisted"
                 if interpreted is None:
-                    with stage_timing("intent_interpretation_provider", request_key=payload.request_key, user_id=owner):
+                    with stage("intent"), stage_timing("intent_interpretation_provider",
+                                                       request_key=payload.request_key, user_id=owner):
                         await check_provider_admission()
                         history_option = {"has_workspace_history": True} if dialogue else {}
                         interpreted = await self.copilot.interpreter.interpret_request(

@@ -81,6 +81,8 @@ def test_main_composition_simultaneous_fixed_and_strategy(mvp_database, monkeypa
             result = original(**kwargs, transport=httpx.MockTransport(respond))
             clients.append(result)
             return result
+        from tests.mock_provider import isolate_wire_test
+        isolate_wire_test(monkeypatch)
         monkeypatch.setattr(httpx, "AsyncClient", http_client)
         def queue_factory(*, key):
             url = "redis://127.0.0.1:1/15" if redis_mode == "unavailable" else os.environ["REDIS_TEST_URL"]

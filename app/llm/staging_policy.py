@@ -9,13 +9,14 @@ from uuid import uuid4
 
 import httpx
 
+from app.llm import spend_journal
 from app.llm.provider_retry import ambiguous_response
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.config import settings
 from app.llm.provider_admission import (
-    check_provider_admission, has_synthetic_workspace_admission, has_workspace_admission,
+    check_provider_admission, has_native_admission, has_synthetic_workspace_admission, has_workspace_admission,
 )
 from app.model_generation_policy import ModuleOutputBudget
 from app.redis_keys import STAGING_BUDGET_KEY as BUDGET_KEY
@@ -116,7 +117,7 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
         f"{OFFICIAL_BASE}/responses": "text",
         f"{OFFICIAL_BASE}/images/generations": "image",
     }.get(url)
-    if (kind is None or not dedicated_runtime() or not has_workspace_admission()
+    if (kind is None or not dedicated_runtime() or not (has_workspace_admission() or has_native_admission())
             or not isinstance(payload, dict)):
         raise StagingProviderDenied("Staging provider admission denied")
     wire_limit = MAX_WIRE_BYTES
@@ -184,7 +185,8 @@ def validate_staging_payload(url, payload, wire_size, *, output_budget: ModuleOu
     return kind
 
 
-async def reserve_staging_post(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None):
+async def reserve_staging_post(url, payload, wire_size, *, output_budget: ModuleOutputBudget | None = None,
+                               call_id=None, stage=None):
     kind = validate_staging_payload(url, payload, wire_size, output_budget=output_budget)
     digest = await check_provider_admission()
     operations = settings.WEB_WORKSPACE_STAGING_OPERATION_LIMITS
@@ -194,7 +196,8 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
         raise StagingProviderDenied("Staging operation limits are required")
     prefix, row = "", ()
     if operations is not None:
-        if (not has_synthetic_workspace_admission() or digest not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256
+        if (not (has_synthetic_workspace_admission() or has_native_admission())
+                or digest not in settings.WEB_WORKSPACE_STAGING_INPUT_SHA256
                 or digest not in operations):
             raise StagingProviderDenied("Staging operation is unapproved")
         prefix, row = digest + ":", operations[digest]
@@ -222,10 +225,13 @@ async def reserve_staging_post(url, payload, wire_size, *, output_budget: Module
         confirmed = await check_provider_admission()
         if prefix and confirmed != digest:
             raise StagingProviderDenied("Staging operation changed")
+        if call_id is None:
+            return reservation  # Redis-only budget probe. No transport authority.
+        ticket = await spend_journal.begin(call_id, kind, payload, stage, charge, source=digest, token=reservation)
+        return reservation, ticket
     except BaseException:
         await asyncio.shield(_release_before_send(reservation, kind, charge, limits, prefix, row))
         raise
-    return reservation
 
 
 async def _release_before_send(reservation, kind, charge, limits, prefix, row):

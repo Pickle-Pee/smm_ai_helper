@@ -207,7 +207,8 @@ def _sentence(text):
             return []
         text = lead
     body = text.rstrip(".!")
-    if re.fullmatch(rf"{_WHEN}не\s+{_USE}\S+\s+вместо\s+\S+", body, re.I):
+    if re.fullmatch(rf"{_WHEN}{_OWNER}(?:не\s+{_USE}\S+\s+вместо\s+\S+|"
+                    rf"вместо\s+\S+\s+не\s+{_USE}\S+)", body, re.I):
         return []
     if change := _clause(body):
         if change.original == body:

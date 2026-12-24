@@ -8,6 +8,7 @@ from app.models import MarketingRun
 from app.services.chat_execution_service import fingerprint
 from app.services.image_storage import read_image, resolve_telegram_image_path
 from app.services.result_commit import fenced_result_write
+from app.llm.provider_admission import native_fixture
 from app.services.telegram_brand_selection import SelectionUnavailable, selected_brand_provider
 from app.telegram_request_identity import IMAGE_WORKFLOW, image_workflow_id
 from app.workflows.service import MarketingWorkflowService, WorkflowError, IMAGE_OUTCOME_UNKNOWN
@@ -80,7 +81,7 @@ async def generate(db, orchestrator, actor, payload, brand, reference):
         return manifest
 
     try:
-        with selected_brand_provider(actor, reference):
+        with selected_brand_provider(actor, reference), native_fixture(actor, payload, "image", reference):
             result = await orchestrator.generate(
                 platform=payload.platform, use_case=payload.use_case, message=payload.message,
                 brand=brand, overlay=payload.overlay, variants=payload.variants,

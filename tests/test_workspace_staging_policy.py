@@ -140,7 +140,7 @@ def test_shared_redis_budget_latches_on_regional_rejection(reviewed, monkeypatch
         asyncio.run(execute())
 
 
-def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(reviewed, monkeypatch, caplog):
+def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(reviewed, monkeypatch, caplog, tmp_path):
     redis_url = os.getenv("REDIS_TEST_URL")
     if not redis_url:
         pytest.skip("Disposable Redis required")
@@ -151,6 +151,17 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_PAYLOAD_SHA256", frozenset())
     digest = "a" * 64
     row = digest + ":"
+    from app.llm import spend_journal as journal
+    stages = {name: ["text", reviewed["model"], 1, 10] for name in
+              ("interpretation", "planning", "generation", "qc", "verification", "mentor", "brief")}
+    stages["image"] = ["image", "gpt-image-2.5-flare", 1, 100]
+    auth = journal.provision(tmp_path / "ledger", {
+        "series": "a"*64, "pricing": journal.pricing(), "total": [7, 1, 170],
+        "operations": {digest: {"limit": [7, 1, 170], "stages": stages}},
+    })
+    monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PATH", auth.path)
+    monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PIN", auth.pin)
+    monkeypatch.setattr(settings, "PROVIDER_RECOVERY_EPOCH", 1)
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_INPUT_SHA256", {digest})
     monkeypatch.setattr(settings, "WEB_WORKSPACE_STAGING_OPERATION_LIMITS", {digest: (7, 1, 170)})
     posts = []
@@ -165,7 +176,8 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
         posts.append(request)
         if request.url.path.endswith("/generations"):
             return httpx.Response(200, json={"data": [{"b64_json": "aW1hZ2U="}]})
-        return httpx.Response(200, json={"status": "completed", "output_text": f"provider-derived-{len(posts)}"})
+        return httpx.Response(200, json={"status": "completed", "output_text": f"provider-derived-{len(posts)}",
+                                         "usage": {"input_tokens": 40, "output_tokens": 12}})
 
     client = httpx.AsyncClient
 
@@ -186,11 +198,12 @@ def test_dynamic_transport_chains_unapproved_digests_and_accounts_for_all_posts(
                 last = "approved synthetic scenario"
                 with provider_admission(recheck, workspace=True, synthetic=True):
                     for step in ("interpretation", "planning", "generation", "qc", "verification",
-                                 "accepted result / mentor", "image brief"):
-                        last, _ = await openai_text.chat(
-                            [{"role": "user", "content": f"{step}: {last}"}],
-                            model=reviewed["model"], response_format={"type": "json_object"},
-                        )
+                                 "mentor", "brief"):
+                        with journal.stage(step):
+                            last, _ = await openai_text.chat(
+                                [{"role": "user", "content": f"{step}: {last}"}],
+                                model=reviewed["model"], response_format={"type": "json_object"},
+                            )
                     image = await openai_images.generate_image(last, "1024x1024", "gpt-image-2.5-flare", user="internal-id")
                     assert image == b"image"
                     with pytest.raises(policy.StagingProviderDenied, match="exhausted"):
@@ -340,8 +353,10 @@ def test_market_reasoning_profile_can_dispatch_reviewed_staging_request(reviewed
         })
 
     async def reserve(url, payload, wire_size, **kwargs):
+        kwargs.pop("call_id")
+        kwargs.pop("stage")
         assert policy.validate_staging_payload(url, payload, wire_size, **kwargs) == "text"
-        return "synthetic-reservation"
+        return "synthetic-reservation", None
 
     async def record(response, reservation):
         assert response.status_code == 200 and reservation == "synthetic-reservation"
@@ -495,7 +510,7 @@ def test_staging_redis_loss_after_response_preserves_usage(reviewed, monkeypatch
     from app.llm.usage_observer import observe_usage
     from redis.exceptions import ConnectionError
 
-    reserve = AsyncMock(return_value="local-reservation")
+    reserve = AsyncMock(return_value=("local-reservation", None))
     monkeypatch.setattr(openai_text, "reserve_staging_post", reserve)
     monkeypatch.setattr(policy.Redis, "from_url", Mock(side_effect=asyncio.CancelledError() if cancel else ConnectionError()))
     body = {"status": "completed", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 1}}

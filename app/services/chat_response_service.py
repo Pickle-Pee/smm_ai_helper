@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
+from app.llm.spend_journal import stage
 from app.llm.provider_admission import ProviderDispatchPaused
 from app.llm.staging_policy import StagingBudgetExhausted, StagingProviderDenied
 from app.marketing_tools.financial_metrics import QUESTIONS, asks_for_observations
@@ -95,7 +96,8 @@ class ChatResponseService:
         assistant_policy = enforce_policy(normalize_payload_text(assistant_raw))
 
         try:
-            assistant_qc = await qc_shorten(assistant_policy)
+            with stage("qc"):
+                assistant_qc = await qc_shorten(assistant_policy)
         except (StagingBudgetExhausted, ProviderDispatchPaused):
             # The draft returned, but staging QC was not admitted. Never publish it.
             if workspace_dialogue:

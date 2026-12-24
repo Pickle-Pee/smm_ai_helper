@@ -76,6 +76,8 @@ def test_real_provider_adapters_generate_three_artifacts_and_a_banner(monkeypatc
     def client(**kwargs):
         kwargs["transport"] = httpx.MockTransport(respond)
         return original(**kwargs)
+    from tests.mock_provider import isolate_wire_test
+    isolate_wire_test(monkeypatch)
     monkeypatch.setattr(httpx, "AsyncClient", client)
     async def run():
         executor = MarketingExecutors(model_call=chat, analyzer=UrlAnalyzer(), images=ImageOrchestrator())
