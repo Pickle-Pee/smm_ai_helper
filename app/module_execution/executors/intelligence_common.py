@@ -1,5 +1,6 @@
 """Additional conservative output checks; acceptance still belongs to Quality Gates."""
 import json
+import re
 from pydantic import ValidationError
 
 from .common import (
@@ -16,10 +17,38 @@ def supported_text(statement, local, parents):
         text for p in statement.parent_claim_ids for text in assertion_support(parents[p].value))
 
 
+# Only an attribution label can be stripped before the first assertion.
+# A metric name, a time period or a forecast heading belongs to the assertion.
+_ATTRIBUTION = re.compile(r"(?:supplied|provided|предоставлено|данные источника):\s+", re.I)
+_QUALIFIER = re.compile(
+    r"\b(?:прогноз\w*|план\w*|гипотез\w*|цел[ьи]\w*|не подтвержд\w*|предварительн\w*|"
+    r"forecast\w*|projected|target\w*|hypothetical|unverified|unconfirmed|not confirmed|preliminary)\b", re.I)
+
+
+def _complete_numeric_quote(text, source):
+    # Substring equality alone lets a shorter amount, a goal without its
+    # qualifier or the final endpoint of a range pass as a supplied fact.
+    source = source.strip()
+    if text == source:
+        return True
+    if label := _ATTRIBUTION.match(source):
+        if text == source[label.end():]:
+            return True
+    for hit in re.finditer(re.escape(text), source):
+        prefix, suffix = source[:hit.start()], source[hit.end():]
+        if prefix and not re.search(r"[.!?]\s+$", prefix):
+            continue
+        if suffix and not (text.endswith((".", "!", "?")) and suffix[0].isspace()):
+            continue
+        if not _QUALIFIER.search(prefix) and not _QUALIFIER.search(suffix):
+            return True
+    return False
+
+
 def require_supported_numbers(text, supports, *, quantity_check=has_numeric_quantity):
     # Numerical statements must be supplied verbatim, not assembled by a model
     # from unrelated numbers (including budgets, sample sizes and percentages).
-    if quantity_check(text) and not any(text in source for source in supports):
+    if quantity_check(text) and not any(_complete_numeric_quote(text, source) for source in supports):
         raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
 
 

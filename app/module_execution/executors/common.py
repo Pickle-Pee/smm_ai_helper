@@ -25,6 +25,7 @@ from app.module_execution.errors import ModuleCompatibilityError, ModuleExecutio
 from app.module_registry import ModuleId, ModuleRegistry, ModuleResultStatus
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 
+from .numeric_quantity import has_note_quantity
 from .schemas import OutputBase
 from .diagnostics import statement_metadata
 from .provider_schema import schema_measurement
@@ -385,7 +386,8 @@ and uniqueness without independent proof are hypotheses. No claim of competitor
 revenue, profit, conversion, internal strategy, success or customer research without
 specific evidence. Never invent discounts, scarcity, testimonials, awards, social
 proof or guarantees. Missing knowledge stays explicit in limitations, not invented.
-Context marked site_claim contains owned-site published assertions, not confirmed
+Keep assumptions and limitations qualitative. Put quantities only in supported
+fields with the required citations. Context marked site_claim contains owned-site published assertions, not confirmed
 business facts. Preserve 'the site states' attribution. Neither its FIRST_PARTY
 source class nor a caller-declared owned URL verifies its contents. Only separately
 supplied product_truth/confirmed_business_fact may support confirmed product claims.
@@ -426,6 +428,10 @@ supplied product_truth/confirmed_business_fact may support confirmed product cla
                 raise ExecutorOutputError(stage=stage)
             output = output_type.model_validate_json(
                 raw if wire_validator is None else json.dumps(payload, ensure_ascii=False))
+            # These provider fields have no citation channel. Check before
+            # server-owned context, limitations or references are added.
+            if any(has_note_quantity(note) for note in (*output.assumptions, *output.limitations)):
+                raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
             normalized_payload = self.normalize_output_payload(request, payload, evidence, parents)
             if normalized_payload is not payload:
                 # Reuse the exact request-scoped schema, including support floors.

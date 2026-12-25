@@ -5,6 +5,7 @@ from app.marketing_orchestrator.quality_gates.contracts import (
     BlockingReason, Confidence, EvidenceRecord, EvidenceSourceClass,
 )
 from app.module_registry import ModuleId, ToolCapability
+from app.services.page_excerpt import complete_lines
 from app.services.safe_http import UnsafeURL, validate_url
 
 from .common import BaseExecutor, LocalEvidence, blocked, facts_for, first_party_evidence, scoped_facts, stable_id
@@ -63,6 +64,7 @@ Explain missing coverage in limitations."""
                 continue
             excerpt = "\n".join((source.get("title", ""), source.get("meta_description", ""),
                                   "\n".join(source.get("h1", [])), source.get("main_text_excerpt", ""))).strip()
+            excerpt = complete_lines(excerpt, 8000)
             if not excerpt:
                 continue
             final_url = source.get("final_url", source.get("url", ""))
@@ -70,7 +72,7 @@ Explain missing coverage in limitations."""
             evidence.append(LocalEvidence(
                 EvidenceRecord(stable_id("evd", request, "page", str(index)), EvidenceSourceClass.EXTERNAL_PRIMARY,
                                f"Observable public page: {final_url}; not independent verification of its assertions"),
-                excerpt[:8000], Confidence.MEDIUM,
+                excerpt, Confidence.MEDIUM,
             ))
         if not any(e.record.source_class is EvidenceSourceClass.EXTERNAL_PRIMARY for e in evidence):
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, "No observable public-page evidence")

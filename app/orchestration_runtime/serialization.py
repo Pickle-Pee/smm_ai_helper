@@ -62,10 +62,14 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+class SerializationSizeError(RuntimeContractError):
+    """The encoded value exceeds the durable byte limit."""
+
+
 def _bounded_encoding(raw):
     encoded = canonical(raw).encode("utf-8")
     if len(encoded) > MAX_BYTES:
-        raise RuntimeContractError("serialization byte limit exceeded")
+        raise SerializationSizeError("serialization byte limit exceeded")
     return encoded
 
 

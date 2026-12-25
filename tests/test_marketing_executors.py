@@ -167,3 +167,72 @@ def test_banner_preserves_copy_and_fits_cyrillic_inside_image(monkeypatch, tmp_p
         assert Image.open(path).size == (1280, 720) and result["mode"] == "template"
         assert " ".join(calls[::2]) == " ".join(overlay.values())  # Every word, no clipped/changed copy.
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("step,field", [
+    ("analysis", "claims"), ("analysis", "observed_positioning"), ("analysis", "limitations"),
+    ("creative", "headline"), ("creative", "claims"), ("creative", "scenes"),
+    ("mentor", "principle"), ("mentor", "claims"), ("mentor", "assumptions"),
+])
+def test_fixed_workflow_rejects_invented_metrics_before_publication(step, field):
+    async def run():
+        model, images = FakeModel(), AsyncMock()
+        async def respond(**kwargs):
+            text, usage = await model(**kwargs)
+            data = json.loads(text)
+            if kwargs["response_format"]["name"] == "marketing_" + step:
+                invented = "Гарантируем рост продаж на 87%."
+                if field == "claims":
+                    data[field][0]["text"] = invented
+                elif field == "scenes":
+                    data[field][0]["narration"] = invented
+                elif isinstance(data[field], list):
+                    data[field].append(invented)
+                else:
+                    data[field] = invented
+            return json.dumps(data), usage
+
+        images.generate.return_value = {"image_ids": ["fixture"]}
+        executor = MarketingExecutors(model_call=respond, analyzer=FakeAnalyzer(), images=images)
+        artifacts = {}
+        for previous in ("analysis", "creative", "mentor"):
+            if previous == step:
+                break
+            artifacts[previous] = await executor.execute(item(previous, artifacts))
+        images.reset_mock()
+        with pytest.raises(InvalidModelOutput):
+            await executor.execute(item(step, artifacts))
+        images.generate.assert_not_awaited()
+        assert len(model.calls) == len(artifacts) + 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+def test_fixed_workflow_cannot_cite_clipped_numeric_line(conditional):
+    async def run():
+        model, analyzer = FakeModel(), FakeAnalyzer()
+        page = (await analyzer.analyze("https://example.com")).url_summaries[0]
+        quote = "Скидка до 20% при заказе товара"
+        page.update(title="А" * 500, meta_description="Б" * 800, h1=["В" * 300] * 3)
+        prefix = "\n".join([page["title"], page["meta_description"], *page["h1"], ""])
+        tail = "\n".join(["Г" * 480] * 9 + [""])
+        tail += "Д" * (7000 - len(prefix + tail + quote) - 1) + "\n"
+        page["main_text_excerpt"] = tail + quote + (" только по подписке." if conditional else "")
+        assert len(page["main_text_excerpt"]) <= 5000
+        analyzer.analyze = AsyncMock(return_value=SimpleNamespace(url_summaries=[page]))
+
+        async def respond(**kwargs):
+            text, usage = await model(**kwargs)
+            data = json.loads(text)
+            data["claims"][0].update(text=quote, kind="OBSERVATION")
+            return json.dumps(data), usage
+
+        executor = MarketingExecutors(model_call=respond, analyzer=analyzer)
+        if conditional:
+            with pytest.raises(InvalidModelOutput):
+                await executor.execute(item())
+        else:
+            assert (await executor.execute(item()))["result"]["claims"][0]["text"] == quote
+        assert len(model.calls) == 1
+    asyncio.run(run())

@@ -12,7 +12,7 @@ from app.module_registry import ModuleId
 
 from .common import ExecutorOutputError, OutputFailureStage, SemanticRule, StatementSemanticsError, WireRule
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
-from .numeric_quantity import has_numeric_quantity
+from .numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
 from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
 
@@ -120,16 +120,34 @@ def _brief_remainder(text, instruction):
     return text
 
 
+_LIST_MARKER = re.compile(r"^[ \t]*([1-9]\d?)\.[ \t]+(?=[^\W\d_])", re.M)
+
+
+def _without_list_markers(text):
+    markers = _LIST_MARKER.findall(text)
+    if len(markers) >= 2 and markers == [str(i) for i in range(1, len(markers) + 1)]:
+        return _LIST_MARKER.sub("", text)
+    return text
+
+
 def _copy_quantities(text, sources, *, price=None, window=None):
     """Check supplied assertions as a whole, before any server numbering."""
     if text.strip() in sources:
         return
     for line in re.split(r"(?<=[.!?])\s+|\n(?=\s*(?:цена|стоимость|price)\b)", text.strip(), flags=re.I):
+        # A labelled price line needs no trailing full stop. Never split
+        # arbitrary lines: "Скидка\n250 ₽" is not a standalone price.
+        if price and "\n" in line and re.match(r"\s*(?:цена|стоимость|price)\b", line, re.I):
+            label, rest = line.split("\n", 1)
+            following = rest.lstrip()
+            if (price in standalone_price(label) and following[:1].isupper()
+                    and not re.match(r"(?:в|за|при|по|от|на|для|только|per|for|if|only|with)\b", following, re.I)):
+                line = rest
         if line in sources or (price and price in standalone_price(line)):
             continue
         if window:
             line = _WINDOW.sub(lambda m: " " if m.groups() == window else m[0], line)
-        if has_numeric_quantity(line):
+        if has_numeric_quantity(TRANSACTION_LABELS.sub(" ", line)):
             raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
 
 
@@ -143,6 +161,8 @@ def _validate_copy(request, post, evidence, requirements):
                 continue
             for item in value if isinstance(value, list) else [value]:
                 text = item["text"] if isinstance(item, dict) else item
+                if field == "body":
+                    text = _without_list_markers(text)
                 _copy_quantities(text, sources, price=requirements.get("price"), window=window)
 
 

@@ -13,6 +13,7 @@ from .observed_metrics import (
 )
 
 QUESTIONS = {
+    "roi_unsupported": "Автоматический расчёт ROI недоступен. Выручка сама по себе не определяет прибыль от инвестиций.",
     "cohort_counts": "Укажите итоги для одного объекта и периода. Для среднего за день укажите число календарных или рабочих дней.",
     "cac_basis": "Укажите полные затраты на привлечение с валютой и число новых клиентов за тот же период.",
     "roas_basis": "Укажите расходы на рекламу и выручку, приписанную этой рекламе, в одной валюте.",
@@ -28,6 +29,7 @@ QUESTIONS = {
 
 _CHANGE = (r"динамик\w*|изменени\w*|изменил\w*|вырос\w*|снизил\w*|упал\w*|рост|change\w*|growth|grew|dropped|"
            r"процентн\w* пункт\w*|percentage points?")
+_ROI = re.compile(r"\b(?:roi|return on investment)\b", re.I)
 _METRICS = {
     "cac": r"cac|стоимость привлечения (?:нового )?клиента|customer acquisition cost",
     "roas": r"roas|return on ad spend",
@@ -74,7 +76,7 @@ def asks_for_observations(text: str) -> bool:
     if not re.search(r"\d", text) and re.search(r"\b(?:объясни\w*|explain|what is)\b", text, re.I):
         return False
     change = _CHANGE_REQUEST.search(text) and _OBSERVATION.search(text)
-    return bool((requested or _OBSERVED_REQUEST.search(text) or change)
+    return bool((requested or _ROI.search(text) or _OBSERVED_REQUEST.search(text) or change)
                 and re.search(r"\d|[?]|посчита|рассчита|calculate", text, re.I))
 
 
@@ -274,6 +276,16 @@ def _change(text):
     if suffix != unit(after[0]) or len(currency_mentions(text)) > 1 or currency_mentions(_OBSERVATION.sub("", text)):
         raise ObservationsNeeded("change_basis")
     start, end = (_observed_spend(_VALUE.search(m[0])[0]) for m in observations)
+    # Matching suffixes alone do not establish the requested dimension.
+    conversion = re.search(r"\b(?:конверси\w*|conversion)\b", text, re.I)
+    points = re.search(r"\b(?:процентн\w* пункт\w*|percentage points?)\b", text, re.I)
+    if (conversion and measures) or ((conversion or "margin" in measures) and max(start, end) > 100):
+        raise ObservationsNeeded("change_basis")
+    if conversion or points or set(measures) & {"margin", "roas", "romi"}:
+        if suffix != "п.п.":
+            raise ObservationsNeeded("change_basis")
+    if set(measures) & {"sales", "gross", "cac", "cpa", "aov"} and not currency_mentions(before[0]):
+        raise ObservationsNeeded("change_basis")
     delta = end - start
     expr = f"{_fmt(end)} − {_fmt(start)}"
     relative = (f"({expr})/{_fmt(start)} × 100 = {_rounded(delta / start * 100, signed=True)}%"
@@ -316,6 +328,8 @@ def _calculate(target, facts):
         return (("Выручка", f"{_fmt(n)} × {_fmt(price)} = {_rounded(n * price)} {currency}"),), "Проданные единицы × цена"
     if set(values) == {"revenue", "gross"} and target == "margin":
         revenue, gross = values["revenue"], values["gross"]
+        if gross > revenue:
+            raise ObservationsNeeded("gross_basis")
         rows = []
         formula = "Валовая прибыль / выручка × 100%"
     elif set(values) == {"revenue", "cogs"}:
@@ -339,6 +353,10 @@ def _calculate(target, facts):
 
 def financial_metrics(message: str, previous: str | None = None) -> ObservedMetrics | None:
     text = " ".join(message.split())
+    # ROI is outside the closed calculator. Do not silently substitute
+    # revenue, marketing return or an unverified conversational answer.
+    if _ROI.search(text):
+        raise ObservationsNeeded("roi_unsupported")
     requested = [key for key, pattern in _TARGETS.items() if pattern.search(text)]
     change = _CHANGE_REQUEST.search(text) and _OBSERVATION.search(text)
     if not change and (not requested or requested == ["sales"] and not _ASK_SALES.search(text)):

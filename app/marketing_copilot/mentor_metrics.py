@@ -1,6 +1,6 @@
 """Conservative arithmetic over explicitly labelled user reports, never model math."""
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
 from app.marketing_tools.actual_funnel import metric_number
 
@@ -39,13 +39,15 @@ def analyze_metrics(metrics, notes=""):
     if not fields.get("период"):
         result["clarifications"].append("Укажите общий период и подтвердите, что продажи относятся к указанным заявкам; до уточнения метрики не рассчитаны.")
         return result
-    if leads:
-        result["calculations"]["cost_per_lead"] = metric_number(amount / leads) + " " + currency
-        result["calculations"]["lead_to_sale_conversion"] = metric_number(Decimal(sales) / leads * 100) + "%"
-    else:
-        result["clarifications"].append("При нуле заявок CPL и конверсия не определены.")
-    if sales:
-        result["calculations"]["cost_per_sale"] = metric_number(amount / sales) + " " + currency
-    else:
-        result["clarifications"].append("При нуле продаж стоимость привлечения продажи не определена.")
+    # Match the observed funnel calculation, independent of caller precision.
+    with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
+        if leads:
+            result["calculations"]["cost_per_lead"] = metric_number(amount / leads) + " " + currency
+            result["calculations"]["lead_to_sale_conversion"] = metric_number(Decimal(sales) / leads * 100) + "%"
+        else:
+            result["clarifications"].append("При нуле заявок CPL и конверсия не определены.")
+        if sales:
+            result["calculations"]["cost_per_sale"] = metric_number(amount / sales) + " " + currency
+        else:
+            result["clarifications"].append("При нуле продаж стоимость привлечения продажи не определена.")
     return result
