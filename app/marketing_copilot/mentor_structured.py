@@ -33,7 +33,7 @@ FACTUAL_UPDATE = re.compile(
     r"(?: без (?:заполнения неизвестных полей|новых (?:фактов|данных)|догадок))?"
     r"|update (?:the )?(?:comparison|table|figures))\.?", re.I
 )
-_REPLY_DIRECTIVE = re.compile(r"ответь одним предложением(?:, без пояснений)?\.", re.I)
+_REPLY_DIRECTIVE = re.compile(r"ответь (?:одним предложением(?:, без пояснений)?|только таблицей|только списком)\.", re.I)
 
 
 def user_statement(text):

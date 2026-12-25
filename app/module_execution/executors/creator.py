@@ -170,6 +170,12 @@ def _copy_quantities(text, sources, *, price=None, window=None, products=(), loc
             raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
 
 
+_INTERNAL_COPY = re.compile(
+    r"^\s*(?:(?:целевая аудитория|сегмент|target audience|audience segment|business_goal|target_or_target_hypothesis)"
+    r"\s*[:—–-]|(?:подготовить|написать|создать)\s+(?:публикацию|сообщение|пост|объявление)\b|"
+    r"(?:неделя|этап)\s+\d+[.:])", re.I | re.M)
+
+
 def _validate_copy(request, post, evidence, requirements):
     sources = {e.value.strip() for e in evidence if e.input_key in _OFFER_KEYS and isinstance(e.value, str)}
     products = {e.value.strip().casefold() for e in evidence if e.input_key in _PRODUCT_KEYS
@@ -186,6 +192,8 @@ def _validate_copy(request, post, evidence, requirements):
                 text = item["text"] if isinstance(item, dict) else item
                 if field == "body":
                     text = _without_list_markers(text)
+                if _INTERNAL_COPY.search(text):
+                    raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.INTERNAL_LABEL)
                 if field == "headline" and count:
                     label = _VARIANT_LABEL.search(text)
                     if label and item_count(label[1]) == count:
@@ -251,6 +259,21 @@ Do not promise platform-specific current compliance without evidence."""
 
     def model_input_for(self, request, data, evidence, parents):
         window = _visit_window(request)
+        brief = requested_visual_brief(request.context_packet)
+        variants = requested_post_variant_count(request.context_packet)
+        if brief or variants or request.objective.startswith("Write the ready-to-publish post requested in:"):
+            data["copy_assignment"] = {
+                "public": ("Only reader-facing copy. Omit targeting labels, calendars, internal metrics, "
+                           "audience descriptions and plans for future writing."),
+                "variants": variants,
+            }
+            if brief:
+                data["copy_assignment"]["visual_brief"] = (
+                    "Describe the actual visual. Omit historical metrics unless requested. If needed, cite the "
+                    "complete statement including geography, cohort and timeframe verbatim in the brief only.")
+            if window:
+                data["copy_assignment"]["invitation"] = (
+                    f"Invite visits during {window[0]}–{window[1]} in every version. Exclude incompatible offers.")
         return {**data, "visit_window": window} if window else data
 
     def wire_schema_for(self, request, validation_schema, evidence):
@@ -325,7 +348,7 @@ Do not promise platform-specific current compliance without evidence."""
             if window and any(window not in _WINDOW.findall(item) for item in variants):
                 raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.VISIT_WINDOW)
             _validate_copy(request, payload["post"], evidence, requirements)
-            normalized = {re.sub(r"\s+", " ", item.casefold()) for item in variants}
+            normalized = {" ".join(re.findall(r"\w+", item.casefold())) for item in variants}
             if "" in normalized or len(normalized) != len(variants):
                 raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.DISTINCT_POSTS)
             body = "\n\n".join(f"Вариант {index}\n{item}" for index, item in enumerate(variants, 1))

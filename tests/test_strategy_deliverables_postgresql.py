@@ -203,7 +203,7 @@ WEEKS = [
     ("three weeks", False, 3, False, False, RunStatus.COMPLETED),
     (None, True, 1, False, False, RunStatus.COMPLETED),
     (None, False, 1, False, False, RunStatus.COMPLETED),
-    ("на месяц", False, 1, True, False, RunStatus.COMPLETED),
+    ("на месяц", False, 3, True, False, RunStatus.COMPLETED),
     (None, False, 1, False, True, RunStatus.COMPLETED),
 ])
 def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, actuals, audience_copy, status):
@@ -231,7 +231,7 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
             session.add(user)
             await session.flush()
             owner, actor = user.id, user.telegram_id
-        message = "Предложи позиционирование и органический план"
+        message = "Предложи позиционирование и понедельный органический план"
         if horizon:
             message += f" на {horizon} при 3 часах в неделю."
         if ready_post:
@@ -282,6 +282,9 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
             assert public.strategy is not None
             expected = ([f"Неделя {week}. {action}" for week, action in enumerate(WEEKS[:roadmap_size], 1)]
                         if horizon in {"8 недель", "three weeks"} else WEEKS[:roadmap_size])
+            if actuals:
+                expected = [f"{label}. {item}" for label, item in zip(
+                    ("Начало месяца", "Середина месяца", "Конец месяца"), WEEKS[:3], strict=True)]
             assert public.strategy.roadmap.items == expected
             posts = [detail for detail in public.details if isinstance(detail, Post)]
             assert bool(posts) == (ready_post or audience_copy)
@@ -297,7 +300,7 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
                 explanation = await mentor.explain(actor, run_id)
                 assert explanation == await mentor.get(actor, run_id)
                 rationale = next(section for section in explanation.sections if section.key == "rationale")
-                assert WEEKS[-1] in rationale.paragraphs
+                assert f"Неделя 8. {WEEKS[-1]}" in rationale.paragraphs
             assert all(post.body in rendered for post in posts)
             if actuals:
                 assert "Стоимость записи — 600 ₽" in rendered

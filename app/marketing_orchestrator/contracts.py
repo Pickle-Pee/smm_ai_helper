@@ -181,6 +181,9 @@ class RequestInterpretation:
     post_variant_count: int | None = None
     visual_brief: str | None = None
     audience_segment_count: int | None = None
+    public_copy_task: str | None = None
+    hypothesis_count: int | None = None
+    calendar_layout: tuple[str, int, str] | None = None
 
     def __post_init__(self) -> None:
         if type(self.ready_post_requested) is not bool or (self.ready_post_requested and self.scenario_key != "strategy_builder_v1"):

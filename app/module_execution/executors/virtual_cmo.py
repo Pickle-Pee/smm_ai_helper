@@ -6,9 +6,9 @@ import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
-    AUDIENCE_SEGMENTS_REQUEST, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+    CALENDAR_LAYOUT, PRIORITY_COUNTS, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
     OPERATING_SCHEDULE, RESOURCE_LIMITS,
-    requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
+    calendar_layout, priority_counts, roadmap_rows, requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
     strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
 )
 from app.marketing_tools.strategy_resources import labelled_plan_items, named_spending_uses
@@ -84,6 +84,19 @@ def weekly_measurement_delivered(result):
     return False
 
 
+def _validate_entries(items, expected):
+    actions = set()
+    for item in items:
+        action = re.split(r"\b(?:измерение|measure)\s*[—–:-]", item.casefold(), maxsplit=1)[0]
+        words = tuple(re.findall(r"[^\W\d_]+", action))
+        if (len(words) < 2 or words in actions or " ".join(words) in {
+                "пока неизвестно", "пока непонятно", "заполнить позже", "нужно уточнить", "будет уточнено", "to be decided", "to be determined"}):
+            raise ValueError("Missing or repeated plan entry")
+        actions.add(words)
+    if len(actions) != expected:
+        raise ValueError("Incomplete requested plan")
+
+
 class VirtualCMOExecutor(IntelligenceExecutor):
     module_id = ModuleId.VIRTUAL_CMO
     executor_key = "virtual_cmo.v1"
@@ -96,10 +109,14 @@ Every material finding needs first-party support or parent claims. When upstream
 findings are available, cite material parents in each strategic output.
 Give one main_growth_constraint hypothesis with exactly one item, and at most three
 items per other output: priorities, trade-offs, resource priorities, bets, roadmap,
-risks and decision triggers. When the server supplies requested_calendar_weeks, return
-exactly that many distinct chronological roadmap items. The three-item limit still applies
+risks and decision triggers. Follow calendar_requirement when present.
+Use distinct concrete actions in chronological order across the full horizon.
+Connect preparation, channel launch, measurement and adjustment. Name the channel,
+work product, responsible role if known and observable checkpoint. Fit available
+time, inventory and spending caps. State when to stop or change course based on
+measured results. Coordinate any requested publications with the schedule. The three-item limit still applies
 to other outputs. Budget, time and business goal constrain proposed actions. The server
-adds week numbers. Roadmap items are hypotheses/recommendations supported
+adds period labels. Roadmap items are hypotheses/recommendations supported
 by the same cited parents and assumptions. No generic catalogue of marketing advice.
 When a separate deliverable asks for a fixed number of messages or creative variants,
 refer to the messages or variants in the plan without copying their count into prose.
@@ -195,27 +212,35 @@ terms in an item, choose one exact listed equipment-plan sentence.
 Keep all original strategy, numerical grounding and uncertainty requirements."""
 
     def output_type_for(self, request, evidence):
-        if requested_calendar_weeks(request.context_packet) is not None:
+        if roadmap_rows(request.context_packet) is not None:
             return CalendarStrategyOutput
         return super().output_type_for(request, evidence)
 
     def model_input_for(self, request, data, evidence, parents):
         data["context"]["known_facts"] = [fact for fact in data["context"]["known_facts"]
                                          if fact["label"] not in {
-                                             FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
+                                             CALENDAR_LAYOUT, PRIORITY_COUNTS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
                                              RESOURCE_LIMITS,
                                          }]
         objective = request.objective.casefold()
         specific_deliverables = []
-        if AUDIENCE_SEGMENTS_REQUEST.search(objective):
+        segments, hypotheses = priority_counts(request.context_packet)
+        if segments and hypotheses:
             specific_deliverables.append(
-                "Use one strategic_priorities item per requested customer segment. Name each distinct segment and "
+                f"Write {max(segments, hypotheses)} strategic_priorities items. In the first {min(segments, hypotheses)} "
+                "items pair a distinct customer segment with its trigger and first action, then a slash surrounded "
+                "by spaces, then a distinct positioning hypothesis and observable test. "
+                f"Give {segments} segments and {hypotheses} hypotheses in all. "
+                "Any remaining items contain only the remaining unpaired deliverable.")
+        elif segments:
+            specific_deliverables.append(
+                f"Give {segments} segments. Use one strategic_priorities item per requested customer segment. Name each distinct segment and "
                 "give its proposed audience, observable buying trigger and a fitting first action. "
                 "Supply the segments themselves. Treat conjectured triggers as hypotheses."
             )
-        if re.search(r"\b(?:две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", objective):
+        elif hypotheses:
             specific_deliverables.append(
-                "Use one strategic_priorities item per requested positioning hypothesis. Give each a distinct "
+                f"Give {hypotheses} hypotheses. Use one strategic_priorities item per requested positioning hypothesis. Give each a distinct "
                 "testable angle and an observable comparison signal. Preserve the limits on strategic_bets."
             )
         if re.search(r"\bконтрол\w*\s+качества\s+заказ\w*\b", objective):
@@ -279,6 +304,19 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                     "calendar_requirement": "Give one distinct chronological roadmap action per requested week, "
                     "overriding the three-item limit for that section only. Respect the user's budget, time and goal. "
                     f"{checkpoints} The server numbers the weeks."}
+        if layout := calendar_layout(request.context_packet):
+            data["calendar_detail"] = layout.detail
+            data["roadmap_rows"] = layout.rows
+            data["calendar_periods"] = layout.labels()
+            if layout.detail != "weekly" or horizon is None:
+                rule = "One distinct action for each period in order, at most 270 characters."
+                if layout.detail == "daily":
+                    rule = ("One concise action per day. Group consecutive days in blocks of seven, "
+                            "separating actions with semicolons only. The last block covers the remaining days. "
+                            "Each block must fit 230 characters.")
+                data["calendar_requirement"] = (
+                    f"Supply exactly {layout.rows} roadmap items. {rule} The server adds labels. "
+                    "Cover the full time span, within available resources. Do not write dates or period numbers.")
         if self._support_selection_wire:
             evidence = tuple(evidence)
             aliases = support_selection_catalog((e.record.evidence_id for e in evidence), parents)
@@ -316,7 +354,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             (e.record.evidence_id for e in evidence), parents, catalog,
             source_selection_catalog(evidence, aliases["evidence"]),
             owner_terms_catalog(evidence, aliases["evidence"], catalog),
-            calendar_weeks=requested_calendar_weeks(request.context_packet))
+            calendar_weeks=roadmap_rows(request.context_packet))
 
     def decode_wire_payload(self, request, payload, evidence):
         evidence = tuple(evidence)
@@ -329,7 +367,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         return decode_support_selection_wire(payload, canonical, request.expected_outputs,
             evidence_ids, parents, catalog, source_selection_catalog(evidence, aliases["evidence"]),
             owner_terms_catalog(evidence, aliases["evidence"], catalog),
-            calendar_weeks=requested_calendar_weeks(request.context_packet))
+            calendar_weeks=roadmap_rows(request.context_packet))
 
     def provider_schema_for(self, request, validation_schema):
         if self._support_selection_wire:
@@ -375,7 +413,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
     @staticmethod
     def business_facts(request):
         return tuple(f for f in scoped_facts(request)
-                     if f.label not in {CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+                     if f.label not in {CALENDAR_LAYOUT, PRIORITY_COUNTS, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
                                         OPERATING_SCHEDULE, RESOURCE_LIMITS})
 
     def build_result(self, request, output, evidence, parents):
@@ -384,13 +422,36 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         )
 
         local = {item.record.evidence_id: item for item in evidence}
-        horizon = requested_calendar_weeks(request.context_packet)
+        rows = roadmap_rows(request.context_packet)
         operating = strategy_operating_requirements(request.context_packet)
         schedule = strategy_operating_schedule(request.context_packet)
         for statement in output.outputs:
-            if statement.output_name == "roadmap" and horizon is not None:
-                if len(statement.items) != horizon or len({item.strip().casefold() for item in statement.items}) != horizon:
-                    raise ValueError("Roadmap must contain one distinct action per requested week")
+            if statement.output_name == "strategic_priorities":
+                segments, hypotheses = priority_counts(request.context_packet)
+                if segments and hypotheses:
+                    pairs = [item.split(" / ") for item in statement.items]
+                    if (len(pairs) != max(segments, hypotheses) or any(
+                            len(pair) != (2 if i < min(segments, hypotheses) else 1)
+                            for i, pair in enumerate(pairs))):
+                        raise ValueError("Missing paired segments or hypotheses")
+                    _validate_entries([pair[0] for pair in pairs[:segments]], segments)
+                    _validate_entries([pair[-1] for pair in pairs[:hypotheses]], hypotheses)
+                elif segments or hypotheses:
+                    _validate_entries(statement.items, max(segments or 0, hypotheses or 0))
+            if statement.output_name == "roadmap":
+                layout = calendar_layout(request.context_packet)
+                if layout and layout.detail == "daily":
+                    if len(statement.items) != rows:
+                        raise ValueError("Missing daily work blocks")
+                    actions = []
+                    for i, block in enumerate(statement.items):
+                        parts = block.split(";")
+                        if len(parts) != min(7, layout.days - i * 7):
+                            raise ValueError("Missing daily action")
+                        actions.extend(parts)
+                    _validate_entries(actions, layout.days)
+                else:
+                    _validate_entries(statement.items, rows or len(statement.items))
             elif len(statement.items) > 3:
                 raise ValueError("Unexpected extended strategic action list")
             if statement.output_name == "resource_priorities" and "channel_pilot" in operating:
@@ -417,6 +478,12 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             output.limitations = list(dict.fromkeys((*output.limitations,
                 "Economics absent: profitability, budget affordability and unit economics are unknown; resource priorities are qualitative.")))
         result = super().build_result(request, output, evidence, parents)
+        # Caption only validated actions. The labels are deterministic metadata,
+        # never a provider claim, and must fit the original persisted row contract.
+        if layout := calendar_layout(request.context_packet):
+            for statement in output.outputs:
+                if statement.output_name == "roadmap":
+                    statement.items = layout.stored_items(statement.items)
         # Structured item text is material too: include it in the very same claim,
         # with exactly the validated support and confidence, not an ungated payload.
         local = {e.record.evidence_id: e for e in evidence}

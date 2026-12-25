@@ -107,6 +107,10 @@ def _number(text):
     return None
 
 
+def calendar_number(text):
+    return _number(_normalized(text))
+
+
 def week_adjective_values(text):
     return {int(match[1]) for match in _WEEK_ADJECTIVE.finditer(text)}
 

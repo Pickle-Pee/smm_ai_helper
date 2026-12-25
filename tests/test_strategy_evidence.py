@@ -173,11 +173,11 @@ def test_pilot_period_in_current_budget_wins_over_historical_pilot_excerpt():
     assert result.schedule(history, ("channel_pilot",)).pilot_weeks == 8
 
 
-def test_current_budget_window_can_anchor_a_calendar_when_no_other_calendar_was_supplied():
+def test_current_budget_window_cannot_anchor_a_calendar():
     budget = "На продвижение утверждено 9000 ₽ на пять недель."
     calendar = "Подготовь календарь на четыре недели."
     report = StrategyEvidence(budget=quote(budget, "9000 ₽")).resolve(budget, None)
-    assert report.resources.calendar_weeks == 5
+    assert report.resources.calendar_weeks is None
     explicit = StrategyEvidence(budget=quote(budget, "9000 ₽"),
         calendar_weeks=quote(calendar, "четыре недели")).resolve(" ".join((budget, calendar)), None)
     assert explicit.resources.calendar_weeks == 4

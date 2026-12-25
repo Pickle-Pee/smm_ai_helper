@@ -1,5 +1,5 @@
 """Adapt proposals to existing planning contracts without invoking the planner."""
-from dataclasses import astuple
+from dataclasses import astuple, replace
 import re
 
 from app.marketing_orchestrator import (
@@ -7,12 +7,13 @@ from app.marketing_orchestrator import (
 )
 from app.module_registry import ModuleId
 from app.marketing_orchestrator.strategy import (
-    explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables,
-    explicitly_requests_lead_definition, parse_calendar_weeks,
+    explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables, explicit_hypothesis_count,
+    explicitly_requests_lead_definition, parse_calendar_weeks, public_copy_task, requested_measurement_clause,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks, dialogue_payment_report
 from app.marketing_tools.requested_funnel import requested_cohorts, strategy_report
 from app.marketing_tools.business_quantity import quoted_prices
+from app.marketing_tools.calendar_plan import resolve_calendar
 from app.marketing_tools.strategy_resources import strategy_resource_limits
 
 from .channel_scope import explicit_channel_scope
@@ -55,26 +56,13 @@ def _copy_requirements(message):
             source="Output shape and exact text requested by the user", module_relevance=frozenset({ModuleId.CREATOR})),)
 
 
-_PLAN_WEEKS = re.compile(
-    r"(?:^|[.!?]\s+)(?:построй|составь|подготовь|дай)(?:те)?\s+"
-    r"план(?:\s+(?:запуска|продвижения|публикаций))?\s+на\s+"
-    r"(\w+\s+недел(?:ю|и|ь))(?=[.!?]|$)", re.I,
-)
-
-
 def explicit_calendar_weeks(intent, message=""):
-    """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
-    if intent.calendar_horizon is None:
-        # A complete request sentence can survive a missing provider slot.
-        # Never borrow a duration from a product, budget, goal or past period.
-        phrases = _PLAN_WEEKS.findall(message.strip().partition("\n")[0])
-        return parse_calendar_weeks(phrases[0]) if len(phrases) == 1 else None
+    """Use the current request. Semantic-only callers need a matching literal quote."""
+    if message:
+        calendar = resolve_calendar(message)
+        return calendar.weeks if calendar else None
     weeks = parse_calendar_weeks(intent.calendar_horizon)
-    if weeks is None or weeks == parse_calendar_weeks(intent.requested_output):
-        return weeks
-    from .execution_policy import requested_calendar_duration
-    explicit = requested_calendar_duration(intent.requested_output)
-    return weeks if explicit and weeks == parse_calendar_weeks(explicit) else None
+    return weeks if weeks == parse_calendar_weeks(intent.requested_output) else None
 
 
 def _brief_limits(context, message, limits):
@@ -159,13 +147,19 @@ class OrchestratorAdapter:
                 funnel_report += tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
             elif not funnel_report:
                 funnel_report = dialogue_payment_report(message)
-        weeks = explicit_calendar_weeks(intent, message) if strategy else None
+        calendar = resolve_calendar(message) if strategy and message else None
+        weeks = calendar.weeks if calendar else (explicit_calendar_weeks(intent) if strategy and not message else None)
         limits = ()
         requirements = ()
         schedule = ()
         requested_output = intent.requested_output
+        if calendar and calendar.detail == "weekly":
+            measurement = requested_measurement_clause(message)
+            if measurement and measurement not in requested_output:
+                requested_output += "\n" + measurement
         if strategy and strategy_evidence is not None:
-            weeks = strategy_evidence.resources.calendar_weeks or weeks
+            strategy_evidence = replace(strategy_evidence, resources=replace(
+                strategy_evidence.resources, calendar_weeks=weeks))
             limits = strategy_evidence.report(intent.actual_funnel)
             requirements = tuple(dict.fromkeys(deliverable.kind for deliverable in strategy_evidence.deliverables))
             budget = strategy_evidence.resources.budget
@@ -193,19 +187,22 @@ class OrchestratorAdapter:
                 requirements = ("resources", *requirements)
             limits = reported
         introductory_message, variants, brief = explicit_creator_deliverables(message) if strategy else (False, None, None)
+        copy_task = public_copy_task(message) if strategy else None
         audience_messages = explicit_audience_message_count(message) if strategy else None
         interpretation = RequestInterpretation(
             requested_output=requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
             depth=decision.mode.value, mode="PLANNING_ONLY", constraints=constraints,
             requested_module=decision.module_id, scenario_key=decision.scenario_key,
-            ready_post_requested=strategy and (intent.ready_post_requested or introductory_message),
+            public_copy_task=copy_task,
+            ready_post_requested=strategy and (intent.ready_post_requested or introductory_message or bool(copy_task)),
             post_variant_count=variants if audience_messages is None else None, visual_brief=brief,
-            calendar_weeks=weeks, resource_limits=limits, strategy_requirements=requirements,
+            calendar_weeks=weeks, calendar_layout=astuple(calendar) if calendar else None, resource_limits=limits, strategy_requirements=requirements,
             strategy_schedule=schedule,
             funnel_report=funnel_report,
             forward_requested_deliverables=(decision.scenario_key == "strategy_builder_v1" and bool(message.strip())),
             audience_message_count=audience_messages,
+            hypothesis_count=explicit_hypothesis_count(message) if strategy else None,
             audience_segment_count=explicit_audience_segment_count(message) if strategy else None,
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),

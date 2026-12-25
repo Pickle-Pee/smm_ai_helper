@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from app.marketing_tools.actual_funnel import metric_number
+from app.marketing_tools.calendar_plan import resolve_calendar, UnclearCalendar
 from app.marketing_tools.requested_funnel import historical_rows
 from app.marketing_tools.business_quantity import currency_mentions, parse_resource_quantity
 from app.marketing_tools.strategy_resources import StrategyResources, operating_resource_report, strategy_schedule_terms
@@ -363,11 +364,17 @@ class StrategyEvidence(_StrictContract):
             else:
                 values.pop("pilot_weeks", None)
                 missing.add("pilot_weeks")
-        elif (not requests_pilot and "budget" in values and len(budget_periods) == 1
-                and "calendar_weeks" not in values and "calendar_weeks" not in missing):
-            budget_weeks = next(iter(budget_periods))
-            if budget_weeks <= 12:
-                values["calendar_weeks"] = budget_weeks
+        # A quoted resource is not a request for a roadmap over that resource period.
+        try:
+            calendar = resolve_calendar(message)
+        except UnclearCalendar:
+            calendar = None
+            missing.add("calendar_weeks")
+        values.pop("calendar_weeks", None)
+        if calendar and (calendar.weeks is None or 1 <= calendar.weeks <= 12):
+            missing.discard("calendar_weeks")
+            if calendar.weeks:
+                values["calendar_weeks"] = calendar.weeks
         return ResolvedStrategyEvidence(StrategyResources(**values), tuple(deliverables.values()),
                                         tuple(field for field in _QUESTIONS if field in missing),
                                         bool(self.fixed_allocations) or self.withhold_proposed_split
