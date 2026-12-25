@@ -403,8 +403,20 @@ AGENT_EXECUTION_CASES = (
 )
 
 
+@pytest.fixture
+def plan_start(monkeypatch):
+    from datetime import date
+
+    class PlanDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 8, 24)
+
+    monkeypatch.setattr("app.agents.content_agent.date", PlanDate)
+
+
 @pytest.mark.parametrize("case", AGENT_EXECUTION_CASES, ids=lambda case: case["agent_type"])
-def test_actual_agent_runs_preserve_specific_contracts(monkeypatch, case):
+def test_actual_agent_runs_preserve_specific_contracts(monkeypatch, case, plan_start):
     fake = OpenAICallFake([json.dumps(item, ensure_ascii=False) for item in case["responses"]])
     monkeypatch.setattr(base_module, "openai_chat", fake)
     brief = {"task_description": "test", "channels": ["Telegram"], "materialize_count": 1}
@@ -442,7 +454,7 @@ class QCCallFake:
         return []
 
 
-def test_content_task_path_keeps_generation_and_qc_call_counts(monkeypatch):
+def test_content_task_path_keeps_generation_and_qc_call_counts(monkeypatch, plan_start):
     from unittest.mock import AsyncMock
     from app.services.task_finalization_service import TaskFinalizationService
     monkeypatch.setattr(TaskFinalizationService, "check_owned", AsyncMock())
@@ -475,12 +487,12 @@ def test_content_task_path_keeps_generation_and_qc_call_counts(monkeypatch):
     assert result["warnings"] == []
 
 
-def test_content_agent_multi_request_run_composes_once_per_call(monkeypatch):
+def test_content_agent_multi_request_run_composes_once_per_call(monkeypatch, plan_start):
     plan = (
         '[{"date":"2026-08-24","format":"пост","topic":"one"},'
         '{"date":"2026-08-25","format":"пост","topic":"two"}]'
     )
-    fake = OpenAICallFake([plan, "{}", "{}"])
+    fake = OpenAICallFake([plan, '{"body":"First"}', '{"body":"Second"}'])
     monkeypatch.setattr(base_module, "openai_chat", fake)
 
     result = asyncio.run(
