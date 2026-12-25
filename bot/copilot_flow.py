@@ -305,7 +305,15 @@ async def receive(message, state: FSMContext):
     elif pending["phase"] not in {"fields", "rewrite"}:
         await send_text(message, "Продолжите с помощью кнопок выше или начните новый запрос: /new")
         return
-    new_urls = [url for url in urls(message) if url not in pending["classified_urls"]]
+    supplied = urls(message)
+    if (pending.get("phase") == "rewrite"
+            and (pending.get("requirements") or {}).get("code") == "single_competitor_required"):
+        if (len(supplied) != 1 or supplied[0] not in pending["payload"]["competitor_urls"]
+                or not re.search(r"[^\W\d_]", URL.sub("", message.text))):
+            await send_text(message, render.FIELDS["one_competitor_url"])
+            return
+        pending["payload"]["competitor_urls"] = supplied
+    new_urls = [url for url in supplied if url not in pending["classified_urls"]]
     if any(len(url) > 2048 for url in new_urls) or len(new_urls) > 20:
         await send_text(message, "Пришлите не более 20 ссылок, каждая не длиннее 2048 символов.")
         return

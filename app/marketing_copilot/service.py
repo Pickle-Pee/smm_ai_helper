@@ -119,7 +119,12 @@ class MarketingCopilotService:
         def needs(code, alternatives=(("request_context",),), reasons=()):
             return result(ResultKind.NEEDS_INPUT, clarification=Clarification(code, alternatives, reasons))
 
-        if legacy_competitor_urls and len(intent.provided_urls) > 1:
+        single_target = intent.kind in {IntentKind.COMPETITOR_ANALYSIS, IntentKind.COMPARATIVE_POSITIONING}
+        multiple_explicit = any(
+            fact.label == "competitor_urls" and isinstance(fact.value, tuple) and len(fact.value) > 1
+            for fact in context.project_context
+        )
+        if (legacy_competitor_urls and len(intent.provided_urls) > 1) or (single_target and multiple_explicit):
             return needs("single_competitor_required", (("one_competitor_url",),))
 
         if decision.mode is ExecutionMode.CONVERSATION:
