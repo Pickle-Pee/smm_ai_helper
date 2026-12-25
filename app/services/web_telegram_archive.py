@@ -3,6 +3,7 @@ import re
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from app.copilot_topics import finding_heading
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_copilot.api_contracts import DirectResponse, Findings, ModuleResponse, Post
 from app.marketing_copilot.execution_store import RESPONSE
@@ -126,7 +127,7 @@ async def brand(db, principal):
 def module_section(result: Findings | Post):
     if isinstance(result, Post):
         return "Публикация", "\n\n".join((result.headline, result.body, result.cta))
-    text = "\n\n".join(f"{row.topic}\n{row.text}" for row in result.findings)
+    text = "\n\n".join(f"{finding_heading(row.topic)}\n{row.text}" for row in result.findings)
     return "Выводы анализа", text
 
 
