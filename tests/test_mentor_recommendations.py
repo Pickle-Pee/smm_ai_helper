@@ -188,3 +188,27 @@ def test_later_numbers_do_not_retroactively_authorize_old_claims():
     assert after["dialogue"][0]["assistant"] == RATIONALE
     assert before["dialogue"][0]["assistant"] == "Выездов 45.\n" + RATIONALE
     assert after["feedback"] == before["feedback"]
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("Оставь прежний бюджет", "общий бюджет"),
+    ("Верни предыдущий вариант", "срок"),
+    ("Верни прежнюю версию.", "канал"),
+])
+def test_bare_restore_after_multiple_revisions_needs_a_reference(question, expected):
+    earlier = turn("Бюджет 24 000 ₽. Предложи два варианта.", "Приглашение в ВК или рассылка.")
+    allocation = turn(BUDGET, "Рекомендую 30 000 ₽ и 20 000 ₽.")
+    revision = turn(HALF, *ask(HALF, [earlier, allocation]).paragraphs)
+    history = [earlier, allocation, revision]
+    if "бюджет" not in question:
+        history.append(turn("Сделай вместо восьми недель четыре", "Сократите срок проверки вдвое."))
+    answer = ask(question, history)
+    assert answer.focus == "verification"
+    assert expected in answer.paragraphs[0] and answer.paragraphs[0].endswith("?")
+
+
+def test_identified_restore_does_not_override_an_explicit_amount():
+    from app.marketing_copilot.mentor_recommendations import restore_clarification
+    for question in ("Верни прежний бюджет 24 000 ₽.", "Почему выбрали предыдущий вариант?",
+                     "Верни предыдущий вариант для рассылки.", "Верни второй канал"):
+        assert restore_clarification(question) is None

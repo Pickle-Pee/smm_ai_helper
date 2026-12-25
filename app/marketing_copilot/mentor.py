@@ -43,7 +43,7 @@ from .channel_scope import (channel_change, current_channel_scope, needs_channel
 from .mentor_metrics import analyze_metrics
 from . import mentor_structured
 from .mentor_recommendations import (
-    allocation_schema, allocation_text, prior_proposal, requested_budget, revised_allocation,
+    allocation_schema, allocation_text, prior_proposal, requested_budget, restore_clarification, revised_allocation,
 )
 from .mentor_coverage import prepare_evidence, requires_advice
 from .mentor_grounding import UNKNOWN_PREFIX, MentorGroundingError, validate_answer_quantities, validate_quantitative_lines
@@ -695,6 +695,9 @@ class CaseMentorService:
                     await check_provider_admission()
                     focus = "verification"
                     paragraphs = ["Какие каналы продвижения сейчас можно использовать?"]
+                elif clarification := restore_clarification(request.question):
+                    await check_provider_admission()
+                    focus, paragraphs = "verification", [clarification]
                 elif revision:
                     await check_provider_admission()
                     focus, paragraphs = revision

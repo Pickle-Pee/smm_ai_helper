@@ -71,6 +71,19 @@ def prior_proposal(question, paragraphs):
             "labels": [row[2] or "", row[4] or ""]}, row[0]
 
 
+def restore_clarification(question):
+    """Bare rollback commands specify neither the amount nor a particular revision."""
+    match = re.fullmatch(
+        r"(?:пожалуйста,?\s+)?(?:верни|оставь|восстанови|верните|оставьте|восстановите)\s+"
+        r"(?:прежн(?:ий|юю)|предыдущ(?:ий|ую)|исходн(?:ый|ую)|стар(?:ый|ую))\s+"
+        r"(бюджет|вариант|версию|план)[.!?]?", question.strip(), re.I)
+    if not match:
+        return None
+    if match[1].casefold() == "бюджет":
+        return "Какой общий бюджет вы хотите сохранить и нужно ли вернуть прежнее распределение по статьям?"
+    return "Какой вариант вы имеете в виду и что вернуть — срок, канал, распределение бюджета или весь план?"
+
+
 def revised_allocation(packet):
     """Only an unambiguous immediate antecedent can authorize this calculation."""
     question = packet["current_question"].strip()
