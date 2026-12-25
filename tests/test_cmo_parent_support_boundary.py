@@ -5,7 +5,7 @@ import pytest
 
 from app.module_execution.acceptance import fully_accepted
 from app.module_execution.executors.claim_support import assertion_support, strategy_claim
-from app.module_execution.executors.common import ExecutorOutputError
+from app.module_execution.executors.common import ExecutorOutputError, SemanticRule, StatementSemanticsError
 from app.module_execution.executors.intelligence_common import require_supported_numbers
 from app.marketing_orchestrator.quality_gates import QualityGateEvaluator
 from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
@@ -31,8 +31,12 @@ def accepted_cmo(change=grounded_output):
 @pytest.mark.parametrize("text", ["18 000 рублей", PRICE])
 def test_accepted_context_cannot_support_experiment_numbers(field, text):
     parent = accepted_cmo()
-    # Reproduce the exact old rule, even after real gates and durable roundtrip:
-    require_supported_numbers(text, [str(parent.normalized_result.claims[0].value)])
+    # The old substring rule would accept the serialized parent after roundtrip.
+    serialized = str(parent.normalized_result.claims[0].value)
+    assert text in serialized
+    with pytest.raises(StatementSemanticsError) as caught:
+        require_supported_numbers(text, [serialized])
+    assert caught.value.rule is SemanticRule.NUMERICAL_SUPPORT_REQUIRED
     model = IntelligenceModel(use_parents=True)
     def laundering(raw, data):
         if field == "canonical":
