@@ -217,3 +217,21 @@ def test_table_comparison_has_analysis_without_format_instructions_in_evidence()
 def test_a_mixed_request_cannot_be_filled_with_only_hypotheses():
     with pytest.raises(ExecutorOutputError):
         generate("Предложи два сегмента и три гипотезы позиционирования.", ACTIONS, priorities=ACTIONS)
+
+
+@pytest.mark.parametrize("months", [3, 4, 5, 6, 8, 12])
+def test_monthly_actions_fit_legacy_nonweekly_strategy(months):
+    from app.marketing_copilot.presentation import module_presentation
+    from app.marketing_orchestrator.strategy import calendar_layout
+    task = f"План на {months} месяцев."
+    actions = ACTIONS + ["Разобрать потери", "Пересмотреть канал", "Подготовить видео", "Опросить клиентов",
+                         "Уточнить предложение", "Обновить анонс", "Проверить форму", "Сравнить оплаты",
+                         "Пересмотреть расходы"]
+    result, data = generate(task, actions[:months])
+    assert data["roadmap_rows"] == months
+    legacy = module_presentation(result)
+    current = module_presentation(result, calendar_layout=calendar_layout(compile_request(task).context_packet))
+    assert current.roadmap == legacy.roadmap
+    assert len(legacy.roadmap.items) <= 3
+    assert "\n".join(legacy.roadmap.items).splitlines() == [
+        f"Месяц {i}. {item}" for i, item in enumerate(actions[:months], 1)]

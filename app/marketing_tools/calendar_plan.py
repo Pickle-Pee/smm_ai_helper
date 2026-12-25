@@ -58,7 +58,13 @@ class Calendar:
         if self.detail == "weekly" and self.unit == "week":
             return items
         if self.detail != "daily":
-            return [f"{label}. {item}" for label, item in zip(self.labels(), items, strict=True)]
+            lines = [f"{label}. {item}" for label, item in zip(self.labels(), items, strict=True)]
+            if self.unit == "month" and self.count > 3:
+                # The v1 non-weekly reader accepts three rows. Keep every
+                # validated month as its own line inside a chronological row.
+                width = (self.count + 2) // 3
+                return ["\n".join(lines[i:i + width]) for i in range(0, self.count, width)]
+            return lines
         labels = self.labels()
         return ["\n".join(f"{labels[i * 7 + j]}. {action.strip()}"
                           for j, action in enumerate(item.split(";"))) for i, item in enumerate(items)]
@@ -84,7 +90,7 @@ _CHANGE = re.compile(r"\b(?:теперь|точнее|другой срок|но
 _LINK = re.compile(r"\s*(?:(?:запуска|продвижения|публикаций|действий|продаж|маркетинга|работы|"
                    r"кампании|набора|по продвижению|продвижения (?:моего )?бренда|по неделям|по дням)\s+)?"
                    r"(?:(?:в|для|через)\s+(?:(?!(?:курс\w*|бюджет\w*|обучени\w*|подписк\w*|на)\b)[а-яa-z-]+\s+){1,4})?"
-                   r"(?:[—:-]\s*)?(?:(?:на|сроком на|длительностью|for|over)\s+)?(?:(?:ближайшие|следующую|ближайшую)\s+)?")
+                   r"(?:[—:-]\s*)?(?:(?:на|сроком на|длительностью|for|over)\s+)?(?:(?:ближайшие|следующие|следующую|ближайшую|следующий|ближайший)\s+)?")
 _ADJECTIVE_LINK = re.compile(r"\s+(?:(?:органическ\w*|маркетингов\w*|рекламн\w*|контент|пошагов\w*)[ -]+){0,3}")
 _RANGE = re.compile(r"\b(?:от )?(?:\d+|[а-я]+)\s*(?:[–—-]|\s(?:или|либо|до)\s)(?:на )?\s*$")
 _WEEKLY = re.compile(r"\b(?:недельной разбивкой|понедельн\w*|еженедельн\w*|по неделям|на каждую неделю|каждую неделю|на каждой неделе|"
@@ -137,6 +143,8 @@ def resolve_calendar(message: str) -> Calendar | None:
                                  r"по дням|по неделям|each week)\b", clause)) and not _HISTORY.search(clause):
             for pattern, mode in ((_WEEKLY, "weekly"), (_DAILY, "daily")):
                 if match := pattern.search(clause):
+                    if mode == "daily" and re.search(r"\bизмерять\s*$", clause[:match.start()]):
+                        continue
                     if re.search(r"\b(?:без|не)\s+(?:разбивки\s+)?$", clause[:match.start()]):
                         continue
                     if re.match(r"\s+(?:бюджет|отчет|курс|заняти|урок)", clause[match.end():]):
@@ -145,7 +153,9 @@ def resolve_calendar(message: str) -> Calendar | None:
                         detail = mode
         reply = clarification
         clarification = False
-        if anchors and re.search(r"\bна полторы недели\b", clause):
+        if (anchors or _CHANGE.search(clause) or reply) and re.search(
+                r"\bна полтор[аы] (?:недели|месяца|дня)\b", clause) and not re.search(
+                r"\b(?:курс|бюджет)\w* на полтор", clause):
             conflict = True
         last = None
         for start, end, value, adjective in _periods(clause):
@@ -174,7 +184,7 @@ def resolve_calendar(message: str) -> Calendar | None:
                     attached = attached and _ANCHOR.match(right, attached.end())
                 if anchor and re.fullmatch(r"\s+для курса на ", link):
                     conflict = True
-            correction = re.search(r"(?:\bа )?(?:на|до|нужно|for|срок\s*[:—-]?)\s*$", left)
+            correction = re.search(r"(?:\bа )?(?:на|до|нуж(?:но|ен|на|ны)|for|срок\s*[:—-]?)\s*$", left)
             if not attached and not (revised and (correction or bare_reply)):
                 if anchor and _RANGE.search(link) and not re.search(r"\b(?:курс|бюджет)\w*\b", link):
                     conflict = True

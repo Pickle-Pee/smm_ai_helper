@@ -8,7 +8,8 @@ path. Telegram appends the answer under its existing clarification marker.
 The compiled CMO packet carries an optional tuple of unit, count and detail. Without a layout
 the legacy week count retains its original meaning. Stages use at most three rows with exact
 period captions. A month has beginning, middle and end. A quarter has three calendar months.
-An explicit span of two to twelve months has one action per month. A budget and its
+An explicit span of two to twelve months has one action per month. After validation,
+longer plans store separate month lines in up to three rows for the v1 reader. A budget and its
 period are copied together from a matching current brief and structured economics field.
 Explicit weekly and daily detail use at most twelve consecutive seven-day blocks. A partial
 last block has only the requested days. Daily actions use semicolons on the generation wire.

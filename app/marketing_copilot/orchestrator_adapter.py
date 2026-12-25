@@ -86,8 +86,14 @@ def _brief_limits(context, message, limits):
         if label == "Бюджет":
             # The structured economics field starts with the current budget.
             # Do not match a historical amount or a prefix missing its period.
-            if fields[key] != value and not (value.endswith(".") and fields[key].startswith(value + " ")):
-                continue
+            if fields[key] != value:
+                remainder = []
+                for other in ("Исходные метрики", "Ограничения"):
+                    matches = re.findall(rf"^{other}:[ \t]*(.*)$", message, re.M | re.I)
+                    if len(matches) == 1:
+                        remainder.append(matches[0].strip())
+                if fields[key] != " ".join((value, *remainder)):
+                    continue
         elif key == "economics":
             if fields[key] != value and not fields[key].endswith(". " + value):
                 continue

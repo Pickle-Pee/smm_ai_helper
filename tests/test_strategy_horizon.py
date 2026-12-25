@@ -208,3 +208,18 @@ def test_months_follow_the_same_scope_rules(text, count):
 @pytest.mark.parametrize("text", ["План на 2 или 3 месяца.", "План по дням на 2 месяца.", "План на 13 месяцев."])
 def test_unclear_monthly_boundaries(text):
     compile_request(text, clarify=True)
+
+
+@pytest.mark.parametrize("text,count", [
+    ("Составь стратегию на следующий месяц.", 1),
+    ("План на 3 месяца, но теперь вместо 3 месяцев нужен месяц.", 1),
+    ("План на 3 месяца. Измерять каждый день нужно трафик.", 3),
+    ("План на три месяца. Теперь на полтора месяца.", None),
+])
+def test_month_corrections_and_reporting_cadence(text, count):
+    from app.marketing_orchestrator.strategy import calendar_layout
+    if count is None:
+        compile_request(text, clarify=True)
+    else:
+        layout = calendar_layout(compile_request(text).context_packet)
+        assert layout and layout.unit == "month" and layout.count == count

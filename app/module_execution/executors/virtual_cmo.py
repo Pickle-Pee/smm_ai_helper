@@ -310,6 +310,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             data["calendar_periods"] = layout.labels()
             if layout.detail != "weekly" or horizon is None:
                 rule = "One distinct action for each period in order, at most 270 characters."
+                if layout.unit == "month" and layout.count > 3:
+                    rule = "One distinct action for each month in order, at most 60 characters each."
                 if layout.detail == "daily":
                     rule = ("One concise action per day. Group consecutive days in blocks of seven, "
                             "separating actions with semicolons only. The last block covers the remaining days. "
