@@ -13,6 +13,8 @@ from .observed_metrics import (
 _ASK = re.compile(r"\b(?:посчита\w*|рассчита\w*|вычисли\w*|покаж\w*|укаж\w*|дай|расч[её]т|каков[аы]?|какая)\b")
 _COST = re.compile(r"\b(?:стоимость|стоимости|цен[ауые])\b")
 _CONVERSION = re.compile(r"\b(?:конверси\w*|явк[ауи]|дол\w+ возврат\w*)\b")
+_STEPS = re.compile(r"\b(?:воронку|с воронкой|ступени (?:базовой )?воронки|по этапам|промежуточн\w*)\b")
+_PLAN_WITH_FUNNEL = re.compile(r"\b(?:предложи|подготовь|построй|составь)\w*\b.*\b(?:воронку|с воронкой)\b")
 _STAGES = {
     "leads": r"заяв\w*|лид\w*", "bookings": r"запис\w*", "visits": r"визит\w*|посещени\w*",
     "sales": r"продаж\w*", "registrations": r"регистраци\w*", "attendees": r"участник\w*|участи\w*",
@@ -63,7 +65,7 @@ def _metrics(task, values):
 
     if _inconsistent_stages(values) or not path:
         raise ObservationsNeeded("historical_funnel")
-    steps = re.search(r"\b(?:воронку|ступени (?:базовой )?воронки|по этапам|промежуточн\w*)\b", task)
+    steps = _STEPS.search(task)
     if steps and not re.search(r"только (?:общ|сквозн)", task):
         if len(path) < 2:
             raise ObservationsNeeded("historical_funnel")
@@ -171,7 +173,8 @@ def requested_cohorts(message, *, direct=False):
     clauses = re.split(r"[.!?;]|,\s+(?=не |посчита|рассчита)|\s+(?=без расч[её]та)", task)
     active = " ".join(part + "." for part in clauses if not _NEGATED.search(part))
     antecedent = re.search(r"\bих\s+(?:прошлую\s+)?стоимость", active)
-    requests = [part for part in active.split(".") if _ASK.search(part) or antecedent and "метриками " in part]
+    requests = [part for part in active.split(".")
+                if _ASK.search(part) or _PLAN_WITH_FUNNEL.search(part) or antecedent and "метриками " in part]
     asks = ". ".join(requests)
     if not (_COST.search(asks) or _CONVERSION.search(asks) or re.search(r"\bворонк\w*", asks)):
         if _NEGATED.search(task) or rows and _COST.search(task):

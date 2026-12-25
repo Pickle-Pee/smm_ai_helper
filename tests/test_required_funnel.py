@@ -62,6 +62,8 @@ def test_launch_horizon_survives_omission_without_inventing_a_funnel():
      ("40% (100 ÷ 250", "20% (20 ÷ 100")),
     ("Дай план проверки альтернатив и воронку с учётом выездов.", PILOT, M.INQUIRY_TO_ESTIMATE,
      ("50% (8 ÷ 16", "50% (4 ÷ 8")),
+    ("Предложи отдельные сообщения для двух аудиторий и план пилота с воронкой.", PILOT,
+     M.INQUIRY_TO_ESTIMATE, ("50% (8 ÷ 16", "50% (4 ÷ 8")),
 ])
 def test_required_transitions_survive_omissions(task, history, first, expected, partial):
     text = strategy(task, history, proposal=(first,) if partial else (), excerpt=history if partial else None)
