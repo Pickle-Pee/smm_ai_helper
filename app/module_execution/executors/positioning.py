@@ -1,4 +1,6 @@
 """Positioning from explicit product truth and optional predecessor results."""
+import re
+
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, ClaimType
 from app.module_registry import ModuleId, ModuleRegistry
 from app.model_generation_policy import ModuleOutputBudget
@@ -45,6 +47,37 @@ _SEED_LIMITATIONS = {
     "relevant_alternative": "relevant_alternative was not supplied; category, frame of reference and points of parity are hypotheses requiring validation.",
 }
 
+
+
+def _usp_count(request):
+    facts = facts_for(scoped_facts(request), "usp_count")
+    return facts[0].value if facts else None
+
+
+def _validate_usps(outputs, count, evidence):
+    row = next((o for o in outputs if o.output_name == "USP_directions"), None)
+    if row is None:
+        raise ValueError("Required USP directions missing")
+    cited = {item.input_key for item in evidence if item.record.evidence_id in row.evidence_ids}
+    if not {"target_or_target_hypothesis", "product_truth"} <= cited:
+        raise ValueError("The audience and product conditions must support the hypotheses")
+    blocks = row.text.split("\n\n")
+    if len(blocks) != count:
+        raise ValueError("Wrong number of USP variants")
+    seen = [set(), set()]
+    for block in blocks:
+        fields = re.fullmatch(r"Позиционирование: (.+)\nУТП: (.+)\nСегмент: (.+)\nПочему: (.+)", block)
+        if not fields:
+            raise ValueError("Expected positioning, USP, audience and rationale")
+        for index, value in enumerate(fields.groups()):
+            words = tuple(re.findall(r"[^\W\d_]+", value.casefold()))
+            if (not words or words[0] in {"неизвестно", "уточнить", "неизвестен", "tbd", "unknown"}
+                    or (index < 2 and (len(words) < 2 or words in seen[index]
+                        or re.match(r"^(?:сегмент|гипотеза|преимущество|наблюдение|объявление|рекламное сообщение)\b",
+                                    value.strip(), re.I)))):
+                raise ValueError("Empty or repeated proposition")
+            if index < 2:
+                seen[index].add(words)
 
 
 class PositioningExecutor(BaseExecutor):
@@ -256,8 +289,16 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
     def model_input_for(self, request, data, evidence, parents):
         from .positioning_strategy import STRATEGY_OPTIONS, build_strategy_choices, strategy_evidence, strategy_selection_catalog
 
+        count = _usp_count(request)
+        if count:
+            data["usp_assignment"] = {
+                "count": count, "output": "USP_directions",
+                "format": "Позиционирование: …\nУТП: …\nСегмент: …\nПочему: …",
+                "rule": "Write distinct self-contained offers, separated by two newlines. Cite product_truth "
+                        "and target_or_target_hypothesis. Do not substitute features or observations.",
+            }
         if self._strategy_selection:
-            catalog = strategy_selection_catalog(evidence)
+            catalog = strategy_selection_catalog(evidence, usp_count=count)
             data["positioning_strategy_selection"] = {name: catalog.get(name, {}) for name in request.expected_outputs}
             data["positioning_strategy_selection_usage"] = (
                 "For every output except offer and RTB select text mode STRATEGY and its request-scoped key. "
@@ -270,6 +311,9 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             sources = strategy_evidence(evidence)
             choices = (build_strategy_choices(sources)
                        if any(row["role"] == "product_identity" for row in sources.values()) else {})
+            if count and choices:
+                from .positioning_strategy import usp_proposal
+                choices["USP_directions"] = (usp_proposal(sources, count),)
             if choices:
                 data["positioning_strategy_choices"] = {
                     name: list(choices.get(name, ())) for name in request.expected_outputs
@@ -320,7 +364,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
             return support_selection_wire_schema(validation_schema, self.output_type_for(request, evidence),
                 request.expected_outputs, evidence, parents, parent_assertions=tuple(
                     text for claim in parents.values() for text in assertion_support(claim.value)),
-                strategy_selection=self._strategy_selection)
+                strategy_selection=self._strategy_selection, usp_count=_usp_count(request))
         if self._product_support_wire:
             return product_wire_schema(validation_schema, evidence)
         return super().wire_schema_for(request, validation_schema, evidence)
@@ -334,7 +378,7 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
                 return decode_support_selection_wire(payload, canonical, output_type,
                     request.expected_outputs, evidence, parents, parent_assertions=tuple(
                         text for claim in parents.values() for text in assertion_support(claim.value)),
-                    strategy_selection=self._strategy_selection)
+                    strategy_selection=self._strategy_selection, usp_count=_usp_count(request))
             except ExecutorOutputError:
                 raise
             except (ValueError, TypeError):
@@ -400,9 +444,12 @@ selection. Keep RTB's separate source and additional-support choices explicit.""
         missing = [key for key in POSITIONING_INPUTS if not facts_for(facts, key)]
         if missing:
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, ", ".join(missing))
-        return await self.generate(request, first_party_evidence(request, facts))
+        business = tuple(f for f in facts if f.label != "usp_count")
+        return await self.generate(request, first_party_evidence(request, business))
 
     def build_result(self, request, output, evidence, parents):
+        if count := _usp_count(request):
+            _validate_usps(output.outputs, count, evidence)
         # Preserve missing-seed limitations even when the provider omits them.
         supplied = {item.input_key for item in evidence}
         limitations = [_SEED_LIMITATIONS[key] for key in POSITIONING_SEEDS if key not in supplied]

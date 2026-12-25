@@ -12,35 +12,69 @@ from app.marketing_orchestrator.strategy import (
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks, dialogue_payment_report
 from app.marketing_tools.requested_funnel import requested_cohorts, strategy_report
-from app.marketing_tools.business_quantity import quoted_prices
+from app.marketing_tools.business_quantity import item_count, quoted_prices
 from app.marketing_tools.calendar_plan import resolve_calendar
-from app.marketing_tools.strategy_resources import StrategyScheduleTerms, strategy_resource_limits
+from app.marketing_tools.strategy_resources import StrategyScheduleTerms, pilot_schedule, strategy_resource_limits
 
-from .channel_scope import explicit_channel_scope
+from .channel_scope import explicit_channel_scope, needs_channel_choice
+from .execution_policy import publication_calendar
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
 from .strategy_evidence import ResolvedStrategyEvidence
 
 
 _ADS = re.compile(
-    r"\b(два|две|три|two|three|[23])\s+(?:(?:отдельн\w*|разн\w*|готов\w*|separate|distinct|complete)\s+)*"
-    r"(?:объявлени[яй]|рекламн\w* текст\w*|ads|advertisements)\b", re.I)
+    r"\b(один|одно|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|one|two|three|four|five|six|\d+)\s+"
+    r"(?:(?:отдельн\w*|разн\w*|готов\w*|вариант\w*|separate|distinct|complete)\s+)*"
+    r"(?:(?:рекламн\w* )?объявлени[еяй]|рекламн\w* текст\w*|ads?|advertisements?)\b", re.I)
+_FIELD = re.compile(r"\b(заголов\w*|headline|основной текст|текст|body|cta|призыв(?: к действию)?)\s*[:—-]?\s*$", re.I)
+_USP = re.compile(r"\b(\d+|один|два|три|четыре|пять|шесть)\s+(?:вариант\w*\s+)?(?:позиционирования и )?УТП\b", re.I)
+
+
+class UnclearOutput(ValueError):
+    """Ask before dispatch when a bounded output cannot be represented."""
+
+
+def _count(matches, maximum, label):
+    values = {item_count(m[1]) if len(m[1]) < 20 else None for m in matches}
+    if not values:
+        return None
+    if len(values) != 1 or None in values or max(values) > maximum:
+        raise UnclearOutput(f"Уточните количество {label} от 1 до {maximum}.")
+    return values.pop()
+
+
 _CTA = re.compile(r'\b(?:cta|призыв(?:ом)?(?: к действию)?|(?:точной )?фразой|end with)\s*[:—-]?\s*'
                   r'[«“„"]([^»”“"\n]{1,300})[»”“"]', re.I)
 _COPY_BOUND = re.compile(
     r"\b(?:до|не более(?: чем)?|at most|up to)\s+([1-9]\d{0,3})\s+(слов\w*|знак\w*|символ\w*|words?|characters?)\b", re.I)
 
 
-def _copy_requirements(message):
-    counts = {3 if match[1].casefold() in {"три", "three", "3"} else 2 for match in _ADS.finditer(message)}
+def _requests(pattern, message):
+    masked = re.sub(r'«[^»]*»|"[^"\n]*"|“[^”]*”', " ", message)
+    for clause in re.split(r"[.!?;\n]|,\s*(?=(?:теперь|сейчас|напиши|предложи)\b)", masked, flags=re.I):
+        if re.search(r"\b(?:ранее|прежде|раньше|уже|был[ои]|история|пример|previously|previous)\b", clause, re.I):
+            continue
+        for match in pattern.finditer(clause):
+            if not re.search(r"\b(?:не(?:\s+\w+)?|без|вместо|not|without)\s*$", clause[:match.start()], re.I):
+                yield match
+
+
+def _copy_requirements(message, *, variants=None):
+    count = _count(_requests(_ADS, message), 5, "объявлений") or variants
     calls = {match[1].strip() for match in _CTA.finditer(message) if match[1].strip()}
     requirements = {}
-    if len(counts) == 1:
-        requirements["ad_count"] = counts.pop()
+    if count:
+        requirements["ad_count"] = count
         if re.search(r"\b(?:перв\w* (?:текст )?для|втор\w* для|(?:разн\w*|двух|тр[её]х|[23]) (?:сегмент\w*|аудитори\w*)"
                      r"|для\s+[^.!?\n]{1,180}?(?:\s+и|[,;])\s+отдельно\s+для"
                      r"|for\s+[^.!?\n]{1,180}?(?:\s+and|[,;])\s+separately\s+for"
                      r"|first for|second for|segments|audiences)\b", message, re.I):
             requirements["distinct_audiences"] = True
+        explicit_groups = re.search(r"\b(двух|тр[её]х|[23]) (?:разн\w* )?(?:аудитори\w*|сегмент\w*)", message, re.I)
+        if explicit_groups and count != (2 if explicit_groups[1].casefold() in {"двух", "2"} else 3):
+            raise UnclearOutput("Уточните, сколько объявлений подготовить для каждой аудитории.")
+        if count > 3 and not re.search(r"\b(?:разн\w*|отдельно для|различн\w*)\b", message, re.I):
+            requirements.pop("distinct_audiences", None)
         prices = quoted_prices(message, explicit=True)
         if len(prices) == 1 and not re.search(
                 r"\b(?:без цен\w*|не (?:указывай|добавляй|упоминай)\w* цен\w*|no prices?)\b", message, re.I):
@@ -49,7 +83,20 @@ def _copy_requirements(message):
         requirements["cta"] = calls.pop()
     for match in _COPY_BOUND.finditer(message):
         unit = "max_words" if match[2].casefold().startswith(("слов", "word")) else "max_characters"
-        requirements[unit] = int(match[1])
+        if field := _FIELD.search(message[:match.start()]):
+            name = field[1].casefold()
+            prefix = ("headline" if name.startswith(("заголов", "headline")) else
+                      "cta" if name.startswith(("cta", "призыв")) else "body")
+            unit = prefix + "_" + unit
+        requirements[unit] = min(requirements.get(unit, 10000), int(match[1]))
+    if len(calls) > 1:
+        raise UnclearOutput("Укажите один итоговый призыв для каждого объявления.")
+    if re.search(r"\b(?:с (?:обязательным )?(?:cta|призывом)|добавь (?:cta|призыв))\b", message, re.I):
+        requirements["require_cta"] = True
+    if re.search(r"\b(?:без (?:cta|призыва)|no cta)\b", message, re.I):
+        if "cta" in requirements or requirements.get("require_cta"):
+            raise UnclearOutput("Нужен ли призыв к действию?")
+        requirements["cta"] = ""
     if not requirements:
         return ()
     return (AuthorizedContextFact("request.copy.format", "creator_copy_format", requirements,
@@ -160,6 +207,19 @@ class OrchestratorAdapter:
             elif not funnel_report:
                 funnel_report = dialogue_payment_report(message)
         calendar = resolve_calendar(message) if strategy and message else None
+        cadence = None
+        if strategy and publication_calendar(message):
+            if not calendar or calendar.unit != "week" or calendar.detail == "daily":
+                raise UnclearOutput("Укажите длительность календаря публикаций в неделях и частоту в неделю.")
+            frequency = re.sub(r"\bдважды\b", "два раза", message, flags=re.I)
+            frequency = re.sub(r"\bтрижды\b", "три раза", frequency, flags=re.I)
+            cadence = _count(re.finditer(
+                r"\b(\d+|один|одна|два|две|три|четыре|пять|шесть|семь)\s+(?:пост\w*|публикаци\w*|раз\w*)"
+                r"\s*(?:(?:в\s+|каждую\s+|/\s*)недел\w*|еженедельно)\b", frequency, re.I), 3,
+                "публикаций в неделю") or 1
+            if re.search(r"\b(?:без времени|нет времени|ноль часов|0 часов)\b", message, re.I):
+                raise UnclearOutput("Сколько времени можно выделить на публикации?")
+            calendar = replace(calendar, detail="weekly")
         weeks = calendar.weeks if calendar else (explicit_calendar_weeks(intent) if strategy and not message else None)
         limits = ()
         requirements = ()
@@ -204,9 +264,24 @@ class OrchestratorAdapter:
             if reported != limits and "resources" not in requirements:
                 requirements = ("resources", *requirements)
             limits = reported
+            # A total for a finite pilot is not a recurring weekly allowance.
+            # Only use a complete owner budget that survived structured brief matching.
+            if count and not (strategy_evidence and (strategy_evidence.fixed_split
+                    or strategy_evidence.resources.included_reserve is not None)):
+                try:
+                    terms, note = pilot_schedule(message, limits, StrategyScheduleTerms(*schedule))
+                except ValueError as exc:
+                    raise UnclearOutput(str(exc)) from exc
+                if note:
+                    schedule = astuple(terms)
+                    limits = (*limits[:-1], limits[-1] + " " + note)
         introductory_message, variants, brief = explicit_creator_deliverables(message) if strategy else (False, None, None)
         copy_task = public_copy_task(message) if strategy else None
         audience_messages = explicit_audience_message_count(message) if strategy else None
+        ads = ()
+        if strategy and not audience_messages and (variants or any(_requests(_ADS, message))):
+            ads = _copy_requirements(message, variants=variants)
+            copy_task = copy_task or message.splitlines()[0][:1000]
         interpretation = RequestInterpretation(
             requested_output=requested_output, decision_goal=intent.decision_goal,
             business_goal=business_goal, intent=intent.kind.value, object=intent.subject,
@@ -225,8 +300,24 @@ class OrchestratorAdapter:
             qualified_lead_definition_requested=(decision.scenario_key == "strategy_builder_v1"
                                                  and explicitly_requests_lead_definition(message)),
         )
-        extra_facts = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ()
+        extra_facts = _copy_requirements(message) if decision.module_id is ModuleId.CREATOR else ads
+        if strategy and audience_messages and re.search(r"[а-яё]", message, re.I) and not re.search(
+                r"\b(?:английск\w*|english)\b", message, re.I):
+            extra_facts += (AuthorizedContextFact("request.copy.language", "publication_language", "ru",
+                source="Language of the requested audience messages", module_relevance=frozenset({ModuleId.CREATOR})),)
+        if cadence:
+            calls = {m[1].strip() for m in _CTA.finditer(message)}
+            if len(calls) > 1:
+                raise UnclearOutput("Какой призыв использовать в календаре?")
+            publication = {"per_week": cadence, "exact_cta": next(iter(calls), None)}
+            extra_facts += (AuthorizedContextFact("request.calendar.publications", "publication_schedule", publication,
+                source="Publication rows per week", module_relevance=frozenset({ModuleId.VIRTUAL_CMO})),)
+        if (strategy or decision.module_id is ModuleId.POSITIONING) and (count := _count(_requests(_USP, message), 3, "УТП")):
+            extra_facts += (AuthorizedContextFact("request.usp.count", "usp_count", count,
+                source="Explicit requested USP count", module_relevance=frozenset({ModuleId.POSITIONING})),)
         if strategy and (channels := explicit_channel_scope(message, clarify=True)):
+            if cadence and needs_channel_choice(channels):
+                raise UnclearOutput("Какие площадки можно использовать для публикаций?")
             # An optional owner restriction, never a new required slot or URL role.
             extra_facts += (AuthorizedContextFact("request.strategy.channels", "channel_scope", channels,
                 source="Explicit channel restriction in the current request",

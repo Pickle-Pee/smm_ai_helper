@@ -79,18 +79,46 @@ async def web_thread(message: types.Message, command: CommandObject):
         lines.append(f"Исходная переписка — /websource {thread}")
     if not page["items"]:
         lines.append("Сохранённых сообщений нет.")
+    links = []
     for item in page["items"]:
         label = "Brenvio"
         if item["role"] == "user":
             label = "Из Telegram" if item.get("source_channel") == "telegram" else "Из Web"
         text = item["text"] or "Откройте сохранённый результат в веб-кабинете."
         lines.append(f"{label}\n{text}")
+        if item.get("result_kind") and item["text"]:
+            links.append(f"Полный результат {item['seq']} — /webresult {thread} {item['seq']}")
     if page["prev_before_seq"] is not None:
         lines.append(f"Более ранние сообщения — /webthread {thread} {page['prev_before_seq']}")
     if settings.workspace_telegram_continuation_enabled():
         lines.append(f"При разрешённом продолжении — /webreply {thread} <сообщение>")
     for chunk in split_text("\n\n".join(lines)):
         await message.answer(chunk, parse_mode=None, protect_content=True)
+    if links:
+        await message.answer("\n".join(links), parse_mode=None, protect_content=True)
+
+
+async def web_result(message: types.Message, command: CommandObject):
+    if not available() or not private_actor_message(message):
+        return
+    try:
+        thread, seq, *rest = (command.args or "").split()
+        thread = UUID(thread)
+        if len(rest) > 1 or not all(re.fullmatch(r"[1-9][0-9]{0,18}", n) for n in (seq, *rest)):
+            raise ValueError()
+        page = int(rest[0]) if rest else 1
+        result = await backend.request("GET", f"{PATH}/{thread}/results?seq={seq}&page={page}", message.from_user.id)
+    except (ValueError, backend.BackendError):
+        await message.answer("Результат недоступен. Проверьте доступ и номер страницы в /webthread.")
+        return
+    pages = result["pages"]
+    lines = [f"Страница {page} из {pages}", result["text"]]
+    if page > 1:
+        lines.append(f"Назад — /webresult {thread} {seq} {page - 1}")
+    if page < pages:
+        lines.append(f"Далее — /webresult {thread} {seq} {page + 1}")
+    lines.append(f"К диалогу — /webthread {thread}")
+    await message.answer("\n\n".join(lines), parse_mode=None, protect_content=True)
 
 
 async def send_continuation_result(message, thread, result):
@@ -104,6 +132,8 @@ async def send_continuation_result(message, thread, result):
         text = "Ответ сейчас недоступен. Проверьте историю диалога в Brenvio."
     for chunk in split_text(text):
         await message.answer(chunk, parse_mode=None, protect_content=True)
+    if result["text"] and "Ответ сокращён." in text:
+        await message.answer(f"Открыть полную версию через /webthread {thread}", parse_mode=None, protect_content=True)
 
 
 async def web_reply(message: types.Message, command: CommandObject):

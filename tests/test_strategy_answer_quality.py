@@ -270,7 +270,10 @@ def test_channel_count_survives_missing_strategy_evidence(task):
     for incomplete in (channels[:1], channels[:1] * 2):
         with pytest.raises(ExecutorOutputError):
             generate(task, ACTIONS, channels=incomplete)
-    _, data = generate(task, ACTIONS, channels=channels)
+    with pytest.raises(ExecutorOutputError):
+        generate(task, ACTIONS, channels=channels)
+    _, data = generate(task, ["Районный чат: пригласить семьи", "Страница клуба: опубликовать график",
+                              "Проверить качество обращений"], channels=channels)
     assert data["requested_pilot_channel_count"] == 2
 
 

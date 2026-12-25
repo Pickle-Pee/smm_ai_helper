@@ -127,9 +127,9 @@ def test_supplied_context_cannot_add_the_internal_requirement():
 
 @pytest.mark.parametrize(("definition", "status"), [
     (DEFINITION, RunStatus.COMPLETED),
-    ("Определить критерии квалификации после первых обращений.", RunStatus.COMPLETED_WITH_LIMITATIONS),
-    (DEFINITION.replace("готов описать проблему и обсудить аудит.", "не определено."), RunStatus.COMPLETED_WITH_LIMITATIONS),
-    (None, RunStatus.COMPLETED_WITH_LIMITATIONS),
+    ("Определить критерии квалификации после первых обращений.", RunStatus.FAILED),
+    (DEFINITION.replace("готов описать проблему и обсудить аудит.", "не определено."), RunStatus.FAILED),
+    (None, RunStatus.FAILED),
     (DEFINITION.replace("готов описать проблему", "указал 3 проблемы"), RunStatus.FAILED),
 ])
 def test_qualification_has_distinct_coverage_and_preserves_existing_decision_triggers(definition, status):

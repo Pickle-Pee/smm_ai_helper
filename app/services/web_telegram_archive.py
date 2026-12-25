@@ -134,7 +134,7 @@ def module_section(result: Findings | Post):
 FUNNEL_HEADING = "Расчёт по воронке"
 
 
-def graph_sections(run):
+def graph_sections(run, *, include_limitations=True):
     if run.strategy is not None:
         for key, heading in STRATEGY_HEADINGS.items():
             part = getattr(run.strategy, key)
@@ -150,7 +150,7 @@ def graph_sections(run):
             ))
     for detail in run.details:
         yield module_section(detail)
-    if run.limitations:
+    if include_limitations and run.limitations:
         yield "Ограничения", "\n".join(run.limitations)
 
 

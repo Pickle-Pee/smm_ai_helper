@@ -93,6 +93,13 @@ async def read_shared_messages(thread_id: UUID, response: Response, db: DB, acto
     return await bot_read(response, db, service.bot_messages, actor, thread_id, limit, before_seq)
 
 
+@bot_router.get("/{thread_id}/results")
+async def read_saved_result(thread_id: UUID, response: Response, db: DB, actor: BotActor,
+                            seq: int = Query(ge=1, le=MAX_SEQUENCE),
+                            page: int = Query(1, ge=1, le=MAX_SEQUENCE)):
+    return await bot_read(response, db, service.bot_result, actor, thread_id, seq, page)
+
+
 def require_write_sharing():
     if not delegation.enabled():
         raise WebFailure(403, "feature_disabled")

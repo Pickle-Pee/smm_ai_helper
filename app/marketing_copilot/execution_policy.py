@@ -53,6 +53,13 @@ def requested_calendar_duration(text):
     return next(iter(durations)) if len(durations) == 1 else None
 
 
+def publication_calendar(message):
+    """Distinguish a dated publication assignment from general discussion of content."""
+    return any(_CALENDAR.match(m[1]) and re.search(
+        r"\b(?:дата|даты|площадк\w*|целевое действие|пост\w* в неделю|публикаци\w* в неделю)\b", m[1], re.I)
+        for m in _COMPOSITE_REQUEST.finditer(message))
+
+
 def _composite_calendar(intent, message):
     """Only explicit requests for both outputs qualify, never profile mentions."""
     if intent.ambiguous or intent.kind not in {
@@ -114,6 +121,13 @@ class ExecutionPolicy:
             raise CopilotContractError("Policy requires MarketingIntent and resolved PlanningContext")
         intent = MarketingIntent.model_validate(intent)
         bundle = _composite_calendar(intent, message)
+        if (bundle is None and not intent.ambiguous and not intent.external_evidence_required
+                and not intent.provided_urls and intent.kind in {
+                    IntentKind.CONVERSATION, IntentKind.POST_GENERATION, IntentKind.MARKETING_STRATEGY,
+                    IntentKind.UNSUPPORTED,
+                } and publication_calendar(message)):
+            bundle = intent.model_copy(update={"kind": IntentKind.MARKETING_STRATEGY,
+                                               "requested_output": message[:2000]})
         if bundle is not None:
             intent = bundle
 

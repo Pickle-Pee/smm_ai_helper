@@ -12,6 +12,7 @@ from app.marketing_orchestrator.strategy import (
     strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
 )
 from app.marketing_tools.strategy_resources import named_spending_uses
+from app.channel_preferences import allowed_channels, channel_names
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -106,6 +107,72 @@ def _validate_entries(items, expected):
         actions.add(words)
     if len(actions) != expected:
         raise ValueError("Incomplete requested plan")
+
+
+_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
+def _publication_schedule(request):
+    facts = facts_for(scoped_facts(request), "publication_schedule")
+    return facts[0].value if facts else None
+
+
+def _check_publications(request, items, cadence):
+    scope = facts_for(scoped_facts(request), "channel_scope")
+    allowed = allowed_channels(scope[0].value) if scope else set()
+    seen = set()
+    for week in items:
+        entries = week.split(";")
+        if len(entries) != cadence["per_week"]:
+            raise ValueError("Wrong weekly publication count")
+        last = -1
+        for entry in entries:
+            fields = [field.strip().casefold() for field in entry.split("/")]
+            if len(fields) != 5 or any(not re.search(r"[^\W\d_]", f) or _PLACEHOLDER.match(f) for f in fields):
+                raise ValueError("Missing publication field")
+            day, channel, form, topic, action = fields
+            if day not in _WEEKDAYS or _WEEKDAYS.index(day) <= last:
+                raise ValueError("Missing or unordered publication date")
+            last = _WEEKDAYS.index(day)
+            if scope and (not channel_names(channel) or channel_names(entry) - allowed):
+                raise ValueError("Unapproved publication channel")
+            exact = cadence.get("exact_cta")
+            if exact and entry.rsplit("/", 1)[-1].strip() != exact:
+                raise ValueError("Missing requested publication CTA")
+            if (topic, action) in seen or (not exact and len(action.split()) < 2):
+                raise ValueError("Repeated publication or missing reader action")
+            seen.add((topic, action))
+
+
+def _check_pilot(request, names, roadmap):
+    actions = "\n".join(roadmap).casefold()
+    selected = " ".join(names).casefold()
+    scope = facts_for(scoped_facts(request), "channel_scope")
+    if scope and (not allowed_channels(scope[0].value)
+                  or channel_names(selected) - allowed_channels(scope[0].value)):
+        raise ValueError("Channels conflict with the owner scope")
+    if _publication_schedule(request):
+        active = {entry.split("/")[1].strip().casefold() for week in roadmap for entry in week.split(";")}
+        if active != {name.casefold() for name in names}:
+            raise ValueError("Publication channels must match the pilot")
+    else:
+        actions_by_channel = re.split(r"\n|[.!?;]\s+", actions)
+        for name in names:
+            prefix = rf"^\s*{re.escape(name.casefold())}\s*:\s*"
+            assigned = [re.sub(prefix, "", line) for line in actions_by_channel if re.match(prefix, line)]
+            if not assigned or any(len(line) < 8 or re.match(r"(?:не\b|нет\b|отказ\w*\b)", line) for line in assigned):
+                raise ValueError("Every selected channel needs a roadmap action")
+    if channel_names(actions) - channel_names(selected) or any(
+            re.search(rf"\b{stem}\w*", actions) and not re.search(rf"\b{stem}\w*", selected)
+            for stem in ("чат", "страниц", "сообществ", "рассылк", "листовк")):
+        raise ValueError("Unexpected channel in pilot")
+    limits = " ".join(strategy_resource_report(request.context_packet)).casefold()
+    if "выезд" in limits and ("выезд" not in actions or not re.search(r"окн|лимит|загруз|свободн", actions)
+                              or re.search(r"ежедневн|каждый день|без ограничений", actions)):
+        raise ValueError("Pilot requires a feasible visit checkpoint")
+    if (re.search(r"дневн\w* (?:\w+ )?мест", limits) and (
+            not re.search(r"мест|вместим", actions) or re.search(r"вечерн\w* (?:запис|групп)", actions))):
+        raise ValueError("Respect available daytime capacity")
 
 
 class VirtualCMOExecutor(IntelligenceExecutor):
@@ -233,6 +300,14 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                                              CALENDAR_LAYOUT, PRIORITY_COUNTS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS, OPERATING_SCHEDULE,
                                              RESOURCE_LIMITS,
                                          }]
+        if cadence := _publication_schedule(request):
+            data["publication_plan"] = {
+                **cadence,
+                "format": "Понедельник / ВКонтакте / Пост / Выбор зерна / Запросить меню",
+                "rule": "Each roadmap item is a week. Separate publications by semicolons, use different "
+                        "weekdays in order. Include platform, format, distinct topic and concrete reader "
+                        "action matching the goal. Copy exact_cta literally when supplied. Respect the channel scope and workload.",
+            }
         objective = request.objective.casefold()
         specific_deliverables = []
         segments, hypotheses = priority_counts(request.context_packet)
@@ -281,7 +356,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                 "budget_allocation": "In resource priorities choose distinct spend uses or ordered paid stages. Start each item with the specific use or stage name and a colon, then explain its action. Put the reserve policy and measurable release checkpoint in the resource summary or decision triggers. A reserve is not a spending item. The server handles amounts.",
                 "weekly_schedule": "In the roadmap specify one concrete work block, its output, and a checkpoint in each week. Prioritize work that fits the available hours. Leave out lower-priority work.",
                 "role_acquisition": "In strategic priorities map each requested role to a named channel and an initial outreach action in that channel, then give its message, qualifying question and next action. State how to reach each role before suggesting an interview. A shared channel is fine when each role has its own approach. Use one concrete item per role up to the item bound and put additional roles in the summary.",
-                "channel_pilot": "Choose the requested number of specific channels in resource priorities, one item per channel. Start each item with the channel name followed by a colon, then give a reason, an initial action and its audience. Do not list alternatives instead of choosing. If asked to test alternatives, specify in the roadmap what existing option to compare, what evidence to collect and how to use it. Treat unverified alternatives as hypotheses. Leave strategic bets to the existing owner-evidence tests.",
+                "channel_pilot": "Choose the requested number of specific channels in resource priorities, one item per channel. Start each item with the channel name followed by a colon, then give a reason, an initial action and its audience. Start each channel action with its exact name and a colon, separating actions by semicolons. For publication_plan instead use the exact names in the platform field. Use no other channels. For visits check available slots before travel. Do not list alternatives instead of choosing. If asked to test alternatives, specify in the roadmap what existing option to compare, what evidence to collect and how to use it. Treat unverified alternatives as hypotheses. Leave strategic bets to the existing owner-evidence tests.",
                 "success_and_stop": "In decision triggers give observable signals for continuing, stopping, and changing the work. State when to check each signal without inventing numerical targets.",
             }
             data["operating_limits"] = strategy_resource_report(request.context_packet)
@@ -428,7 +503,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
     @staticmethod
     def business_facts(request):
         return tuple(f for f in scoped_facts(request)
-                     if f.label not in {CALENDAR_LAYOUT, PRIORITY_COUNTS, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
+                     if f.label not in {"publication_schedule", CALENDAR_LAYOUT, PRIORITY_COUNTS, CALENDAR_WEEKS, FUNNEL_REPORT, LEAD_DEFINITION, OPERATING_REQUIREMENTS,
                                         OPERATING_SCHEDULE, RESOURCE_LIMITS})
 
     def build_result(self, request, output, evidence, parents):
@@ -440,6 +515,12 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
         rows = roadmap_rows(request.context_packet)
         operating = strategy_operating_requirements(request.context_packet)
         schedule = strategy_operating_schedule(request.context_packet)
+        roadmap = next((s.items for s in output.outputs if s.output_name == "roadmap"), ())
+        if cadence := _publication_schedule(request):
+            _check_publications(request, roadmap, cadence)
+        if requested_lead_definition(request.context_packet) and not any(
+                s.output_name == "decision_triggers." and _has_definition(s.text) for s in output.outputs):
+            raise ValueError("Missing requested lead definition")
         for statement in output.outputs:
             if statement.output_name == "strategic_priorities":
                 segments, hypotheses = priority_counts(request.context_packet)
@@ -477,6 +558,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                     names = named_spending_uses(statement.items)
                     if not names or target not in (None, len(names)):
                         raise ValueError("The pilot must choose distinct named channels and give an action for each")
+                    if target:
+                        _check_pilot(request, names, roadmap)
             if (statement.output_name == "resource_priorities" and "budget_allocation" in operating
                     and "channel_pilot" not in operating and schedule is not None and schedule.spending_limit is not None
                     and len(named_spending_uses(statement.items)) < 2):

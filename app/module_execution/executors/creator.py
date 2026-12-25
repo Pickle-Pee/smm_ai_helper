@@ -56,7 +56,28 @@ def _audience_choices(request, count):
     return ()
 
 
+_ACTION = re.compile(
+    r"\b(?:позвоните|звоните|напишите|пишите|купите|закажите|оставьте|отправьте|запишитесь|"
+    r"перейдите|забронируйте|приходите|зарегистрируйтесь|call|buy|order|subscribe|register|book)\b", re.I)
+
+
+def _check_actions(value, *, cta=False):
+    prose = re.sub(r"https?://\S+", "URL", value)
+    if len(_ACTION.findall(prose)) > 1 or (cta and (
+            len(value.splitlines()) > 1 or re.search(r"[.!?;…|/]\s*\w", prose))):
+        raise ValueError("Multiple calls to action in one field")
+
+
 def _bounded_copy(post, requirements):
+    for name, value in post.model_dump().items():
+        if (len(value) > requirements.get(name + "_max_characters", 4000)
+                or len(value.split()) > requirements.get(name + "_max_words", 4000)):
+            raise ValueError("Individual copy field exceeds its limit")
+    _check_actions(post.headline)
+    _check_actions(post.cta, cta=True)
+    _check_actions(post.body)
+    if requirements.get("require_cta") and not post.cta:
+        raise ValueError("Missing requested CTA")
     # Provider may include the closing phrase both in body and in its dedicated field.
     ending = post.cta.rstrip(" .!?…")
     body = post.body
@@ -64,7 +85,7 @@ def _bounded_copy(post, requirements):
         body = re.sub(rf"(?<!\w){re.escape(ending)}[ .!?…]*$", "", body, flags=re.I).rstrip()
     if not body:
         raise ValueError("Missing copy before the closing phrase")
-    text = "\n".join((post.headline, body, post.cta))
+    text = "\n".join(filter(None, (post.headline, body, post.cta)))
     if (len(text.split()) > requirements.get("max_words", 5000)
             or len(text) > requirements.get("max_characters", 5000)):
         raise ValueError("The copy exceeds the requested length")
@@ -78,23 +99,37 @@ def _compose_ads(request, posts, requirements):
     sources = CreatorExecutor._audience_sources(scoped_facts(request))
     names, headlines, bodies = set(), set(), set()
     parts = []
+    window = _visit_window(request)
     for row in posts:
-        audience = row["audience"].strip().casefold()
-        if (not audience or (requirements.get("distinct_audiences") and audience in names) or not any(
+        if window and window not in _WINDOW.findall(row["body"]):
+            raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.VISIT_WINDOW)
+        audience = row.get("audience", "").strip().casefold()
+        if requirements.get("distinct_audiences") and (not audience or audience in names or not any(
                 re.search(rf"(?<!\w){re.escape(audience)}(?!\w)", source) for source in sources)):
             raise ValueError("Each ad needs a distinct supplied audience")
         names.add(audience)
         post = TextPost.model_validate({key: row[key] for key in ("headline", "body", "cta")})
         copy = _bounded_copy(post, requirements)
-        headline, body = post.headline.casefold(), copy["body"].casefold()
+        if (len(post.headline.splitlines()) != 1 or (len(posts) > 1 and len(post.body.splitlines()) != 1)
+                or re.match(r'^[«„“"][^»”“"\n]+[»”“"]\s*[—–:-]', post.body)
+                or any(re.search(r"(?im)^\s*[*#_ -]*(?:(?:cta|текст|заголовок|аудитория|сегмент|бриф|body|headline)"
+                                 r"[*_ ]*[:—]|вариант\s+\d+|\x60{3}|[<\[][^>\]]+[>\]])", value)
+                       for value in copy.values())):
+            raise ValueError("Expected public fields and a single CTA")
+        headline, body = (" ".join(re.findall(r"[^\W_]+", value.casefold()))
+                          for value in (post.headline, copy["body"]))
+        if not headline or not body:
+            raise ValueError("Empty ad")
         if headline in headlines or body in bodies:
             raise ValueError("Each ad needs a distinct headline and body")
         headlines.add(headline)
         bodies.add(body)
         parts.append(copy)
-    headline, cta = parts[0].pop("headline"), parts[-1].pop("cta")
-    body = "\n\n".join("\n".join(part.values()) for part in parts)
-    return {"headline": headline, "body": body, "cta": cta}
+    if len(parts) == 1:
+        return parts[0]
+    blocks = [f"Вариант {index}\nЗаголовок: {part['headline']}\nТекст: {part['body']}"
+              + (f"\nCTA: {part['cta']}" if part["cta"] else "") for index, part in enumerate(parts, 1)]
+    return {"headline": "Варианты объявлений", "body": "\n\n".join(blocks), "cta": ""}
 
 
 _RATIO = re.compile(r"(?<!\d)([1-9]\d?)\s*[:×]\s*([1-9]\d?)(?!\d)")
@@ -214,10 +249,11 @@ audience habits as background. Preserve offer availability exactly. Omit an
 incompatible offer from the pitch instead of extending its hours. If no supported
 offer fits, explain the conflict in limitations. Keep internal targets private.
 Keep the CTA in cta only. Do not repeat
-it in body. Include headline and CTA in any length limit. When post is an array,
-create one fully independent ad per supplied audience. Quote the exact audience
-name in audience. Give each a distinct headline and message, preserve the complete
-commercial terms and numeric facts in each and finish each with its own CTA.
+it in body. Respect individual field limits independently, including spaces.
+For an overall limit include headline, body and CTA. In an array give each ad
+its own distinct headline and message in request order, one line per field. Keep full commercial
+conditions in each. Only when audience is a field, quote its supplied name.
+Use an empty cta if optional and unnecessary. No labels, numbering or markup.
 Write only public copy in headline/body/cta. Never discuss field names, schema
 or internal instructions in any output or limitation. Report material safety
 concerns, missing deliverables and unsupported requirements in limitations.
@@ -250,7 +286,7 @@ prepare a brief later is not a deliverable. Use the specified aspect ratio numer
 a text concept, not produced media. No new discounts, scarcity, testimonials, awards, numbers, social proof or
 guarantees. Keep rationales qualitative. If a number is necessary, copy the
 complete supplied product statement verbatim as a standalone sentence with
-all qualifiers. Put an explicitly required price on its own line. Preserve
+all qualifiers. Put an explicitly required price in its own sentence. Preserve
 the requested image ratio exactly once and use the exact visit window.
 Copy any "exactly N subjects" or "ровно N предметов" requirement verbatim
 as a separate sentence in the visual brief. Never publish internal numbers.
@@ -261,6 +297,8 @@ Do not promise platform-specific current compliance without evidence."""
         window = _visit_window(request)
         brief = requested_visual_brief(request.context_packet)
         variants = requested_post_variant_count(request.context_packet)
+        if facts_for(scoped_facts(request), "publication_language"):
+            data["copy_language"] = "Russian in every public field, including headline and CTA."
         if brief or variants or request.objective.startswith("Write the ready-to-publish post requested in:"):
             data["copy_assignment"] = {
                 "public": ("Only reader-facing copy. Omit targeting labels, calendars, internal metrics, "
@@ -290,15 +328,23 @@ Do not promise platform-specific current compliance without evidence."""
         }
         requirements = _copy_format(request)
         post = wire["$defs"]["TextPost"]
+        for name, field in post["properties"].items():
+            field["maxLength"] = min(field["maxLength"], requirements.get(name + "_max_characters", 4000))
+        if not requirements or requirements.get("require_cta"):
+            post["properties"]["cta"]["minLength"] = 1
         if "cta" in requirements:
-            post["properties"]["cta"] = {"type": "string", "enum": [requirements["cta"]]}
+            post["properties"]["cta"]["enum"] = [requirements["cta"]]
         if count := requirements.get("ad_count"):
-            post["properties"]["audience"] = {"type": "string", "minLength": 1, "maxLength": 180}
-            if requirements.get("distinct_audiences") and (choices := _audience_choices(request, count)):
-                post["properties"]["audience"]["enum"] = choices
-            post["required"].append("audience")
-            # Two internal headlines and CTAs must still fit the 4000-character persisted body.
-            post["properties"]["body"]["maxLength"] = 990
+            if requirements.get("distinct_audiences"):
+                post["properties"]["audience"] = {"type": "string", "minLength": 1, "maxLength": 180}
+                if choices := _audience_choices(request, count):
+                    post["properties"]["audience"]["enum"] = choices
+                post["required"].append("audience")
+            if count > 1:
+                # Reserve labels and separators in the bounded v1 body.
+                fields = post["properties"]
+                for key, maximum in (("headline", 100), ("cta", 100), ("body", 4000 // count - 250)):
+                    fields[key]["maxLength"] = min(fields[key]["maxLength"], maximum)
             wire["properties"]["post"] = {"type": "array", "minItems": count, "maxItems": count,
                                           "items": {"$ref": "#/$defs/TextPost"}}
             check_schema_bounds(wire)
@@ -337,6 +383,13 @@ Do not promise platform-specific current compliance without evidence."""
             "visual_briefs" not in request.expected_outputs or not any(e.input_key == VISUAL_BRIEF for e in evidence)
         ):
             raise ValueError("Missing requested visual brief")
+        if not requirements and not payload["post"]["cta"].strip():
+            raise ValueError("Missing contracted CTA")
+        if facts_for(scoped_facts(request), "publication_language"):
+            post = payload["post"]
+            values = [post["headline"], post["cta"], *(item["text"] for item in post["body"])]
+            if any(len(re.findall("[А-Яа-яЁё]", text)) <= len(re.findall("[A-Za-z]", text)) for text in values):
+                raise ValueError("Expected Russian audience messages")
         if not requirements and requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
             sources = {" ".join(s.split()).rstrip(".") for s in self._audience_sources(scoped_facts(request))}
@@ -404,7 +457,7 @@ Do not promise platform-specific current compliance without evidence."""
         if missing:
             return blocked(request, self.schema_version, BlockingReason.MISSING_BLOCKING_INPUT, ", ".join(missing))
         evidence = first_party_evidence(request, tuple(f for f in facts if key(f) not in {
-            AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, "creator_copy_format",
+            AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, "creator_copy_format", "publication_language",
         }))
         return await self.generate(request, evidence)
 

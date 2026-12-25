@@ -14,7 +14,9 @@ class StrictOutput(BaseModel):
 
     @field_validator("*", mode="after")
     @classmethod
-    def valid_text(cls, value):
+    def valid_text(cls, value, info):
+        if cls is TextPost and info.field_name == "cta" and value == "":
+            return value
         if isinstance(value, str):
             value.encode("utf-8")
             if not value.strip() or "\x00" in value:
@@ -140,7 +142,7 @@ class PositioningWithoutSeedsOutput(OutputBase):
 class TextPost(StrictOutput):
     headline: Annotated[str, Field(min_length=1, max_length=200)]
     body: Text
-    cta: Annotated[str, Field(min_length=1, max_length=300)]
+    cta: Annotated[str, Field(max_length=300)]
 
 
 class CreatorOutput(OutputBase):

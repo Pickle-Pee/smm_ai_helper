@@ -1,5 +1,5 @@
 """Compute strategy resource limits only from explicit current-request values."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_DOWN
 import re
 
@@ -111,7 +111,9 @@ def labelled_plan_items(items):
 
 def named_spending_uses(items):
     reserve_labels = {"резерв", "нераспределенный резерв", "нераспределённый резерв", "reserve", "contingency reserve"}
-    return tuple(name for name in labelled_plan_items(items) if name.casefold() not in reserve_labels)
+    names = tuple(name for name in labelled_plan_items(items) if name.casefold() not in reserve_labels)
+    keys = [re.sub(r"[\W_]+", "", name.casefold().replace("ё", "е")) for name in names]
+    return names if all(keys) and len(keys) == len(set(keys)) else ()
 
 
 def proposed_allocations(terms, names):
@@ -122,7 +124,7 @@ def proposed_allocations(terms, names):
     splits = (f"{name} — {metric_number(Decimal(unit + int(index < remainder)) / 100)} {terms.currency}"
               for index, name in enumerate(names))
     return (f"Предложение для первого теста · до {metric_number(amount)} {terms.currency}. "
-            + ", ".join(splits) + ". Расходы за пределами теста остаются в резерве.",)
+            + ", ".join(splits) + ". Эти суммы входят в общий лимит, остаток не прибавляется к бюджету.",)
 
 
 def proposed_weekly_time(terms):
@@ -200,6 +202,36 @@ def _one(values):
 
 def _rubles(amount):
     return f"{metric_number(amount)} ₽"
+
+
+def pilot_schedule(message, limits, terms):
+    """Cap a finite pilot once. Do not layer a second allocation over an existing split."""
+    budgets = list(_BUDGET.finditer(message))
+    if (len(budgets) != 1 or terms.spending_limit or not limits or "выезд" not in message.casefold()
+            or "пилот" not in message.casefold() or not _VISIT_CAP.search(message)
+            or re.search(r"резерв|потолок|распределено|из них.{0,50}₽", message, re.I)
+            or budgets[0][0].strip() not in limits[-1]):
+        return terms, None
+    caps = {int(v) if v.isdigit() else _VISIT_COUNTS[v] for v in _VISIT_CAP.findall(message.casefold())}
+    if len(caps) > 1 or re.search(r"\b(?:(?:0|ноль|без) выездов|выезды запрещены|нет выездов)\b", message, re.I):
+        raise ValueError("Уточните единый предел числа выездов в неделю.")
+    remainder = _BUDGET.sub("", message)
+    if re.search(r"₽|\b(?:рублей|рубля|руб|распредел[её]н\w*|не трать\w*|бесплатно|только органик\w*)\b",
+                 remainder, re.I):
+        raise ValueError("Уточните доступную сумму на каналы и отдельно на выезды в пределах общего бюджета.")
+    weeks = budgets[0]["period"].split()
+    if len(weeks) != 2 or not 1 <= int(weeks[0]) <= 12:
+        return terms, None
+    total = int("".join(budgets[0]["amount"].split()))
+    # Half for the channel test, half held for travel. The reader divides
+    # only the first amount, including any remainder, across chosen channels.
+    spend = total // 2
+    note = (f"Предложение на весь период. Из общей суммы {_rubles(total)} оставить {_rubles(total - spend)} "
+            "на выезды. Расходы каналов и выездов учитывать отдельно, каждый платёж только раз. "
+            "До подтверждения затрат на поездку не занимать окно.")
+    if not spend or len(limits[-1] + " " + note) > 800:
+        return terms, None
+    return replace(terms, spending_limit=str(spend), currency="₽"), note
 
 
 def strategy_resource_limits(message: str, *, calendar_weeks: int | None = None,
