@@ -1,7 +1,7 @@
 """Deterministic Russian presentation of the public HTTP contract, plain text only."""
 import re
 
-from app.copilot_topics import finding_heading
+from app.copilot_topics import FUNNEL_ASSUMPTIONS, FUNNEL_FORMULAS, finding_heading, funnel_value
 from bot import copilot_contracts as dto
 
 STRATEGY_NOTICE = ("Стратегические выводы ниже — рабочие гипотезы и рекомендации; "
@@ -88,8 +88,7 @@ TRANSLATIONS = {
     "Public page; published assertions are not independently verified": "Публичная страница; её утверждения независимо не проверены",
     "Supplied business context; not independently verified": "Предоставленные сведения о бизнесе; независимо не проверены",
     "Caller-supplied source excerpt; not independently verified": "Предоставленная выдержка из источника; независимо не проверена",
-    "All monetary inputs use the same caller-selected currency; no currency conversion or fees.": "Все суммы в одной валюте; обмен валют и комиссии не учитываются.",
-    "Constant supplied unit costs and conversion rate; 34 significant decimal digits, fractional expected counts, no rounding to people.": "Стоимость и конверсия считаются постоянными. Результат — ожидаемое число, без округления до целых людей.",
+    **FUNNEL_ASSUMPTIONS,
     "Strategic synthesis of supplied context only; missing market or economics evidence cannot support factual market, profitability or affordability claims.": "Стратегия построена только на предоставленных сведениях: без данных о рынке и экономике выводы о рынке, прибыльности и доступности ресурсов не делаются.",
     "Economics absent: profitability, budget affordability and unit economics are unknown; resource priorities are qualitative.": "Данных об экономике нет: прибыльность, достаточность бюджета и юнит-экономика неизвестны; приоритеты ресурсов указаны качественно.",
     "Experiment designs are hypotheses, not forecasts; missing baseline, population, economics and resource inputs prevent formal sizing or causal conclusions.": "Эксперименты — гипотезы, а не прогнозы: без исходных показателей, размера аудитории, экономики и ресурсов нельзя рассчитать объём проверки или делать выводы о причинах.",
@@ -119,13 +118,9 @@ def calculation(value: dto.Calculation | dto.ObservedCalculation) -> list[str]:
     labels = dict(budget="Бюджет", cpc="Стоимость клика", cpl="Стоимость лида", traffic="Посещения",
         conversion_rate_percent="Конверсия, %", required_leads="Нужно лидов", clicks="Клики", leads="Лиды",
         required_traffic="Нужное число посещений", required_budget="Нужный бюджет")
-    formula = {"budget/cpl": "Бюджет делим на стоимость лида.",
-        "budget/cpc*rate": "Бюджет делим на стоимость клика и умножаем на конверсию / 100.",
-        "traffic*rate": "Число посещений умножаем на конверсию / 100.",
-        "required_leads/rate": "Нужное число лидов делим на конверсию / 100.",
-        "required_leads*cpl": "Нужное число лидов умножаем на стоимость лида."}[value.formula]
-    inputs = "\n".join(f"{labels[k]}: {v}" for k, v in value.inputs.model_dump().items() if v is not None)
-    outputs = "\n".join(f"{labels[k]}: {v}" for k, v in value.outputs.model_dump().items() if v is not None)
+    formula = FUNNEL_FORMULAS[value.formula]
+    inputs = "\n".join(f"{labels[k]}: {funnel_value(v)}" for k, v in value.inputs.model_dump().items() if v is not None)
+    outputs = "\n".join(f"{labels[k]}: {funnel_value(v)}" for k, v in value.outputs.model_dump().items() if v is not None)
     return [f"Расчёт\n{inputs}\n\n{formula}\n\nРезультат\n{outputs}"] + (
         ["Допущения\n" + bullets(value.assumptions)] if value.assumptions else [])
 

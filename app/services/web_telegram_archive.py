@@ -3,7 +3,7 @@ import re
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.copilot_topics import finding_heading
+from app.copilot_topics import FUNNEL_ASSUMPTIONS, FUNNEL_FORMULAS, finding_heading, funnel_value
 from app.marketing_copilot.api_errors import CopilotAPIError
 from app.marketing_copilot.api_contracts import DirectResponse, Findings, ModuleResponse, Post
 from app.marketing_copilot.execution_store import RESPONSE
@@ -167,9 +167,9 @@ def copilot_sections(stored):
         if calc.calculation_type == "observed_metrics":
             return [("Расчёт", "\n".join(f"{key} — {value}" for key, value in calc.outputs.items()))]
         outputs = {"clicks": "Клики", "leads": "Лиды", "required_traffic": "Необходимый трафик", "required_budget": "Необходимый бюджет"}
-        return [("Расчёт", "\n".join([calc.formula, *(
-            f"{label} — {value}" for key, label in outputs.items() if (value := getattr(calc.outputs, key)) is not None
-        ), *calc.assumptions]))]
+        return [("Расчёт", "\n".join([FUNNEL_FORMULAS[calc.formula], *(
+            f"{label} — {funnel_value(value)}" for key, label in outputs.items() if (value := getattr(calc.outputs, key)) is not None
+        ), *(FUNNEL_ASSUMPTIONS.get(note, note) for note in calc.assumptions)]))]
     return []
 
 
