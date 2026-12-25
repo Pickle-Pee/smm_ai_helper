@@ -118,17 +118,17 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
             limit = [1, 0, 1_000_000]
             stages = {f"module.{name}": ["text", model, 1, limit[2]]
                       for name in ("POSITIONING", "COMPETITOR_ANALYSIS", "MARKET_ANALYSIS")}
-            authority = journal.provision(tmp_path / "wire", {
+            wire_authority = journal.provision(tmp_path / "wire", {
                 "series": journal.digest(kind), "pricing": journal.pricing(), "total": limit,
                 "policies": {"workspace": {"limit": limit, "stages": stages}},
             })
-            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PATH", authority.path)
-            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PIN", authority.pin)
+            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PATH", wire_authority.path)
+            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PIN", wire_authority.pin)
             monkeypatch.setattr(settings, "PROVIDER_RECOVERY_EPOCH", 1)
             await set_envelope(mvp_database, limit[2])
 
             async def accounting():
-                entries = journal.inspect(authority)
+                entries = journal.inspect(wire_authority)
                 async with mvp_database() as db:
                     budget = await db.get(ProviderSpendBudget, 1)
                     reservation, = (await db.scalars(select(ProviderSpendReservation))).all()
