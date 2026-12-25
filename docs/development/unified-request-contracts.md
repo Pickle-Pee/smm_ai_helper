@@ -37,7 +37,7 @@ Ambiguous/unsupported intent and confidence below 0.7 choose conversation/clarif
 | --- | --- |
 | Lead/funnel calculation, calculation required, no external research | DIRECT_TOOL / lead_funnel_calculator_v1 |
 | Post generation | SINGLE_MODULE / CREATOR |
-| Text editing | SINGLE_MODULE / COPY_EDITOR |
+| Text editing | Bounded source edits use CONVERSATION. The SINGLE_MODULE / COPY_EDITOR proposal otherwise stops at original_text_required in the service. No dedicated executor is bound. |
 | Competitor analysis | SINGLE_MODULE / COMPETITOR_ANALYSIS |
 | Positioning/USP from sufficient existing context | SINGLE_MODULE / POSITIONING |
 | Comparative positioning requiring multiple analyses | WORKFLOW / competitive_positioning_v1 |

@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from app.marketing_tools.actual_funnel import metric_number
+from app.marketing_tools.requested_funnel import historical_rows
 from app.marketing_tools.business_quantity import currency_mentions, parse_resource_quantity
 from app.marketing_tools.strategy_resources import StrategyResources, operating_resource_report, strategy_schedule_terms
 
@@ -237,9 +238,14 @@ class StrategyEvidence(_StrictContract):
         reserves = set()
         slot_limits = {}
         requests_pilot = any(item.kind == "channel_pilot" for item in self.deliverables)
-        history_ranges = [(m.start(), m.end()) for m in _literal_matches(message, actual_funnel)] if actual_funnel else []
+        history = {source for source, _, _ in historical_rows(message)[0]}
+        if actual_funnel:
+            history.add(actual_funnel)
+        history_ranges = [m.span() for source in history for m in _literal_matches(message, source)]
         production = _production_capacity(message, history_ranges)
-        current = message.replace(actual_funnel, " ") if actual_funnel else message
+        current = message
+        for start, end in history_ranges:
+            current = current[:start] + " " * (end - start) + current[end:]
         for field in _FIELDS:
             candidates = getattr(self, field)
             if production and field in {"weekly_visits", "booking_capacity"}:

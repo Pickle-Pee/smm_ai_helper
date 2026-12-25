@@ -58,6 +58,23 @@ def test_saved_strategy_preserves_research_calendar_funnel_and_post():
     assert "Наблюдение с источником" in rendered
 
 
+def test_long_saved_strategy_keeps_complete_funnel_once_and_marks_preview():
+    section = StrategySection(text="Стратегия. " * 120, items=["Действие"])
+    lines = ["Записи — 600 ₽ (24000 ₽ ÷ 40).", "Визиты — 800 ₽ (24000 ₽ ÷ 30).", "Не прогноз."]
+    strategy = Strategy(**dict.fromkeys(web_telegram_archive.STRATEGY_HEADINGS, section), funnel_report=lines)
+    run = RunResponse(run_id="a" * 64, status=RunStatus.COMPLETED, strategy=strategy)
+    payload = run.model_dump(mode="json")
+    snapshot = SimpleNamespace(kind="RUN", schema_version=run.schema_version, payload=payload,
+                               payload_hash=workspace_results.canonical_hash(payload))
+    text = web_shared_history.saved_reply(snapshot)
+    assert len(text) <= 4000 and text.count("\n".join(lines)) == 1
+    assert "сокращён" in text
+    assert web_shared_history.saved_reply(snapshot) == text
+    assert workspace_results.canonical_hash(payload) == snapshot.payload_hash
+    snapshot.payload_hash = "0" * 64
+    assert web_shared_history.saved_reply(snapshot) is None
+
+
 def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_database, configured, monkeypatch):
     async def database():
         async with mvp_database() as db:

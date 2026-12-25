@@ -144,6 +144,15 @@ def message_sequence(thread_id):
     ).subquery()
 
 
+_PREVIEW = "Ответ сокращён. Полный текст доступен в истории Brenvio."
+
+
+def _preview(text):
+    if len(text) <= 4000:
+        return text
+    return text[:4000 - len(_PREVIEW) - 3].rstrip() + "…\n\n" + _PREVIEW
+
+
 def saved_reply(snapshot):
     try:
         if workspace_results.canonical_hash(snapshot.payload) != snapshot.payload_hash:
@@ -152,12 +161,27 @@ def saved_reply(snapshot):
     except (ValueError, WebFailure):
         return None
     if isinstance(decoded, WebChatReply):
-        return decoded.reply[:4000]
+        return _preview(decoded.reply)
     if snapshot.kind == "RUN":
         sections = list(web_telegram_archive.graph_sections(decoded))
     else:
         sections = web_telegram_archive.copilot_sections(decoded)
-    return ("\n\n".join(f"{heading}\n{text}" for heading, text in sections))[:4000] or None
+    text = "\n\n".join(f"{heading}\n{body}" for heading, body in sections)
+    if len(text) > 4000 and snapshot.kind == "RUN":
+        # A long strategy precedes the authoritative equations in the full
+        # archive. Prioritize complete lines and never cut a number in half.
+        preview = [_PREVIEW]
+        funnel = web_telegram_archive.FUNNEL_HEADING
+        for heading, body in sorted(sections, key=lambda section: section[0] != funnel):
+            block = f"{heading}\n{body}"
+            if len("\n\n".join((*preview, block))) > 4000:
+                if heading == funnel:
+                    preview.append("Расчёт не помещается в это сообщение. Откройте полный результат.")
+                break
+            preview.append(block)
+        if len(preview) > 1:
+            return "\n\n".join(preview)
+    return _preview(text) or None
 
 
 async def bot_messages(db, actor, thread_id, limit, before):

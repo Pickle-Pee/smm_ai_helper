@@ -12,7 +12,7 @@ from app.module_registry import ModuleId
 
 from .common import ExecutorOutputError, OutputFailureStage, SemanticRule, StatementSemanticsError, WireRule
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
-from app.marketing_tools.numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
+from .creator_quantities import brief_labels, grounded_offer, has_copy_quantity
 from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
 
@@ -98,7 +98,24 @@ def _compose_ads(request, posts, requirements):
 
 
 _RATIO = re.compile(r"(?<!\d)([1-9]\d?)\s*[:×]\s*([1-9]\d?)(?!\d)")
-_OFFER_KEYS = {"product", "product_or_offer", "product_truth", "confirmed_business_fact"}
+_PRODUCT_KEYS = {"product", "product_or_offer", "product_truth"}
+_OFFER_KEYS = _PRODUCT_KEYS | {"confirmed_business_fact"}
+_INVITATION = re.compile(
+    r"\b(?:загляните|заходите|зайдите|приходите|приходи|жд[её]м|приглашаем|посетите|перерыв|"
+    r"visit|come by|stop by|drop in|join us|take a break)\b", re.I,
+)
+_AVAILABILITY = re.compile(
+    r"\b(?:предзаказ\w*|выдач\w*|забрать|работаем|открыт\w*|режим|скидк\w*|доставк\w*|"
+    r"гарант\w*|бесплат\w*|подар\w*|hours|open|preorder|pick[- ]?up|discount|deliver\w*|free|guarantee\w*)\b", re.I,
+)
+_VARIANT_LABEL = re.compile(
+    r"(?:^|\s[—–-] )(\w+) (?:вариант(?:а|ов)? (?:сообщени[яй]|поста|постов|объявлени[яй])|"
+    r"(?:message|post|ad) variants?)[.:]?$", re.I,
+)
+_FORMAT = re.compile(
+    r"\b(?:формат(?:е|а)?|соотношение сторон|баннер(?:а)?|изображени[ея]|format|aspect ratio|banner|image)\s*[:—-]?\s*$",
+    re.I,
+)
 _EXACT_SUBJECT = re.compile(r"\b(?:ровно|exactly)\s+(\w+)\s+([^.,;!?\n]+)", re.I)
 
 
@@ -106,7 +123,9 @@ def _brief_remainder(text, instruction):
     """Check explicit composition constraints before validating other quantities."""
     ratio = _RATIO.search(instruction)
     if ratio:
-        if _RATIO.findall(text) != [ratio.groups()]:
+        match = _RATIO.search(text)
+        prefix = text[:match.start()] if match else ""
+        if _RATIO.findall(text) != [ratio.groups()] or not (_RATIO.fullmatch(text.strip()) or _FORMAT.search(prefix)):
             raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
         text = _RATIO.sub(" ", text, count=1)
     target = _EXACT_SUBJECT.search(instruction)
@@ -130,7 +149,7 @@ def _without_list_markers(text):
     return text
 
 
-def _copy_quantities(text, sources, *, price=None, window=None):
+def _copy_quantities(text, sources, *, price=None, window=None, products=(), locations=()):
     """Check supplied assertions as a whole, before any server numbering."""
     if text.strip() in sources:
         return
@@ -145,14 +164,18 @@ def _copy_quantities(text, sources, *, price=None, window=None):
                 line = rest
         if line in sources or (price and price in standalone_price(line)):
             continue
-        if window:
+        if window and _INVITATION.search(line) and not _AVAILABILITY.search(line):
             line = _WINDOW.sub(lambda m: " " if m.groups() == window else m[0], line)
-        if has_numeric_quantity(TRANSACTION_LABELS.sub(" ", line)):
+        if has_copy_quantity(line) and not grounded_offer(line, products, locations):
             raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
 
 
 def _validate_copy(request, post, evidence, requirements):
     sources = {e.value.strip() for e in evidence if e.input_key in _OFFER_KEYS and isinstance(e.value, str)}
+    products = {e.value.strip().casefold() for e in evidence if e.input_key in _PRODUCT_KEYS
+                and isinstance(e.value, str)}
+    locations = {e.value.strip() for e in evidence if e.input_key == "geography" and isinstance(e.value, str)}
+    count = None if requirements else requested_post_variant_count(request.context_packet)
     window = _visit_window(request)
     for copy in post if isinstance(post, list) else [post]:
         for field in ("headline", "body", "cta"):
@@ -163,7 +186,12 @@ def _validate_copy(request, post, evidence, requirements):
                 text = item["text"] if isinstance(item, dict) else item
                 if field == "body":
                     text = _without_list_markers(text)
-                _copy_quantities(text, sources, price=requirements.get("price"), window=window)
+                if field == "headline" and count:
+                    label = _VARIANT_LABEL.search(text)
+                    if label and item_count(label[1]) == count:
+                        text = text[:label.start()]
+                _copy_quantities(text, sources, price=requirements.get("price"), window=window,
+                                 products=products, locations=locations)
 
 
 class CreatorExecutor(BaseExecutor):
@@ -286,12 +314,7 @@ Do not promise platform-specific current compliance without evidence."""
             "visual_briefs" not in request.expected_outputs or not any(e.input_key == VISUAL_BRIEF for e in evidence)
         ):
             raise ValueError("Missing requested visual brief")
-        _validate_copy(request, payload["post"], evidence, requirements)
-        if requirements.get("ad_count"):
-            return {**payload, "post": _compose_ads(request, payload["post"], requirements)}
-        if requirements:
-            return {**payload, "post": _bounded_copy(TextPost.model_validate(payload["post"]), requirements)}
-        if requested_post_variant_count(request.context_packet) is not None:
+        if not requirements and requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
             sources = {" ".join(s.split()).rstrip(".") for s in self._audience_sources(scoped_facts(request))}
             for variant in variants:
@@ -301,11 +324,17 @@ Do not promise platform-specific current compliance without evidence."""
             window = _visit_window(request)
             if window and any(window not in _WINDOW.findall(item) for item in variants):
                 raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.VISIT_WINDOW)
+            _validate_copy(request, payload["post"], evidence, requirements)
             normalized = {re.sub(r"\s+", " ", item.casefold()) for item in variants}
             if "" in normalized or len(normalized) != len(variants):
                 raise ExecutorOutputError(stage=OutputFailureStage.SCHEMA_INVALID, wire_rule=WireRule.DISTINCT_POSTS)
             body = "\n\n".join(f"Вариант {index}\n{item}" for index, item in enumerate(variants, 1))
             return {**payload, "post": {**payload["post"], "body": body}}
+        _validate_copy(request, payload["post"], evidence, requirements)
+        if requirements.get("ad_count"):
+            return {**payload, "post": _compose_ads(request, payload["post"], requirements)}
+        if requirements:
+            return {**payload, "post": _bounded_copy(TextPost.model_validate(payload["post"]), requirements)}
         if requested_audience_message_count(request.context_packet) is None:
             return payload
         sources = self._audience_sources(scoped_facts(request))
@@ -364,6 +393,7 @@ Do not promise platform-specific current compliance without evidence."""
             for item in local.values():
                 if item.input_key == VISUAL_BRIEF:
                     text = _brief_remainder(text, item.value[0])
+                    text = brief_labels(text, item.value[0], cited)
         _copy_quantities(text, sources)
 
     def build_result(self, request, output, evidence, parents):

@@ -16,6 +16,7 @@ from app.marketing_orchestrator.strategy import (
     explicitly_requests_market_research, explicitly_requests_researched_strategy, external_research_nodes,
 )
 from app.marketing_tools import ToolInputNeeded
+from app.marketing_tools.financial_metrics import QUESTIONS
 from app.marketing_tools.observed_metrics import ObservationsNeeded
 from app.module_execution import ModuleExecutionRequest
 from app.module_execution.acceptance import fully_accepted
@@ -171,11 +172,14 @@ class MarketingCopilotService:
                 if strategy_evidence.missing:
                     fields = tuple(f"strategy_{field}" for field in strategy_evidence.missing)
                     return needs("strategy_resources_unclear", (fields,), strategy_evidence.questions)
-            duration = explicit_calendar_weeks(decision.intent)
+            duration = explicit_calendar_weeks(decision.intent, request.message)
             if duration is not None and not 1 <= duration <= 12:
                 return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
-        interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
-                                                     strategy_evidence=strategy_evidence)
+        try:
+            interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
+                                                        strategy_evidence=strategy_evidence)
+        except ObservationsNeeded as exc:
+            return needs("strategy_resources_unclear", ((exc.field,),), (QUESTIONS[exc.field],))
         try:
             plan = self.planner.plan(interpretation, scoped)
         except InvalidInterpretationError:

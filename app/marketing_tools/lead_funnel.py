@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .observed_metrics import ObservationsNeeded, ObservedMetrics, observed_metrics
 from .financial_metrics import financial_metrics, standalone_question
 from .observation_revisions import is_calculation_edit, revised_question
+from .requested_funnel import direct_report, requested_cohorts
 
 
 class StrictValue(BaseModel):
@@ -81,6 +82,12 @@ class LeadFunnelCalculator:
             edit = is_calculation_edit(message, previous)
             message = revised_question(message, previous)
             message = standalone_question(message) or message
+            if "\n\nУточнение пользователя:\n" not in message and not edit:
+                cohorts = requested_cohorts(message, direct=True)
+                if cohorts:
+                    return direct_report(cohorts, message)
+                if cohorts == ():
+                    raise ObservationsNeeded("historical_funnel") from None
             report = financial_metrics(message, previous) or observed_metrics(message)
             if report is None:
                 if edit:
