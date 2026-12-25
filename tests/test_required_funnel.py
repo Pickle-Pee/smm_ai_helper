@@ -95,6 +95,11 @@ def test_model_cannot_invent_an_unrequested_webinar_conversion():
                                proposal=(M.REGISTRATION_TO_PURCHASE,), excerpt=WEB)
 
 
+def test_mention_of_known_conversion_does_not_authorize_model_cost():
+    task = "Дай план продвижения. Конверсия уже известна.\nОграничения: не считай стоимость визита."
+    assert "÷" not in strategy(task, BOOK, proposal=(M.COST_PER_VISIT,), excerpt=BOOK)
+
+
 @pytest.mark.parametrize("history", [
     "Прошлый месяц: 100 ₽ расходов.", "Прошлый месяц: 100 ₽ расходов, 0 записей.",
     "Прошлый месяц: 100 ₽ расходов и 2 записи, 3 визита.",
@@ -151,6 +156,7 @@ def test_no_scope_substitution(task, history):
 
 @pytest.mark.parametrize("task,history,expected", [
     ("Посчитай общую конверсию воронки.", WEB, "8% (20 ÷ 250"),
+    ("Какова общая конверсия?", WEB, "8% (20 ÷ 250"),
     ("Посчитай конверсию из запроса в оценку стоимости.", PILOT, "50% (8 ÷ 16"),
     ("Посчитай конверсию только из регистрации в участие.", WEB, "40% (100 ÷ 250"),
     ("Посчитай стоимость записи без расчёта конверсии.", BOOK, "600 ₽"),

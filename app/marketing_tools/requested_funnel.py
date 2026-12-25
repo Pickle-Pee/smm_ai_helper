@@ -10,7 +10,7 @@ from .observed_metrics import (
     _NAMED_MONTH, _RELATIVE_PERIOD, ObservationsNeeded, ObservedMetrics, equation, requested_precision,
 )
 
-_ASK = re.compile(r"\b(?:посчита\w*|рассчита\w*|вычисли\w*|покаж\w*|укаж\w*|дай|расч[её]т)\b")
+_ASK = re.compile(r"\b(?:посчита\w*|рассчита\w*|вычисли\w*|покаж\w*|укаж\w*|дай|расч[её]т|каков[аы]?|какая)\b")
 _COST = re.compile(r"\b(?:стоимость|стоимости|цен[ауые])\b")
 _CONVERSION = re.compile(r"\b(?:конверси\w*|явк[ауи]|дол\w+ возврат\w*)\b")
 _STAGES = {
@@ -176,7 +176,7 @@ def requested_cohorts(message, *, direct=False):
     if not (_COST.search(asks) or _CONVERSION.search(asks) or re.search(r"\bворонк\w*", asks)):
         if _NEGATED.search(task) or rows and _COST.search(task):
             return ()
-        if not rows or direct or _CONVERSION.search(task):
+        if not rows or direct:
             return None
         # A strategy may require its existing baseline without an explicit
         # calculation. An invented model metric is not a scenario requirement.
