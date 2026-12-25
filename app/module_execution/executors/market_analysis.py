@@ -9,19 +9,19 @@ from app.marketing_orchestrator.quality_gates.contracts import (
 )
 from app.model_generation_policy import ModuleOutputBudget
 from app.module_registry import ModuleId, ToolCapability
+from app.services.page_excerpt import complete_lines
 from app.services.safe_http import UnsafeURL, validate_url
 
 from .claim_support import assertion_support
 from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, blocked, facts_for,
                      first_party_evidence, parent_claims, plain, scoped_facts, stable_id)
-from .intelligence_common import IntelligenceExecutor
+from .intelligence_common import IntelligenceExecutor, require_supported_numbers
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
 from .provider_schema import has_enum_control_character
 from .support_schema import check_schema_bounds
 
 
-_TRANSACTION_LABELS = re.compile(r"\b(?:B2B|B2C|B2G|C2C)\b")
 _SOURCE_LABEL = re.compile(
     r"\b(?:источник(?:а|у|е|ом)?|source)\s+([A-Za-zА-Яа-яЁё]{1,16}[0-9]{1,6})\b"
     r"(?!\s*(?:[%‰₽$€£₸¥]|(?:руб\w*|процент\w*|доллар\w*|евро|percent\w*|RUB|USD|EUR|GBP|KZT)\b))",
@@ -50,7 +50,7 @@ def has_market_quantity(text: str, cited_labels=()) -> bool:
         if label in cited_labels and not re.fullmatch(r"Q\d+", label, re.I):
             return "source"
         return match[0]
-    return has_numeric_quantity(_TRANSACTION_LABELS.sub(" ", _SOURCE_LABEL.sub(reference, text)))
+    return has_numeric_quantity(TRANSACTION_LABELS.sub(" ", _SOURCE_LABEL.sub(reference, text)))
 
 
 def _observation_candidates(request, evidence):
@@ -250,7 +250,7 @@ strongest or use a different key only when the excerpt supports it. No hidden re
             for page_index, page in enumerate(data.url_summaries if data is not None else ()):
                 if not page.get("ok"):
                     continue
-                excerpt = page.get("main_text_excerpt", "").strip()
+                excerpt = complete_lines(page.get("main_text_excerpt", "").strip(), 8000)
                 if not excerpt:
                     continue
                 final_url = page.get("final_url", page.get("url", url))
@@ -263,7 +263,7 @@ strongest or use a different key only when the excerpt supports it. No hidden re
                     stable_id("evd", request, "page", str(index), str(page_index)),
                     EvidenceSourceClass.EXTERNAL_PRIMARY,
                     "Observed source page (its assertions are not independently verified): " + final_url),
-                    excerpt[:8000], Confidence.MEDIUM, "market_sources"))
+                    excerpt, Confidence.MEDIUM, "market_sources"))
         research_keys = ("existing_customers", "internal_sales_data", "current_segments", "research", "customer_findings")
         if not source_facts and not any(e.input_key == "market_sources" for e in evidence) and not any(
                 facts_for(facts, key) for key in research_keys) and not parent_claims(request):
@@ -284,9 +284,14 @@ strongest or use a different key only when the excerpt supports it. No hidden re
                 if (item.record.source_class in _EXTERNAL_SOURCES
                         and (not isinstance(item.value, str) or statement.text not in item.value)):
                     raise StatementSemanticsError(SemanticRule.OBSERVATION_SUPPORT_REQUIRED)
-        external = any(local[e].record.source_class in _EXTERNAL_SOURCES for e in statement.evidence_ids)
         if statement.kind not in _MARKET_KINDS:
             raise StatementSemanticsError(SemanticRule.STRATEGY_KIND_INVALID)
-        if statement.output_name == "market_size_if_supported" and not external:
-            if statement.kind != "HYPOTHESIS" or any(c.isdigit() for c in statement.text):
+        if statement.output_name == "market_size_if_supported":
+            external = [local[e].value for e in statement.evidence_ids
+                        if local[e].record.source_class in _EXTERNAL_SOURCES]
+            # An unrelated external citation cannot turn the owner's own
+            # customer numbers into evidence of market size.
+            require_supported_numbers(statement.text, external,
+                                      quantity_check=lambda text: has_market_quantity(text, labels))
+            if not external and (statement.kind != "HYPOTHESIS" or any(c.isdigit() for c in statement.text)):
                 raise ValueError("Market size without external numerical support must remain unknown")

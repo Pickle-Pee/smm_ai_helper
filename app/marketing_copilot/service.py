@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from app.marketing_orchestrator import AuthorizedContextFact, PlanningInputKey, PlanningStatus
 from app.marketing_orchestrator.errors import InvalidInterpretationError
-from app.marketing_orchestrator.quality_gates.contracts import EvaluationBatch
+from app.marketing_orchestrator.quality_gates.contracts import BlockingReason, EvaluationBatch
 from app.marketing_orchestrator.quality_gates.errors import QualityGateContractError
 from app.marketing_orchestrator.strategy import (
     SCENARIO as STRATEGY_SCENARIO, explicitly_requests_external_basis,
@@ -119,7 +119,12 @@ class MarketingCopilotService:
         def needs(code, alternatives=(("request_context",),), reasons=()):
             return result(ResultKind.NEEDS_INPUT, clarification=Clarification(code, alternatives, reasons))
 
-        if legacy_competitor_urls and len(intent.provided_urls) > 1:
+        single_target = intent.kind in {IntentKind.COMPETITOR_ANALYSIS, IntentKind.COMPARATIVE_POSITIONING}
+        multiple_explicit = any(
+            fact.label == "competitor_urls" and isinstance(fact.value, tuple) and len(fact.value) > 1
+            for fact in context.project_context
+        )
+        if (legacy_competitor_urls and len(intent.provided_urls) > 1) or (single_target and multiple_explicit):
             return needs("single_competitor_required", (("one_competitor_url",),))
 
         if decision.mode is ExecutionMode.CONVERSATION:
@@ -226,7 +231,11 @@ class MarketingCopilotService:
             return needs("quality_contract_rejected")
         if normalized.module_status is ModuleResultStatus.BLOCKED:
             reasons = tuple(sorted(r.value for r in normalized.blocking_reasons))
-            if missing_market_source:
+            # A declared URL is not usable evidence when every page is empty or unavailable.
+            if missing_market_source or (
+                node.module_id is ModuleId.MARKET_ANALYSIS
+                and BlockingReason.MISSING_BLOCKING_INPUT in normalized.blocking_reasons
+            ):
                 return needs("module_blocked", (("market_research_source",),), reasons)
             return needs("module_blocked", reasons=reasons)
         manifest = evaluation.synthesis_manifest

@@ -1077,3 +1077,29 @@ def test_strategy_resource_clarification_keeps_brief_and_all_required_fields(mon
         assert first.message in second.message and second.message.endswith(clarification.text)
         assert "ИЛИ" not in text_sent(msg)
     asyncio.run(check())
+
+
+def test_single_competitor_rewrite_narrows_explicit_roles(monkeypatch):
+    api = SimpleNamespace(execute=AsyncMock(side_effect=[dto.NeedsInputResponse(
+        code="single_competitor_required", alternatives=[["one_competitor_url"]]), started()]))
+    monkeypatch.setattr(flow, "client", api)
+
+    async def scenario():
+        state = context()
+        msg = message("Сравни https://a.example и https://b.example")
+        await flow.receive(msg, state)
+        await click(state, msg, "competitor", "a")
+        await click(state, msg, "competitor", "b")
+        await flow.receive(message("Первый", 2), state)
+        await flow.receive(message("https://a.example", 4), state)
+        assert api.execute.await_count == 1
+        selection = message("Разбери https://b.example", 3)
+        await flow.receive(selection, state)
+        await flow.receive(selection, state)
+        assert api.execute.await_count == 2
+        first, second = [call.args[1] for call in api.execute.await_args_list]
+        assert first.request_key == second.request_key
+        assert second.message == selection.text
+        assert second.competitor_urls == ["https://b.example"]
+
+    asyncio.run(scenario())

@@ -4,7 +4,7 @@ from itertools import product
 
 import pytest
 
-from app.module_execution.executors.numeric_quantity import _CARDINALS, has_numeric_quantity
+from app.marketing_tools.numeric_quantity import _CARDINALS, has_numeric_quantity
 from app.module_execution.executors.qualitative_generation import (
     GENERATION_COUNT_WORDS, QUALITATIVE_GENERATION_PATTERN)
 

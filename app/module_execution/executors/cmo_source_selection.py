@@ -6,7 +6,7 @@ import re
 from app.module_execution.errors import ModuleExecutionContractError
 from .common import EvidenceSourceClass
 from .downstream_fidelity import typed_literal_sources
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from .qualitative_generation import QUALITATIVE_GENERATION_PATTERN
 
 MAX_SOURCE_CHOICES = 64

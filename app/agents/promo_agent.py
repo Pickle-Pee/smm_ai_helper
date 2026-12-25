@@ -25,7 +25,7 @@ class PromoAgent(BaseAgent):
 
         # доп. поля (если есть)
         platform = brief.get("platform") or (c.get("channels")[0] if c.get("channels") else "")
-        budget = c.get("budget") or brief.get("budget")
+        budget = c.get("budget")
         geo = c.get("geo") or brief.get("geo")
         goal = c.get("goals") or brief.get("goal")
 
@@ -40,7 +40,7 @@ class PromoAgent(BaseAgent):
 Дополнительные вводные (если есть):
 - Площадка/канал фокуса: {platform or "не указано"}
 - Гео: {geo or "не указано"}
-- Бюджет: {budget or "не указано"}
+- Бюджет: {budget if budget is not None and str(budget).strip() else "не указано"}
 - Цель: {goal or "не указано"}
 
 Условия:

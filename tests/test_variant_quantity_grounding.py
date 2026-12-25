@@ -1,7 +1,7 @@
 import pytest
 
 from app.module_execution.executors.common import ExecutorOutputError, OutputFailureStage
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from app.module_registry import ModuleId
 from tests.test_strategy_intelligence import run, valid_request
 

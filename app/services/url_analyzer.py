@@ -15,11 +15,13 @@ from selectolax.parser import HTMLParser
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from app.db import AsyncSessionLocal
+from app.services.page_excerpt import complete_lines
 from app.services.safe_http import fetch_public, validate_url
 
 from app.config import settings
 from app.models import UrlCache
 
+_FETCH_POLICY = "public_v2_complete_lines"
 URL_RE = re.compile(r"(https?://[^\s\]\)>,\"']+)", re.IGNORECASE)
 HANDLE_RE = re.compile(r"(?<!\w)@([a-zA-Z0-9_\.]{3,30})(?!\w)")
 WORD_HANDLE_RE = re.compile(
@@ -261,8 +263,8 @@ class UrlAnalyzer:
                     UrlCache.url == url, UrlCache.expires_at > _now_utc(),
                 ))
                 row = result.scalar_one_or_none()
-                # Ignore cache entries created before the public-web boundary.
-                if row and row.summary_json and row.summary_json.get("fetch_policy") == "public_v1":
+                # Older excerpts could end in a partial numerical claim.
+                if row and row.summary_json and row.summary_json.get("fetch_policy") == _FETCH_POLICY:
                     return {**row.summary_json, "cache": "hit"}
         except Exception:
             # Cache availability must not abort the caller's business transaction.
@@ -273,7 +275,7 @@ class UrlAnalyzer:
         if self._cache_sessions is None:
             return
         values = dict(url=url, extracted_text_hash=extracted_hash,
-                      summary_json={**summary, "fetch_policy": "public_v1"},
+                      summary_json={**summary, "fetch_policy": _FETCH_POLICY},
                       expires_at=_now_utc() + _ttl_for(summary.get("page_type", "website"), bool(summary.get("ok"))))
         try:
             async with self._cache_sessions() as session, session.begin():
@@ -408,7 +410,9 @@ class UrlAnalyzer:
         raw_text = body.text(separator="\n", strip=True) if body else parsed.text(separator="\n", strip=True)
         lines = [ln.strip() for ln in raw_text.splitlines()]
         lines = [ln for ln in lines if 30 <= len(ln) <= 500]
-        main_text_excerpt = "\n".join(lines)[:5000]
+        # Complete lines are used as verbatim competitor evidence. Clipping
+        # the last one may turn a conditional discount into a blanket offer.
+        main_text_excerpt = complete_lines("\n".join(lines), 5000)
 
         warnings: List[str] = []
         if not main_text_excerpt and not tg_posts:
@@ -428,8 +432,8 @@ class UrlAnalyzer:
             "elapsed_ms": elapsed_ms,
             "content_type": ctype,
             "page_type": page_type,
-            "title": (title or "")[:500],
-            "meta_description": (meta_desc or "")[:800],
+            "title": title if title and len(title) <= 500 else "",
+            "meta_description": meta_desc if meta_desc and len(meta_desc) <= 800 else "",
             "og": {
                 "title": (og.get("title") or "")[:800],
                 "description": (og.get("description") or "")[:1200],
@@ -438,7 +442,7 @@ class UrlAnalyzer:
                 "site_name": (og.get("site_name") or "")[:200],
                 "url": (og.get("url") or "")[:1200],
             },
-            "h1": [x[:300] for x in h1],
+            "h1": [x for x in h1 if len(x) <= 300],
             "headings": [x[:300] for x in headings],
             "cta_texts": cta_texts,
             "main_text_excerpt": main_text_excerpt,

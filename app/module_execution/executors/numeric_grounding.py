@@ -11,7 +11,7 @@ from .schemas import OutputStatement
 
 from .common import NumericLocation, NumericContextFailureReason, SemanticRule, StatementSemanticsError
 from .claim_support import strategy_claim, assertion_support
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 
 def context_units(value):

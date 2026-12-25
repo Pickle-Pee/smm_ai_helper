@@ -1,5 +1,5 @@
 """Small generation filter for the observed count failure, not quantity validation."""
-from .numeric_quantity import _CARDINALS
+from app.marketing_tools.numeric_quantity import _CARDINALS
 
 
 GENERATION_COUNT_WORDS = frozenset(("two", "два", "две", "двух", "двум", "двумя"))

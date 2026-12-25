@@ -5,8 +5,15 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.agents.qc import qc_block
+from app.channel_preferences import CHANNEL_NAME, allowed_channels, explicit_channel_scope
 from .base import BaseAgent
 from .utils import normalize_brief
+
+
+def _channel_key(value: str) -> str:
+    value = value.strip().casefold()
+    match = CHANNEL_NAME.fullmatch(value)
+    return match.lastgroup if match else value
 
 
 class ContentAgent(BaseAgent):
@@ -21,12 +28,17 @@ class ContentAgent(BaseAgent):
         ch = ctx_dict.get("channels") or []
         if isinstance(ch, list) and ch:
             return [str(x) for x in ch if str(x).strip()]
-        # дефолт
-        return ["Telegram"]
+        scope = explicit_channel_scope(ctx_dict.get("task_description", ""), clarify=True)
+        if scope:
+            choices = allowed_channels(scope)
+            if not choices:
+                raise ValueError("Ambiguous content plan channels")
+            return sorted(choices)
+        return []
 
     async def build_plan(self, ctx_dict: Dict[str, Any], days: int, qc: str = "") -> List[Dict[str, Any]]:
         start_date = date.today()
-        end_date = start_date + timedelta(days=days)
+        end_date = start_date + timedelta(days=days - 1)
 
         channels = self._pick_channels(ctx_dict)
         # чтобы не раздувать стоимость — если период длинный, снижаем частоту
@@ -43,7 +55,8 @@ class ContentAgent(BaseAgent):
 Контекст:
 {ctx_dict}
 
-Каналы: {channels}
+Каналы: {channels or "Следуй заданию. Если канал не указан, используй Telegram."}
+В каждой строке укажи ровно один канал. Если дан список, сохрани название из списка.
 Период: {start_date} — {end_date} (включительно). Дней: {days}.
 {cadence_note}
 
@@ -65,7 +78,7 @@ class ContentAgent(BaseAgent):
 """.strip()
 
         schema_hint = """
-[
+{"plan_items": [
   {
     "date": "YYYY-MM-DD",
     "channel": "Telegram|Instagram|VK|...",
@@ -81,13 +94,28 @@ class ContentAgent(BaseAgent):
     "cta_type": "comment|save|click|dm|subscribe|poll",
     "cta": "конкретный призыв к действию"
   }
-]
+]}
 """
         data = await self.llm_json(instruction, schema_hint)
-        # на всякий случай: если модель вернула не список
-        if not isinstance(data, list):
-            return []
-        return data
+        # The transport requests a JSON object. Older adapters returned the array itself.
+        items = data.get("plan_items") if isinstance(data, dict) else data
+        if not isinstance(items, list) or not items:
+            raise ValueError("Missing content plan")
+        allowed = {_channel_key(channel) for channel in channels}
+        for item in items:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(key), str) and item[key].strip() for key in ("date", "topic", "format")
+            ):
+                raise ValueError("Incomplete content plan item")
+            if "channel" not in item and isinstance(data, list) and len(channels) <= 1:
+                item["channel"] = channels[0] if channels else "Telegram"
+            channel = item.get("channel")
+            if not isinstance(channel, str) or not channel.strip() or (allowed and _channel_key(channel) not in allowed):
+                raise ValueError("Unexpected content plan channel")
+            day = date.fromisoformat(item["date"])
+            if day.isoformat() != item["date"] or not start_date <= day <= end_date:
+                raise ValueError("Content date outside the requested period")
+        return items
 
     async def generate_post(self, ctx_dict: Dict[str, Any], item: Dict[str, Any], qc: str = "") -> Dict[str, Any]:
         # небольшая адаптация длины под формат
@@ -130,6 +158,8 @@ class ContentAgent(BaseAgent):
 """
         data = await self.llm_json(instruction, schema_hint)
 
+        if not isinstance(data, dict) or not isinstance(data.get("body"), str) or not data["body"].strip():
+            raise ValueError("Missing content post body")
         title = (data.get("title") or "").strip()
         hook = (data.get("hook") or "").strip()
         body = (data.get("body") or "").strip()
@@ -177,7 +207,8 @@ class ContentAgent(BaseAgent):
         if materialize_count is None:
             materialize_count = 2 if days > 14 else 3
 
-        to_materialize = plan_items[: min(len(plan_items), materialize_count)]
+        # The task presenter delivers at most three examples.
+        to_materialize = plan_items[:max(0, min(3, materialize_count))]
         posts: List[Dict[str, Any]] = []
         for item in to_materialize:
             post_data = await self.generate_post(ctx_dict, item, qc=qc)

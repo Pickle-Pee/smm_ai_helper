@@ -9,7 +9,7 @@ import unicodedata
 
 from .common import NumericLocation, SemanticRule, StatementSemanticsError
 from .numeric_grounding import context_units, parent_context_units
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 log = logging.getLogger(__name__)
 POLICY_VERSION = "numeric_diagnostics.v1"

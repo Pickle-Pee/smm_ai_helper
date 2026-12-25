@@ -1,6 +1,7 @@
 """Deterministic Russian presentation of the public HTTP contract, plain text only."""
 import re
 
+from app.copilot_topics import finding_heading
 from bot import copilot_contracts as dto
 
 STRATEGY_NOTICE = ("Стратегические выводы ниже — рабочие гипотезы и рекомендации; "
@@ -34,16 +35,16 @@ FIELDS = {
     "message": "Какую главную мысль должен передать пост?",
     "tone": "Какой тон общения использовать?",
     "competitor_or_category_scope": "Пришлите ссылку на конкурента и укажите её роль кнопкой.",
-    "one_competitor_url": "Пришлите одну ссылку на конкурента и укажите её роль кнопкой.",
+    "one_competitor_url": "Выберите одного конкурента и повторите запрос с одной из отмеченных ссылок. Для другой ссылки начните /new.",
     "up_to_three_valid_competitor_urls": "Пришлите до трёх ссылок на конкурентов и укажите их роли кнопками.",
     "external_research_source": "Пришлите ссылку на конкурента или источник о рынке и выберите её роль кнопкой.",
-    "market_research_source": "Пришлите источник о рынке и выберите его роль кнопкой.",
+    "market_research_source": "Для анализа рынка нет доступных данных. Повторите задачу и добавьте выдержку в формате Источник A: «место, период и текст наблюдения». Для замены ссылки начните /new и укажите роль новой ссылки кнопкой.",
     "positive_denominator": "Деление на ноль невозможно. Укажите ненулевое исходное количество.",
-    "conversion_base": "Укажите исходное число обращений или посетителей той же группы.",
+    "conversion_base": "Укажите два этапа одной группы в формате «сколько перешло из скольких», например «Конверсия: 3 из 20».",
     "cohort_counts": "Укажите точные числа для каждого этапа и периода отдельно, без диапазонов.",
     "original_text": "Пришлите исходный текст вместе с пожеланиями к правке.",
-    "observed_count": "Сколько целевых действий получено за тот же период?",
-    "observed_spend": "Укажите сумму расходов и валюту за тот же период.",
+    "observed_count": "Повторите запрос с расходами, валютой и числом лидов или других целевых действий за тот же период.",
+    "observed_spend": "Повторите запрос с суммой расходов, валютой и числом целевых действий за один период.",
     "budget": "Какой бюджет?",
     "cpl": "Какова стоимость одного лида?",
     "cpc": "Какова стоимость одного клика?",
@@ -53,9 +54,6 @@ FIELDS = {
 }
 ALIASES = {"target_or_target_hypothesis": "target", "target_segment": "target",
            "product_or_category": "product", "geographic_scope": "geography"}
-TOPICS = dict(zip(
-    "competitor_set direct_competitors indirect_competitors substitutes observable_positioning offers proof strengths weaknesses patterns contradictions market_gaps differentiation_hypotheses category frame_of_reference target demand_context JTBD_frame value_proposition differentiation points_of_parity points_of_difference RTB positioning_statement USP_directions offer message_hierarchy claim_risks validation_plan market_definition category_structure market_size_if_supported demand_drivers demand_barriers segments segment_attractiveness JTBD CEP alternatives audience_findings market_opportunities white_spaces research_gaps".split(),
-    ["Конкуренты", "Прямые конкуренты", "Косвенные конкуренты", "Заменители", "Наблюдаемое позиционирование", "Предложения", "Подтверждения", "Сильные стороны", "Слабые стороны", "Закономерности", "Противоречия", "Пробелы рынка", "Гипотезы отличий", "Категория", "Контекст выбора", "Аудитория", "Контекст спроса", "Задача клиента", "Ценность", "Отличия", "Общие черты", "Отличительные черты", "Основания доверия", "Позиционирование", "Направления УТП", "Предложение", "Иерархия сообщений", "Риски утверждений", "План проверки", "Определение рынка", "Структура категории", "Оценка размера рынка", "Драйверы спроса", "Барьеры спроса", "Сегменты", "Привлекательность сегментов", "Задачи клиентов", "Ситуации покупки", "Альтернативы", "Наблюдения об аудитории", "Возможности рынка", "Свободные ниши", "Пробелы исследования"], strict=True))
 BLOCKED_CONTEXT_MESSAGES = {
     "No cited external observation was accepted for the requested market research.":
         "По предоставленным источникам не удалось подтвердить наблюдение о рынке.",
@@ -147,7 +145,7 @@ def module(value: dto.Post | dto.Findings) -> list[str]:
     kinds = {"OBSERVATION": "Наблюдение", "INFERENCE": "Вывод", "HYPOTHESIS": "Гипотеза", "RECOMMENDATION": "Рекомендация"}
     confidence = {"UNKNOWN": "уверенность не оценена", "LOW": "низкая уверенность", "MEDIUM": "средняя уверенность", "HIGH": "высокая уверенность"}
     for item in value.findings:
-        messages.append(f"{TOPICS.get(item.topic, 'Вывод исследования')}\n{item.text}\n"
+        messages.append(f"{finding_heading(item.topic)}\n{item.text}\n"
                         f"{kinds[item.kind]}, {confidence[item.confidence]}.")
     if value.sources:
         messages.append("Источники\n" + bullets([human(s.label) + (f"\n{s.url}" if s.url else "") for s in value.sources]))

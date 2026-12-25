@@ -25,7 +25,8 @@ SCHEMAS = {ModuleId.COMPETITOR_ANALYSIS: CompetitorOutput, ModuleId.POSITIONING:
 
 _BUSINESS_QUESTIONS = {
     **QUESTIONS,
-    "market_research_source": "Какие данные о спросе у вас есть? Пришлите, например, выдержки из интервью с клиентами с указанием места и периода наблюдений.",
+    "one_competitor_url": "Для этого анализа выберите одного конкурента и пришлите одну ссылку на его страницу.",
+    "market_research_source": "Для анализа рынка нет доступных данных. Укажите рабочую ссылку или повторите задачу и добавьте выдержку, например из интервью, с указанием места и периода наблюдений. Формат — Источник A: «текст наблюдения».",
     "product": "Какой продукт или услугу вы предлагаете?",
     "business_goal": "Какого результата вы хотите достичь?",
     "target_or_target_hypothesis": "Кто ваша целевая аудитория?",
@@ -50,6 +51,10 @@ def clarification_actions(clarification, message):
             if fields and all(key in _BUSINESS_QUESTIONS for key in fields):
                 return [_BUSINESS_QUESTIONS[key] for key in fields]
         return ["Уточните задачу или дополните исходные данные."]
+    if clarification.code == "single_competitor_required":
+        return ["Choose one competitor and provide a single URL for this analysis."]
+    if clarification.alternatives == (("market_research_source",),):
+        return ["No usable market evidence is available. Provide an accessible link or repeat the request with an excerpt in this format — Source A: “observation, location and period”."]
     return ["Supply the missing business context or review the source observations."]
 
 

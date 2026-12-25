@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 from app.module_execution.errors import ModuleExecutionContractError
 from .provider_schema import collapse_redundant_support_anyof, collapse_single_support_anyof, nodes
 from .support_schema import check_schema_bounds
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 WIRE_VERSION = "experiments.wire.v2"
 SELECTED_PARENT = "strategic_parent_id"

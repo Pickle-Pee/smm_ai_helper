@@ -22,7 +22,7 @@ from app.services.result_commit import fenced_result_write
 from app.module_execution.executors.rejections import rejection
 from app.models import MarketingArtifact, MarketingRun, User
 from app.module_execution.executors.claim_support import assertion_support
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
+from app.marketing_tools.numeric_quantity import has_numeric_quantity, has_spelled_cardinal
 from app.module_execution.executors.common import plain
 from app.marketing_orchestrator.strategy import requested_calendar_weeks, strategy_resource_report
 from app.module_execution.executors.intelligence_schemas import CalendarStrategyOutput, StrategyOutput, ExperimentsOutput

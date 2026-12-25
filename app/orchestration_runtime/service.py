@@ -4,6 +4,7 @@ No method holds a transaction across executor/provider calls. Completion and
 advance share a transaction so a crash cannot strand a dependency-ready node.
 """
 from dataclasses import replace
+import hashlib
 import json
 
 from datetime import datetime, timedelta, timezone
@@ -41,7 +42,10 @@ from .compiler import validate_compiled_plan
 from .contracts import ARTIFACT_SCHEMA, JOB_KIND, WORKFLOW_TYPE, GraphWorkItem, artifact_key, module_job_id, validate_identity, optional, hard_predecessors, CompiledExecutionPlanV2
 from .errors import RuntimeContractError, StartIdentityConflict
 from .retry_policy import RetryGovernanceError, new_policy, reserve, complete, decision
-from .serialization import bounded, fingerprint, plan_from_json, plan_to_json, result_from_json, result_to_json
+from .serialization import (
+    SerializationSizeError, bounded, canonical, fingerprint, plan_from_json, plan_to_json,
+    result_from_json, result_to_json, to_json,
+)
 
 log = logging.getLogger(__name__)
 VERIFICATION_OPERATION = "positioning_verification.v1"
@@ -581,10 +585,24 @@ class GraphExecutionService:
                     or "verification" not in row.checkpoint
                     or decision.get("status") not in {"verified", "rejected", "blocked"}):
                 raise RuntimeContractError("invalid verification decision")
+            try:
+                checkpoint = bounded({**row.checkpoint, "decision": decision})
+            except SerializationSizeError:
+                # Each resolved judgment repeats its entire span and sources.
+                # When this expansion alone overflows, bind it by digest. Replay
+                # still recomputes it from the immutable draft and raw report.
+                if not (decision.get("reviews") and decision.get("auditor_reviews")
+                        and "draft" in row.checkpoint and "text" in row.checkpoint["verification"]):
+                    raise
+                compact = dict(decision)
+                expanded = canonical(to_json(compact.pop("reviews")))
+                compact["reviews_sha256"] = hashlib.sha256(expanded.encode("utf-8")).hexdigest()
+                decision = compact
+                checkpoint = bounded({**row.checkpoint, "decision": decision})
             if row.state == "verified" and row.checkpoint["decision"] != decision:
                 raise RuntimeContractError("verified decision changed")
             row.state = decision["status"]
-            row.checkpoint = bounded({**row.checkpoint, "decision": decision})
+            row.checkpoint = checkpoint
             row.updated_at = self.clock()
 
     async def retry_decision(self, item, exc, legacy_retryable):

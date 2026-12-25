@@ -1,6 +1,6 @@
 """Deterministic stage costs for a single explicitly reported historical cohort."""
 from datetime import date
-from decimal import Decimal
+from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 from enum import Enum
 import re
 
@@ -373,6 +373,12 @@ def comparable_weekday_checks(message: str) -> tuple[str, ...]:
 
 
 def analyze_actual_funnel(text, requested):
+    # Observed costs and percentages round only once, at display precision.
+    with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
+        return _analyze_actual_funnel(text, requested)
+
+
+def _analyze_actual_funnel(text, requested):
     period, values, currency = _values(text)
     inconsistent = _inconsistent_stages(values)
     known = "; ".join(f"{_FIELDS[field]} — {metric_number(value)}" + (f" {currency}" if field == "spend" else "")

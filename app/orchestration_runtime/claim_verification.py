@@ -194,7 +194,9 @@ def verify_claim_review(
                     raise ModuleExecutionContractError("Claim review support identity mismatch")
                 sources.append((source, fragment.quote))
 
-            exact_support = any(source_supports(row, claim.span, span_start, span_end,
+            # A matching source cannot authorize a conflicting second citation
+            # on the same factual judgment. Distinct premises have separate atoms.
+            exact_support = bool(sources) and all(source_supports(row, claim.span, span_start, span_end,
                 source, quote, review.output_name, claim.category) for source, quote in sources)
             strategy_supported = strategy_supports(row, claim.span, span_start, span_end,
                 choices.get(review.output_name, ()), allow_static=not choices)

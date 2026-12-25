@@ -63,24 +63,23 @@ def safe_json_parse(raw: str) -> Dict[str, Any]:
     """
     Аккуратно вытаскиваем JSON из ответа модели:
     - убираем ```json fences
-    - нормализуем “умные” кавычки
-    - пытаемся распарсить как есть
-    - fallback: берём подстроку между первой '{' и последней '}'
+    - сохраняем кавычки в корректных значениях
+    - пробуем исправить типографские разделители только при ошибке разбора
     """
     raw_str = raw.strip()
     raw_str = re.sub(r"^```(?:json)?", "", raw_str, flags=re.IGNORECASE).strip()
     raw_str = re.sub(r"```$", "", raw_str).strip()
-    raw_str = (
-        raw_str.replace("“", '"')
-        .replace("”", '"')
-        .replace("’", "'")
-        .replace("‘", "'")
-    )
     try:
         return json.loads(raw_str)
     except json.JSONDecodeError:
+        if raw_str.startswith("["):
+            return json.loads(raw_str.replace("“", '"').replace("”", '"'))
         first = raw_str.find("{")
         last = raw_str.rfind("}")
-        if first != -1 and last != -1 and last > first:
-            return json.loads(raw_str[first : last + 1])
-        raise
+        if first < 0 or last <= first:
+            raise
+        candidate = raw_str[first : last + 1]
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            return json.loads(candidate.replace("“", '"').replace("”", '"'))
