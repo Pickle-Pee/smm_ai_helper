@@ -148,7 +148,8 @@ _RELATIVE_PERIOD = (
     rf"прошлый\s+квартал|прошлом\s+квартале|"
     rf"(?:предыдущий|прошлый)\s+поток|пилот\s+за\s+{_PERIOD_COUNT}\s+недел(?:и|ь))"
 )
-_SINGLE_CHANNEL = r"(?:\s+по\s+одному\s+платному\s+каналу)?"
+_SINGLE_CHANNEL = (r"(?:\s+по\s+одному\s+платному\s+каналу|"
+                   r",\s*(?:канал|когорта)\s+[\w-]{1,32})?")
 _MONTH_NAME = r"(?:январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)"
 _YEAR = r"[1-9][0-9]{3}"
 _ISO_MONTH = rf"{_YEAR}-(?:0[1-9]|1[0-2])"
@@ -181,12 +182,14 @@ def metric_number(value):
     return fixed.rstrip("0").rstrip(".")
 
 
-def _values(text):
+def _values(text, *, named=False):
     text = re.sub(r"^исходные\s+метрики\s*:\s*", "", (text or "").strip(), count=1, flags=re.I)
     period, colon, body = text.rstrip(".").partition(":")
     if not colon:
         return None, {}, None
     period_match = _ACTUAL_PERIOD.fullmatch(period)
+    if named and not period_match:
+        period_match = _LABELLED_PERIOD.fullmatch(period)
     if period_match is None:
         # A labelled factual period may also be supplied as "Факт, период: …; …".
         if not re.fullmatch(r"факт,?\s+период", period, re.I):
@@ -372,14 +375,14 @@ def comparable_weekday_checks(message: str) -> tuple[str, ...]:
     return baseline, f"Разница до цели {target} за то же окно — {metric_number(gap)} в среднем за день."
 
 
-def analyze_actual_funnel(text, requested):
+def analyze_actual_funnel(text, requested, *, named=False):
     # Observed costs and percentages round only once, at display precision.
     with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
-        return _analyze_actual_funnel(text, requested)
+        return _analyze_actual_funnel(text, requested, named=named)
 
 
-def _analyze_actual_funnel(text, requested):
-    period, values, currency = _values(text)
+def _analyze_actual_funnel(text, requested, *, named):
+    period, values, currency = _values(text, named=named)
     inconsistent = _inconsistent_stages(values)
     known = "; ".join(f"{_FIELDS[field]} — {metric_number(value)}" + (f" {currency}" if field == "spend" else "")
                       for field, value in values.items())

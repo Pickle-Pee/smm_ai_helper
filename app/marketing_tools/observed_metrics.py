@@ -422,6 +422,14 @@ def observed_metrics(message: str) -> ObservedMetrics | None:
         return _observed_metrics(message)
 
 
+def requested_precision(text):
+    precision = _PRECISION.search(text)
+    if precision:
+        token = precision[1].casefold().replace("ё", "е")
+        return int(token) if token.isdigit() else ("", "одного", "двух", "трех", "четырех").index(token)
+    return None
+
+
 def _observed_metrics(message):
     """Return None for the separate, whole-message forecasting grammar."""
     text = message.replace("\u00a0", " ").replace("\u202f", " ")
@@ -447,11 +455,7 @@ def _observed_metrics(message):
         _UNSAFE_BASIS.search(basis) and (_STAGE.search(text) or _RATIO.search(text))
     ):
         raise ObservationsNeeded("cohort_counts")
-    precision = _PRECISION.search(text)
-    places = None
-    if precision:
-        token = precision[1].casefold().replace("ё", "е")
-        places = int(token) if token.isdigit() else ("", "одного", "двух", "трех", "четырех").index(token)
+    places = requested_precision(text)
     rows = []
     if conversion:
         locations = re.findall(r"\b(?:[вВ]|[иИ]з|[Ii]n|[Ff]rom)\s+([А-ЯЁA-Z]\w+)", text)

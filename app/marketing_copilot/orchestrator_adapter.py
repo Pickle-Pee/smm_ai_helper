@@ -11,6 +11,7 @@ from app.marketing_orchestrator.strategy import (
     explicitly_requests_lead_definition, parse_calendar_weeks,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks, dialogue_payment_report
+from app.marketing_tools.requested_funnel import requested_cohorts, strategy_report
 from app.marketing_tools.business_quantity import quoted_prices
 from app.marketing_tools.strategy_resources import strategy_resource_limits
 
@@ -54,8 +55,20 @@ def _copy_requirements(message):
             source="Output shape and exact text requested by the user", module_relevance=frozenset({ModuleId.CREATOR})),)
 
 
-def explicit_calendar_weeks(intent):
+_PLAN_WEEKS = re.compile(
+    r"(?:^|[.!?]\s+)(?:построй|составь|подготовь|дай)(?:те)?\s+"
+    r"план(?:\s+(?:запуска|продвижения|публикаций))?\s+на\s+"
+    r"(\w+\s+недел(?:ю|и|ь))(?=[.!?]|$)", re.I,
+)
+
+
+def explicit_calendar_weeks(intent, message=""):
     """Match the quoted horizon to the semantic deliverable, not the goal or baseline."""
+    if intent.calendar_horizon is None:
+        # A complete request sentence can survive a missing provider slot.
+        # Never borrow a duration from a product, budget, goal or past period.
+        phrases = _PLAN_WEEKS.findall(message.strip().partition("\n")[0])
+        return parse_calendar_weeks(phrases[0]) if len(phrases) == 1 else None
     weeks = parse_calendar_weeks(intent.calendar_horizon)
     if weeks is None or weeks == parse_calendar_weeks(intent.requested_output):
         return weeks
@@ -138,11 +151,15 @@ class OrchestratorAdapter:
         funnel_report = ()
         if strategy:
             funnel_report = comparable_weekday_checks(message)
-            if intent.funnel_metrics:
+            cohorts = requested_cohorts(message)
+            if cohorts is not None:
+                funnel_report += strategy_report(cohorts)
+                intent = intent.model_copy(update={"actual_funnel": cohorts[0].source if len(cohorts) == 1 else None})
+            elif intent.funnel_metrics:
                 funnel_report += tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))
             elif not funnel_report:
                 funnel_report = dialogue_payment_report(message)
-        weeks = explicit_calendar_weeks(intent) if strategy else None
+        weeks = explicit_calendar_weeks(intent, message) if strategy else None
         limits = ()
         requirements = ()
         schedule = ()
