@@ -180,18 +180,24 @@ def context_packet(case, turns, feedback, question, *, reported_inputs=None, pri
         source = {**packet, "current_question": turn.question, "feedback": reports[:count]}
         paragraphs = turn.answer.paragraphs
         prior = {"user": turn.question}
-        proposal = prior_proposal(turn.question, paragraphs)
-        if proposal:
-            prior["proposal"] = proposal[0]
-        recalculated = revised_allocation(source)
-        checked = set(recalculated[1]) if recalculated and paragraphs == recalculated[1] else set()
-        if proposal:
-            checked.add(proposal[1])
+        checked = set()
         if reported_inputs is not None:
             # Attributed structured quotes are not substrings of the original
             # input. Rebuild them from authorized records, never model claims.
-            records = mentor_structured.evidence_catalog(source, quantity_check=structured_quantity_check)
+            records, _ = prepare_evidence(source, RequestedReplyFormat.from_text(turn.question),
+                                          quantity_check=structured_quantity_check)
+            legacy = mentor_structured.evidence_catalog(source, quantity_check=structured_quantity_check)
+            checked.update(record.render() for record in legacy.values())
             checked.update(record.render() for record in records.values())
+        # Exact server-rendered quotes describe inputs, not competing allocations.
+        proposal = prior_proposal(turn.question, [line for line in paragraphs if line not in checked])
+        if proposal:
+            prior["proposal"] = proposal[0]
+        recalculated = revised_allocation(source)
+        if recalculated and paragraphs == recalculated[1]:
+            checked.update(recalculated[1])
+        if proposal:
+            checked.add(proposal[1])
         safe = []
         available = 2000
         for line in paragraphs:

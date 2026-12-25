@@ -129,6 +129,14 @@ def test_revalidate_attributed_quote_and_keep_complete_paragraphs():
     assert "999" not in str(packet)
 
 
+def test_only_authenticated_quotes_are_excluded_from_allocation_ambiguity():
+    packet = context_packet(CASE, [], [], BUDGET, reported_inputs=[])
+    quote = next(iter(evidence_catalog(packet, quantity_check=structured_quantity_check).values())).render()
+    split = "Рекомендую 30 000 ₽ и 20 000 ₽."
+    assert ask(HALF, [turn(BUDGET, split, quote)]).focus == "resources"
+    assert ask(HALF, [turn(BUDGET, split, quote.replace("50", "90"))]).focus == "verification"
+
+
 def test_legacy_amounts_are_recomputed_including_kopecks():
     prior = turn("Бюджет 50 000 ₽.", "Рекомендую 30 001 и 19 999 ₽.")
     result = ask(HALF, [prior])
@@ -170,6 +178,7 @@ def test_budget_proposal_roundtrip_in_disposable_database(mvp_database, monkeypa
             await remove_actor(mvp_database, actor)
 
     asyncio.run(exercise())
+
 
 def test_later_numbers_do_not_retroactively_authorize_old_claims():
     prior = turn("Какое ограничение?", "Сорок.", "Выездов 45.", RATIONALE)
