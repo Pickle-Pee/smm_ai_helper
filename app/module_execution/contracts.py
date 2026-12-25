@@ -13,6 +13,7 @@ from app.module_registry import ModuleId
 from .errors import ModuleCompatibilityError, ModuleExecutionContractError
 
 MODULE_EXECUTION_CONTRACT_VERSION = "module_executor.v1"
+POSITIONING_REVIEW_CONTRACT = "scoped_verdicts.v6"
 _ID = re.compile(r"[a-z0-9][a-z0-9._:-]{0,127}", re.ASCII)
 
 

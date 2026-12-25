@@ -39,7 +39,7 @@ from tests.test_web_session_http import ORIGIN, client, configured
 @pytest.mark.parametrize("kind", [
     "direct", "local_after_pause", "module_rejection", "graph", "ambiguous", "continuation", "remove_pending", "dialogue", "rejected", "provider_invalid",
     "authenticated_dialogue", "live_graph", "graph_revoke_after_answer", "graph_revoke_after_timeout",
-    "queue_resume", "queue_cancel", "queue_budget", "queue_paused", "graph_timeout", "graph_bad_output", "graph_reserved",
+    "queue_resume", "queue_cancel", "queue_budget", "queue_paused", "graph_timeout", "graph_bad_output", "graph_reserved", "graph_disconnect",
 ])
 def test_workspace_execution_replay_and_isolation(mvp_database, configured, monkeypatch, kind, tmp_path, request):
     if kind.startswith("queue_") or kind == "authenticated_dialogue":
@@ -56,7 +56,7 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
     monkeypatch.setattr(settings, "WEB_WORKSPACE_ENABLED", True)
     monkeypatch.setattr(settings, "COPILOT_EXPERIMENTS_ENABLED", False)
     revoke_after_call = kind in {"graph_revoke_after_answer", "graph_revoke_after_timeout"}
-    wire_failure = kind in {"graph_timeout", "graph_bad_output", "graph_reserved"}
+    wire_failure = kind in {"graph_timeout", "graph_bad_output", "graph_reserved", "graph_disconnect"}
     graph_case = kind in {"graph", "live_graph"} or revoke_after_call or wire_failure
     live = kind == "live_graph"
     if live:
@@ -92,7 +92,9 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
         modules = FakeModel() if kind == "continuation" else StrategyModel(use_parents=True)
         if wire_failure:
             from app.orchestration_runtime.model_adapter import production_model_call
-            from tests.mock_provider import isolate_wire_test
+            from app.llm import monetary_guard, spend_journal as journal
+            from app.models import ProviderSpendBudget, ProviderSpendReservation
+            from tests.test_provider_spend_postgresql import set_envelope
 
             modules = production_model_call
             sends = []
@@ -100,12 +102,48 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
             async def adapter(self, request):
                 assert request.method == "POST"
                 sends.append(1)
+                if kind == "graph_disconnect":
+                    raise httpx.ReadError("PRIVATE", request=request)
                 if kind != "graph_bad_output":
                     raise httpx.ReadTimeout("PRIVATE", request=request)
                 return httpx.Response(200, json={"status": "completed", "output_text": "{}",
                                                  "usage": {"input_tokens": 23, "output_tokens": 19}})
 
-            isolate_wire_test(monkeypatch)
+            # Keep both real accounting paths active across the intercepted POST.
+            model = settings.DEFAULT_TEXT_MODEL_HARD
+            monkeypatch.setattr(monetary_guard, "AsyncSessionLocal", mvp_database)
+            monkeypatch.setattr(settings, "PROVIDER_SPEND_GUARD_ENABLED", True)
+            monkeypatch.setattr(settings, "PROVIDER_TEXT_RATES_MICROUSD_PER_MILLION",
+                                {model: (1_000_000, 1_000_000)})
+            limit = [1, 0, 1_000_000]
+            stages = {f"module.{name}": ["text", model, 1, limit[2]]
+                      for name in ("POSITIONING", "COMPETITOR_ANALYSIS", "MARKET_ANALYSIS")}
+            authority = journal.provision(tmp_path / "wire", {
+                "series": journal.digest(kind), "pricing": journal.pricing(), "total": limit,
+                "policies": {"workspace": {"limit": limit, "stages": stages}},
+            })
+            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PATH", authority.path)
+            monkeypatch.setattr(settings, "PROVIDER_JOURNAL_PIN", authority.pin)
+            monkeypatch.setattr(settings, "PROVIDER_RECOVERY_EPOCH", 1)
+            await set_envelope(mvp_database, limit[2])
+
+            async def accounting():
+                entries = journal.inspect(authority)
+                async with mvp_database() as db:
+                    budget = await db.get(ProviderSpendBudget, 1)
+                    reservation, = (await db.scalars(select(ProviderSpendReservation))).all()
+                    entry, = entries.values()
+                    assert UUID(entry["call"]) == reservation.call_id
+                    if kind == "graph_bad_output":
+                        assert entry["state"] == "confirmed"
+                        assert budget.charged_microusd == reservation.charged_microusd == 42
+                        assert budget.held_microusd == 0
+                    else:
+                        assert entry["state"] == "unknown"
+                        assert reservation.charged_microusd is None and budget.charged_microusd == 0
+                        assert budget.held_microusd == reservation.max_microusd > 0
+                    return entries, budget.held_microusd, budget.charged_microusd, budget.blocked
+
             monkeypatch.setattr(settings, "RESPONSES_WORKFLOW_GOVERNANCE_ENABLED", True)
             monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", adapter)
         mentor_model = AsyncMock(return_value=json.dumps({
@@ -646,9 +684,13 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             assert run.status == "failed"
                             call, = run.input_json["responses_retry"]["calls"]
                             assert call["outcome"] == {
-                                "graph_reserved": "reserved", "graph_timeout": "unknown", "graph_bad_output": "success",
+                                "graph_disconnect": "unknown", "graph_reserved": "reserved",
+                                "graph_timeout": "unknown", "graph_bad_output": "success",
                             }[kind]
-                        for response in (await second_device.get(key_path), await owner.post(path, json=payload)):
+                        before = await accounting()
+                        app.state.copilot_api = composition()
+                        for response in await asyncio.gather(second_device.get(key_path), owner.get(key_path),
+                                                             owner.post(path, json=payload)):
                             result = response.json()
                             assert result["state"] == ("ambiguous" if uncertain else "failed")
                             assert result["next_action"] == "none"
@@ -656,6 +698,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                             assert (result["assistant_message"] is None) == uncertain
                             assert "PRIVATE" not in response.text
                         assert (await owner.get(result_path)).status_code == (410 if uncertain else 200)
+                        assert (await second_device.get(result_path)).status_code == (410 if uncertain else 200)
+                        assert before == await accounting()
                         assert len(sends) == interpreter.await_count == 1
                         return
                     assert modules.calls
@@ -842,6 +886,8 @@ def test_workspace_execution_replay_and_isolation(mvp_database, configured, monk
                     saved = await owner.get(mentor)
                     assert saved.status_code == 200 and saved.json()["can_ask"] is False
         finally:
+            if wire_failure:
+                await set_envelope(mvp_database, 0)
             await redis.client.delete(redis.key)
             await redis.close()
             async with mvp_database.begin() as db:

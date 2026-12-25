@@ -29,8 +29,7 @@ def atom(span_id="whole", unit_id="free", verdict="CLEAR", ids=(), *, category=N
 
 def unit_claims(output, *, ids=()):
     if output["units"]:
-        return [atom(unit["span_id"], identity, ids=unit["evidence_ids"])
-                for identity, unit in output["units"].items()]
+        return {key: [{"verdict": "CLEAR", "support_ids": list(ids)}] for key in output["units"]}
     return [atom(ids=ids)]
 
 
@@ -119,9 +118,9 @@ def test_overlapping_atoms_can_assess_two_facts_within_a_sentence():
     text = "Materials are included and collection happens later."
 
     def multiple(report, data):
-        report["reviews"]["offer"]["claims"] = [
-            atom(category="product", kind="fact", status="SUPPORTED", ids=("evd_product",)),
-            atom(category="fulfillment", kind="fact", status="UNSUPPORTED"),
+        report["reviews"]["offer"]["claims"]["whole"] = [
+            {"verdict": "CLEAR", "support_ids": ["evd_product"]},
+            {"verdict": "UNSUPPORTED", "support_ids": []},
         ]
 
     decision, _ = audit([statement(text)], {"evd_product": source(text)}, multiple)
@@ -132,13 +131,13 @@ def test_overlapping_atoms_can_assess_two_facts_within_a_sentence():
                                      "status": "UNSUPPORTED", "reason": "review_rejected"}]
 
 
-def test_separate_atomic_anchors_of_a_complete_source_sentence_are_supported():
+def test_multiple_facts_can_share_a_complete_source_sentence():
     text = "Participants complete practical exercises and receive written feedback."
 
     def separate(report, data):
-        report["reviews"]["offer"]["claims"] = [
-            atom("clause_0", category="product", kind="fact", status="SUPPORTED", ids=("evd_product",)),
-            atom("clause_4", category="product", kind="fact", status="SUPPORTED", ids=("evd_product",)),
+        report["reviews"]["offer"]["claims"]["whole"] = [
+            {"verdict": "CLEAR", "support_ids": ["evd_product"]},
+            {"verdict": "CLEAR", "support_ids": ["evd_product"]},
         ]
 
     decision, _ = audit([statement(text)], {"evd_product": source(text)}, separate)
@@ -178,7 +177,7 @@ def test_numeric_offsets_are_not_part_of_the_public_auditor_contract():
     claim_schema = captured["schema"]["properties"]["reviews"]["properties"]["offer"]["properties"]["claims"]["items"]
     assert "span_id" in claim_schema["properties"]
     assert "start_token" not in claim_schema["properties"] and "end_token" not in claim_schema["properties"]
-    assert decision["contract"] == "scoped_verdicts.v5"
+    assert decision["contract"] == "scoped_verdicts.v6"
     assert decision["status"] == "verified"
 
 
@@ -249,7 +248,7 @@ def test_server_resolves_the_entire_eligible_source_without_auditor_quotations()
     decision, captured = audit([statement(text)], {"evd_product": source(text)}, supported)
     assert decision["status"] == "verified"
     assert decision["reviews"][0]["claims"][0]["support"] == [{"evidence_id": "evd_product", "quote": text}]
-    sent_atom = captured["report"]["reviews"]["offer"]["claims"][0]
+    sent_atom = captured["report"]["reviews"]["offer"]["claims"]["whole"][0]
     assert "span" not in sent_atom and "quote" not in sent_atom
 
 
@@ -324,10 +323,8 @@ def test_exact_factual_competitor_parent_is_available_only_when_cited():
     row["parent_claim_ids"] = [claim.claim_id]
 
     def parent_support(report, data):
-        report["reviews"]["points_of_parity"]["claims"] = [atom(
-            category="competitor", kind="fact",
-            status="SUPPORTED", ids=(claim.claim_id,),
-        )]
+        report["reviews"]["points_of_parity"]["claims"] = unit_claims(
+            data["outputs"]["points_of_parity"], ids=(claim.claim_id,))
 
     decision, _ = audit([row], evidence, parent_support)
     assert decision["status"] == "verified"
@@ -389,20 +386,17 @@ OWNER_TERMS = {
 
 
 @pytest.mark.parametrize("case", OWNER_TERMS)
-def test_owner_source_is_audited_as_complete_free_atoms_without_wording_specific_units(case):
+def test_owner_source_is_audited_without_wording_specific_units(case):
     text = OWNER_TERMS[case]
 
-    def cite(report, data):
-        report["reviews"]["offer"]["claims"] = [atom(ids=("evd_product",))]
-
-    decision, captured = audit([statement(text)], {"evd_product": source(text)}, cite)
+    decision, captured = audit([statement(text)], {"evd_product": source(text)}, supported)
     view = captured["data"]["outputs"]["offer"]
     claim_schema = captured["schema"]["properties"]["reviews"]["properties"]["offer"]["properties"]["claims"]
-    assert view["units"] == {} and view["evidence"]["evd_product"]["known_facts"] == []
+    assert "".join(view["units"].values()) == text and view["evidence"]["evd_product"]["known_facts"] == []
     assert view["spans"]["whole"] == text
-    assert claim_schema["items"]["properties"]["unit_id"]["enum"] == ["free"]
+    assert claim_schema["required"] == list(view["units"])
     assert decision["status"] == "verified"
-    assert decision["source_unit_coverage"]["offer"] == []
+    assert decision["source_unit_coverage"]["offer"] == list(view["units"])
 
 
 @pytest.mark.parametrize("change", ["foreign_source", "unknown_unit", "unknown_anchor"])
@@ -410,7 +404,7 @@ def test_free_atoms_cannot_cite_foreign_sources_or_invent_units_and_anchors(chan
     text = OWNER_TERMS["ceramics"]
 
     def mutate(report, data):
-        claim = report["reviews"]["offer"]["claims"][0]
+        claim = report["reviews"]["offer"]["claims"]["sentence_0"][0]
         if change == "foreign_source":
             claim["support_ids"] = ["evd_foreign"]
         elif change == "unknown_unit":

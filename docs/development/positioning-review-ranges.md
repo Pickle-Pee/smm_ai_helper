@@ -1,4 +1,4 @@
-# POSITIONING independent review: scoped_verdicts.v5
+# POSITIONING independent review: scoped_verdicts.v6
 
 The immutable canonical draft remains server-owned. The verifier receives
 closed server span IDs for each output. Their text and internal token ranges are
@@ -10,17 +10,27 @@ or UTF-16/byte offsets are used. The server resolves IDs into original text.
 Reports are keyed by exactly the requested output names. Each output has its
 own closed source-ID enum, limited to its existing citations and available
 authorized sources. Complete source quotations are resolved by the server.
-Anchors can overlap: several atomic propositions can occupy one sentence and
-share an anchor. Sentence/clause segmentation is a selection aid, never proof
-of atomic decomposition. The auditor still must identify all factual premises.
-The union of ranges must cover every token. `atoms_complete` is a separate
-semantic judgment; token coverage cannot prove extraction recall. The superseded
-v2 numeric-range interface produced three end-boundary coverage failures on a
-sixteen-output positive live sample. v3 removes numeric range calculation from
-the model. Exact authorized prospective proposals do not depend on a correct
-auditor category label; labels cannot make an unauthorized proposal eligible.
+For exact authorized proposals and verbatim eligible sources the server
+partitions each output into consecutive sentence spans. The key is local to
+the output and the fingerprint. The entire text stays available as context.
+A single sentence, an existing whole-only strategy or more than six sentences
+uses one required whole unit. The cap bounds repeated citations and checkpoint
+size without truncating the draft. A long owner source repeated in offer and
+RTB could otherwise exceed the 1 MiB checkpoint with 64 separate citations.
 
-The v5 wire has only span_id, unit_id, verdict and support_ids per claim.
+In this mode claims is a closed object keyed by every unit. Each key requires
+a nonempty array of model judgments containing verdict and support_ids.
+Separate premises may occupy the same range. One negative verdict suffices
+to veto publication. The existing single-verdict limit for whole-only strategies
+and the overall 64 judgments per output limit still apply. The schema uses
+one shared definition per output to keep evidence lists scoped and bounded.
+
+Free prose keeps the array of span_id, unit_id free, verdict and support_ids.
+It may mix exact facts and independent proposals requiring different proof
+boundaries. Overlaps are legitimate for shared premises. Both paths use the
+same independent range, evidence and condition checks. The union must cover
+every token. Token coverage alone cannot establish semantic completeness.
+
 CLEAR is advisory: server-owned source roles and exact source/proposal contracts
 still determine eligibility. The auditor cannot set kind/category/proof status.
 Negative verdicts always survive server mapping. Original producer kind is a
@@ -40,16 +50,20 @@ saved v4 course with seven UNVERIFIABLE verdicts remains rejected. Its report di
 not include reasons, so confusing untested value with factual uncertainty is an
 inference from independently reviewed content, not known model rationale.
 
-Owner sources are not decomposed by recognizing particular wording. The former
-source_fact_units() plan matched only the two acceptance texts (photography
-course, ceramics masterclass); real Telegram inputs never reached it, so it was
-removed (positioning-domain-generalization-design.md). Every output, including a
-verbatim offer/RTB source, is audited as free atoms over the complete text: the
-auditor must extract every material premise and report `atoms_complete`. The
-`units` and `known_facts` fields stay in the v5 wire as empty values, so the
-auditor input and `source_unit_coverage` keep their shape. Full token coverage
-still does not prove semantic completeness.
+The server assigns text boundaries only. The auditor identifies every material
+premise and judges atoms_complete and output_fulfilled. No domain-specific
+phrases are used to infer facts. A missing required unit blocks the report
+with claim_text_coverage. Missing evidence, duplicate keys and malformed
+reports cannot be repaired by assigning CLEAR.
 
+Before changing or rolling back workers, drain in-flight reviews on the
+originating revision. The operation and one-call reservation remain
+positioning_verification.v1. A v5 verification response cannot satisfy a v6
+request. The full request fingerprint fences replay, including after a
+restart between verification and publication. A mismatch stops the attempt
+without another provider POST. Reconcile such work on the original revision
+before cutover. Existing terminal decisions and published artifacts are
+unchanged. No migration or public API change is required.
 
 APPROVE cannot authorize arbitrary free prose by labeling it HYPOTHESIS.
 Facts require the complete exact assertion from an eligible cited source;

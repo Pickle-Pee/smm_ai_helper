@@ -2,7 +2,7 @@
 from app.module_registry import ModuleId
 from app.prompts.expert_core import EXPERT_CORE_VERSION
 
-from ..contracts import MODULE_EXECUTION_CONTRACT_VERSION
+from ..contracts import MODULE_EXECUTION_CONTRACT_VERSION, POSITIONING_REVIEW_CONTRACT
 from .common import ResultContractError, SemanticRule, StatementSemanticsError
 
 
@@ -52,5 +52,6 @@ def positioning_rejection(checkpoint):
                 rule = "output_unfulfilled"
             else:
                 rule = "incomplete_review"
-    return rejection("POSITIONING", "review", "claim_review", rule, "scoped_verdicts.v5",
+    contract = "scoped_verdicts.v5" if decision.get("contract") == "scoped_verdicts.v5" else POSITIONING_REVIEW_CONTRACT
+    return rejection("POSITIONING", "review", "claim_review", rule, contract,
                      response=True if "verification" in checkpoint else None, prompt=None)
