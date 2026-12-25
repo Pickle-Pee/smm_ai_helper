@@ -48,6 +48,16 @@ _PLACEHOLDER = re.compile(
     r"no\s+(?:data|information)|to\s+be\s+(?:confirmed|defined)|define\s+later)\b",
     re.IGNORECASE,
 )
+_PERIOD_UNIT = r"(?:неделя|месяц|день|квартал|week|month|day|quarter)"
+_PERIOD_NUMBER = (
+    r"(?:\d+|(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат)"
+    r"(?:ая|ья|ый|ой|ий)|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)"
+)
+_PERIOD_HEADING = re.compile(
+    rf"(?:^|[;\n])\s*(?:{_PERIOD_UNIT}\s+{_PERIOD_NUMBER}|{_PERIOD_NUMBER}\s+{_PERIOD_UNIT})\b",
+    re.IGNORECASE,
+)
 _WEEKLY_MEASUREMENT = re.compile(r"(?:[.!?]\s+|;\s+)(?:Измерение|Measure)\s*[—–:]\s*(.+)", re.IGNORECASE)
 
 
@@ -319,6 +329,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                 data["calendar_requirement"] = (
                     f"Supply exactly {layout.rows} roadmap items. {rule} The server adds labels. "
                     "Cover the full time span, within available resources. Do not write dates or period numbers.")
+            data["calendar_requirement"] += (
+                " Leave period headings and numbering out of both the roadmap summary and its actions.")
         if self._support_selection_wire:
             evidence = tuple(evidence)
             aliases = support_selection_catalog((e.record.evidence_id for e in evidence), parents)
@@ -442,6 +454,8 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
                     _validate_entries(statement.items, max(segments or 0, hypotheses or 0))
             if statement.output_name == "roadmap":
                 layout = calendar_layout(request.context_packet)
+                if layout and any(_PERIOD_HEADING.search(line) for line in (statement.text, *statement.items)):
+                    raise ValueError("Period headings belong to the server calendar")
                 if layout and layout.detail == "daily":
                     if len(statement.items) != rows:
                         raise ValueError("Missing daily work blocks")

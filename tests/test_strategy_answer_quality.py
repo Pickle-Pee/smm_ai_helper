@@ -18,7 +18,7 @@ PERIOD = "Составь план на две недели по неделям."
 ACTIONS = ["Разметить форму записи", "Опубликовать приглашение", "Проверить качество обращений"]
 
 
-def generate(task, items, *, priorities=None):
+def generate(task, items, *, priorities=None, summary=None):
     node = compile_request(task)
     req = ModuleExecutionRequest(execution_id="offline", module_id=node.module_id, objective=node.objective,
         expected_outputs=node.expected_outputs, context_packet=node.context_packet)
@@ -28,6 +28,8 @@ def generate(task, items, *, priorities=None):
         for row in raw["outputs"]:
             if row["output_name"] == "roadmap":
                 row["items"] = items
+                if summary:
+                    row["text"] = summary
             if row["output_name"] == "strategic_priorities" and priorities:
                 row["items"] = priorities
 
@@ -235,3 +237,18 @@ def test_monthly_actions_fit_legacy_nonweekly_strategy(months):
     assert len(legacy.roadmap.items) <= 3
     assert "\n".join(legacy.roadmap.items).splitlines() == [
         f"Месяц {i}. {item}" for i, item in enumerate(actions[:months], 1)]
+
+
+@pytest.mark.parametrize("heading", ["Неделя первая — ", "Вторая неделя. ", "Week one: ", "Месяц четвёртый — "])
+@pytest.mark.parametrize("in_summary", [True, False])
+def test_server_calendar_disallows_competing_model_labels(heading, in_summary):
+    items = list(ACTIONS)
+    if not in_summary:
+        items[1] = heading + items[1]
+    with pytest.raises(ExecutorOutputError):
+        generate("Разработай стратегию продвижения моего бренда на 3 месяца.", items,
+                 summary=heading + "Зафиксировать долю визитов." if in_summary else None)
+
+
+def test_monthly_actions_can_include_weekly_checks():
+    generate("План на три месяца.", [*ACTIONS[:2], "Сверять оплаты каждую неделю"])
