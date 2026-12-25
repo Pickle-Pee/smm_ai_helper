@@ -18,7 +18,7 @@ PERIOD = "Составь план на две недели по неделям."
 ACTIONS = ["Разметить форму записи", "Опубликовать приглашение", "Проверить качество обращений"]
 
 
-def generate(task, items, *, priorities=None, summary=None):
+def generate(task, items, *, priorities=None, summary=None, channels=None):
     node = compile_request(task)
     req = ModuleExecutionRequest(execution_id="offline", module_id=node.module_id, objective=node.objective,
         expected_outputs=node.expected_outputs, context_packet=node.context_packet)
@@ -30,6 +30,8 @@ def generate(task, items, *, priorities=None, summary=None):
                 row["items"] = items
                 if summary:
                     row["text"] = summary
+            if row["output_name"] == "resource_priorities" and channels:
+                row["items"] = channels
             if row["output_name"] == "strategic_priorities" and priorities:
                 row["items"] = priorities
 
@@ -255,3 +257,32 @@ def test_server_calendar_disallows_competing_model_labels(heading, in_summary):
 
 def test_monthly_actions_can_include_weekly_checks():
     generate("План на три месяца.", [*ACTIONS[:2], "Сверять оплаты каждую неделю"])
+
+
+@pytest.mark.parametrize("task", [
+    "Составь двухканальную стратегию на 4 недели, рассчитай ступени базовой воронки.",
+    "Предложи отдельные сообщения для двух аудиторий и экономный пилот двух каналов.",
+    "Подготовьте пилот для двух каналов.",
+])
+def test_channel_count_survives_missing_strategy_evidence(task):
+    channels = ["Районный чат: опубликовать приглашение для родителей",
+                "Страница клуба: показать расписание занятий семьям"]
+    for incomplete in (channels[:1], channels[:1] * 2):
+        with pytest.raises(ExecutorOutputError):
+            generate(task, ACTIONS, channels=incomplete)
+    _, data = generate(task, ACTIONS, channels=channels)
+    assert data["requested_pilot_channel_count"] == 2
+
+
+@pytest.mark.parametrize("task,count", [
+    ("Предложи трёхканальную стратегию.", 3),
+    ("Составь план. История — пилот двух каналов.", None),
+    ("Не предлагай пилот двух каналов. Дай план.", None),
+    ("Предложи оценку прошлого пилота двух каналов.", None),
+    ("Дай план и сравни два канала.", None),
+    ("Составь план без пилота двух каналов.", None),
+])
+def test_only_requested_channels_are_counted(task, count):
+    from app.marketing_orchestrator.strategy import strategy_operating_schedule
+    terms = strategy_operating_schedule(compile_request(task).context_packet)
+    assert (terms.pilot_channels if terms else None) == count

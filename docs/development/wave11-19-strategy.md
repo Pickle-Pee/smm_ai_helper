@@ -21,6 +21,10 @@ with the reader for weekly plans. The old reader can open stage captions and day
 the same payload schema. Drain active work before downgrade so a prior worker never generates
 against an unfamiliar layout. Do not retry an uncertain provider dispatch. No data backfill.
 
+When the interpreter omits the count for a directly requested two- or three-channel plan
+or pilot, the existing channel contract checks distinct named resource priorities.
+This does not authorize spending or imply any budget allocation.
+
 Segments and hypotheses use distinct strategic priority entries. When both are requested, pair
 them in order with a spaced slash until the smaller set is exhausted. Creator receives a scoped
 copy request. Historical observations in visual briefs retain the source and its qualifiers.

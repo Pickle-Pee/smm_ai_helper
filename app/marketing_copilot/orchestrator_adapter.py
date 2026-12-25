@@ -7,14 +7,14 @@ from app.marketing_orchestrator import (
 )
 from app.module_registry import ModuleId
 from app.marketing_orchestrator.strategy import (
-    explicit_audience_message_count, explicit_audience_segment_count, explicit_creator_deliverables, explicit_hypothesis_count,
+    explicit_audience_message_count, explicit_audience_segment_count, explicit_channel_count, explicit_creator_deliverables, explicit_hypothesis_count,
     explicitly_requests_lead_definition, parse_calendar_weeks, public_copy_task, requested_measurement_clause,
 )
 from app.marketing_tools.actual_funnel import analyze_actual_funnel, comparable_weekday_checks, dialogue_payment_report
 from app.marketing_tools.requested_funnel import requested_cohorts, strategy_report
 from app.marketing_tools.business_quantity import quoted_prices
 from app.marketing_tools.calendar_plan import resolve_calendar
-from app.marketing_tools.strategy_resources import strategy_resource_limits
+from app.marketing_tools.strategy_resources import StrategyScheduleTerms, strategy_resource_limits
 
 from .channel_scope import explicit_channel_scope
 from .contracts import CopilotContractError, ExecutionDecision, ExecutionMode
@@ -194,6 +194,12 @@ class OrchestratorAdapter:
         elif strategy:
             limits = strategy_resource_limits(message, calendar_weeks=weeks, actual_funnel=intent.actual_funnel)
         if strategy:
+            if count := explicit_channel_count(message):
+                terms = StrategyScheduleTerms(*schedule)
+                if terms.pilot_channels is None:
+                    schedule = astuple(replace(terms, pilot_channels=count))
+                    if "channel_pilot" not in requirements:
+                        requirements = (*requirements, "channel_pilot")
             reported = _brief_limits(context, message, limits)
             if reported != limits and "resources" not in requirements:
                 requirements = ("resources", *requirements)
