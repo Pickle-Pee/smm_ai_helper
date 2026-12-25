@@ -125,8 +125,8 @@ def creator_brief_presentation(result):
     return dto.Post(headline="Текстовый бриф", body=brief, cta="", limitations=limitations(result, wire))
 
 
-def module_presentation(result, *, message="", calendar_weeks=None, funnel_report=(), resource_report=(), operating_schedule=None):
-    schema = CalendarStrategyOutput if calendar_weeks is not None else SCHEMAS[result.module_id]
+def module_presentation(result, *, message="", calendar_weeks=None, calendar_layout=None, funnel_report=(), resource_report=(), operating_schedule=None):
+    schema = CalendarStrategyOutput if calendar_layout or calendar_weeks is not None else SCHEMAS[result.module_id]
     wire = schema.model_validate(plain(result.payload))
     limits = limitations(result, wire)
     if result.module_id is ModuleId.CREATOR:
@@ -168,7 +168,13 @@ def module_presentation(result, *, message="", calendar_weeks=None, funnel_repor
         for statement in wire.outputs:
             name = statement.output_name.rstrip(".")
             items = statement.items
-            if name == "roadmap" and calendar_weeks is not None:
+            if name == "roadmap" and calendar_layout:
+                if calendar_layout.unit == "week" and calendar_layout.detail == "weekly":
+                    items = calendar_layout.labels()
+                    items = [f"{label}. {action}" for label, action in zip(items, statement.items, strict=True)]
+                if weekly_time:
+                    items = [f"{item}\nВ неделю. {weekly_time}" for item in items]
+            elif name == "roadmap" and calendar_weeks is not None:
                 items = [f"Неделя {week}. {action}" for week, action in enumerate(items, 1)]
                 if weekly_time:
                     items = [

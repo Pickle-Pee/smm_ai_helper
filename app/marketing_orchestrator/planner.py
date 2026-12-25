@@ -298,12 +298,13 @@ class MarketingOrchestratorPlanner:
                 i, module, SCENARIO, "Supply " + k), k in known) for i, k in enumerate(required))
             objective = self._objective_for(module, interpretation)
             if module is ModuleId.CREATOR:
+                copy = interpretation.public_copy_task or interpretation.requested_output
                 if interpretation.visual_brief is not None:
                     objective = f"Deliver the requested text-only visual brief: {interpretation.visual_brief}"
                     if interpretation.ready_post_requested or interpretation.post_variant_count or interpretation.audience_message_count:
-                        objective += f"\nAlso write the actual requested copy: {interpretation.requested_output}"
+                        objective += f"\nAlso write the actual requested copy: {copy}"
                 elif interpretation.audience_message_count is None:
-                    objective = f"Write the ready-to-publish post requested in: {interpretation.requested_output}"
+                    objective = f"Write the ready-to-publish post requested in: {copy}"
                 else:
                     objective = f"Write the requested separate audience messages: {interpretation.requested_output}"
             if module is ModuleId.VIRTUAL_CMO and (
@@ -477,7 +478,7 @@ class MarketingOrchestratorPlanner:
         for field in ("ready_post_requested", "calendar_weeks", "funnel_report", "qualified_lead_definition_requested",
                       "audience_message_count", "forward_requested_deliverables", "resource_limits",
                       "strategy_requirements", "strategy_schedule", "post_variant_count", "visual_brief",
-                      "audience_segment_count"):
+                      "audience_segment_count", "public_copy_task", "hypothesis_count", "calendar_layout"):
             meaning.pop(field)
         payload = {
             "interpretation": meaning,

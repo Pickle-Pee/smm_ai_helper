@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from app.models import MarketingRun, User
 from app.marketing_orchestrator.strategy import (
-    requested_calendar_weeks, requested_visual_brief, strategy_funnel_report, strategy_operating_schedule,
+    calendar_layout, requested_calendar_weeks, requested_visual_brief, strategy_funnel_report, strategy_operating_schedule,
     strategy_resource_report,
 )
 from app.orchestration_runtime.contracts import WORKFLOW_TYPE
@@ -81,6 +81,7 @@ class GraphRunReader:
                     brief = requested_visual_brief(node.context_packet)
                     if brief is None or brief[1]:
                         presentations.append(module_presentation(result,
+                            calendar_layout=calendar_layout(node.context_packet),
                             calendar_weeks=requested_calendar_weeks(node.context_packet),
                             funnel_report=strategy_funnel_report(node.context_packet),
                             resource_report=strategy_resource_report(node.context_packet),

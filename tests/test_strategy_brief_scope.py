@@ -50,3 +50,23 @@ def test_full_report_keeps_computed_limits_and_only_whole_fields_that_fit():
     lines = _brief_limits(context, f"География: Тула\nЦель: {goal}", limits)
     assert lines[:3] == limits[:3] and lines[3].startswith(limits[3])
     assert len(lines[3]) <= 800 and "Тула" in lines[3] and "Весь бриф" not in lines[3]
+
+
+def test_budget_period_preserved_only_from_matching_current_economics():
+    from app.marketing_copilot.orchestrator_adapter import _brief_limits
+
+    budget = "35 000 ₽ на 6 недель."
+    history = "В прошлом месяце потратили 25 000 ₽."
+    context = ContextResolver().resolve(current_request=(entry("economics", f"{budget} {history}"),))
+    for value in (history, "35 000 ₽", "35 000 ₽ на 3 недели.", f"{budget}\nБюджет: {history}"):
+        assert not _brief_limits(context, f"Бюджет: {value}", ())
+    report = _brief_limits(context, f"Бюджет: {budget}\nИсходные метрики: {history}", ())
+    assert len(report) == 1 and budget in report[0] and history not in report[0]
+
+
+def test_currency_abbreviation_is_not_an_end_of_budget():
+    from app.marketing_copilot.orchestrator_adapter import _brief_limits
+
+    for value, rest in (("35 000 руб.", "на 6 недель."), ("35 тыс.", "рублей на месяц.")):
+        context = ContextResolver().resolve(current_request=(entry("economics", f"{value} {rest}"),))
+        assert not _brief_limits(context, f"Бюджет: {value}", ())

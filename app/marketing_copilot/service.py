@@ -27,7 +27,7 @@ from .application_contracts import (
     Clarification, CopilotExecutionResult, CopilotRequest, ResultKind, WorkflowStarted,
 )
 from .market_request import market_entries, market_request
-from .orchestrator_adapter import explicit_calendar_weeks
+from app.marketing_tools.calendar_plan import resolve_calendar, UnclearCalendar
 from .context_resolver import ContextEntry
 from .context_projection import InterpretedRequest, merge_projected_context, validate_interpreted_request
 from .contracts import CopilotContractError, ExecutionMode, IntentKind, ReasonCode
@@ -167,14 +167,17 @@ class MarketingCopilotService:
 
         strategy_evidence = None
         if decision.scenario_key == STRATEGY_SCENARIO:
+            try:
+                calendar = resolve_calendar(request.message)
+            except UnclearCalendar as exc:
+                return needs("strategy_resources_unclear", (("strategy_calendar_weeks",),), (str(exc),))
+            if calendar and calendar.weeks is not None and not 1 <= calendar.weeks <= 12:
+                return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
             if interpreted.strategy is not None:
                 strategy_evidence = interpreted.strategy.resolve(request.message, intent.actual_funnel)
                 if strategy_evidence.missing:
                     fields = tuple(f"strategy_{field}" for field in strategy_evidence.missing)
                     return needs("strategy_resources_unclear", (fields,), strategy_evidence.questions)
-            duration = explicit_calendar_weeks(decision.intent, request.message)
-            if duration is not None and not 1 <= duration <= 12:
-                return needs("invalid_calendar_horizon", (("calendar_horizon_1_to_12_weeks",),))
         try:
             interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
                                                         strategy_evidence=strategy_evidence)

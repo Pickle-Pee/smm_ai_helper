@@ -4,6 +4,7 @@ from dataclasses import replace
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+from app.marketing_tools.calendar_plan import Calendar
 from app.marketing_tools.strategy_resources import StrategyScheduleTerms
 from app.module_registry import ModuleId
 from .contracts import AuthorizedContextFact, PlanningInputKey, Sensitivity, STRATEGY_REQUIREMENT_KEYS
@@ -125,6 +126,8 @@ def normalize_competitors(values):
 
 
 EXPERIMENTS_DISABLED = "experiments_disabled"
+PRIORITY_COUNTS = "strategy_priority_counts"
+CALENDAR_LAYOUT = "strategy_calendar_layout"
 CALENDAR_WEEKS = "strategy_requested_calendar_weeks"
 FUNNEL_REPORT = "strategy_actual_funnel_report"
 RESOURCE_LIMITS = "strategy_resource_limits"
@@ -136,7 +139,7 @@ WEEKLY_MEASUREMENT_MISSING = "weekly_measurement_missing"
 AUDIENCE_MESSAGE_COUNT = "strategy_audience_message_count"
 POST_VARIANT_COUNT = "strategy_post_variant_count"
 VISUAL_BRIEF = "strategy_visual_brief"
-_STRATEGY_DELIVERABLE_KEYS = {CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, OPERATING_REQUIREMENTS,
+_STRATEGY_DELIVERABLE_KEYS = {PRIORITY_COUNTS, CALENDAR_LAYOUT, CALENDAR_WEEKS, FUNNEL_REPORT, RESOURCE_LIMITS, OPERATING_REQUIREMENTS,
                               OPERATING_SCHEDULE, LEAD_DEFINITION, AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, VISUAL_BRIEF}
 _WEEK_NUMBERS = {name: index for names in (
     "one two three four five six seven eight nine ten eleven twelve",
@@ -207,20 +210,87 @@ AUDIENCE_SEGMENTS_REQUEST = re.compile(
 )
 
 
+_HYPOTHESES = re.compile(
+    r"\b(?P<count>две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", re.I)
+
+
+_CHANNEL_CLAUSE = re.compile(
+    r"(?:^|[.!?;,\n]|\bи\b)\s*(?:составь|предложи|подготовь|разработай|дай|построй)(?:те)?\s+"
+    r"([^.!?;\n]{1,300})", re.I)
+_CHANNEL_REQUEST = re.compile(
+    r"(?:^|,\s*|\bи\s+)(?:экономный\s+|тестовый\s+)?"
+    r"(?:(?P<compound>двухканальн\w*|тр[её]хканальн\w*|[23][-‐‑]канальн\w*)\s+(?:стратегию|план|пилот)"
+    r"|(?:пилот\s+(?:(?:для|на)\s+)?|(?:стратегию|план)\s+(?:для|на)\s+)"
+    r"(?P<quantity>(?:двух|тр[её]х|два|три|[23])\s+канал(?:а|ов)))\b"
+    r"(?!\s+(?:уже\s+)?(?:был|заверш|закончил|прош[её]л|отмен|провалил))", re.I)
+
+
+def explicit_channel_count(message):
+    """Recover only a directly commissioned plan or pilot, never a comparison or historical count."""
+    from app.marketing_tools.business_quantity import parse_resource_quantity
+
+    counts = {
+        parse_resource_quantity("pilot_channels", match["compound"] or match["quantity"])
+        for clause in _CHANNEL_CLAUSE.finditer(message)
+        for match in _CHANNEL_REQUEST.finditer(clause[1])
+    }
+    return next(iter(counts)) if len(counts) == 1 else None
+
+
+def explicit_hypothesis_count(message):
+    return _requested_count(message, _HYPOTHESES)
+
+
 def explicit_audience_segment_count(message: str) -> int | None:
+    return _requested_count(message, AUDIENCE_SEGMENTS_REQUEST)
+
+
+def _requested_count(message, pattern):
     counts = {
         3 if match["count"].casefold() in {"три", "three", "3"} else 2
         for clause in _CREATOR_CLAUSE.finditer(message)
-        for match in AUDIENCE_SEGMENTS_REQUEST.finditer(clause[1])
+        for match in pattern.finditer(clause[1])
         if not re.search(r"\b(?:не|без|without|omit|skip)\s+(?:only\s+)?$", clause[1][:match.start()], re.I)
     }
     return next(iter(counts)) if len(counts) == 1 else None
 
 
+def _variant_requests(clause):
+    for match in _POST_VARIANT.finditer(clause):
+        before = clause[:match.start()].strip()
+        if not before or re.search(r"(?:,|\bи|\band)$", before, re.I):
+            yield match
+
+
+def public_copy_task(message):
+    """Keep the original writing clause and its conditions, including quoted punctuation."""
+    masked = re.sub(r'«[^»]*»|"[^"\n]*"|“[^”]*”', lambda m: "x" * len(m[0]), message)
+    tasks = []
+    for match in _CREATOR_CLAUSE.finditer(masked):
+        clause = match[1]
+        variant = next(_variant_requests(clause), None)
+        if not (variant or _INTRO_MESSAGE.match(clause) or re.match(
+                r"^(?:(?:одно|один|короткий|образовательный|готов\w*)\s+)*(?:объявление|пост|сообщение)\b", clause, re.I)):
+            continue
+        start = match.start(1) + (variant.start() if variant else 0)
+        tail = masked[start:].split("\n", 1)[0]
+        stop = re.search(r"\s+и\s+(?:проверь|оцени|объясни|определи|рассчитай|предложи как)\b|"
+                         r"[.!?]\s+(?!без\b|призыв\b|cta\b|не\b|используй\b|укажи\b|заверши\b)", tail, re.I)
+        end = start + (stop.start() if stop else len(tail))
+        if end - start <= 1000:
+            tasks.append(message[start:end].strip())
+    return tasks[0] if len(tasks) == 1 else None
+
+
+def requested_measurement_clause(message):
+    match = _WEEKLY_MEASUREMENT_REQUEST.search(message)
+    return match[0] if match else None
+
+
 def explicit_creator_deliverables(message):
     clauses = [match[1].strip() for match in _CREATOR_CLAUSE.finditer(message)]
     counts = {3 if match["count"].casefold() in {"три", "three", "3"} else 2
-              for clause in clauses for match in _POST_VARIANT.finditer(clause)}
+              for clause in clauses for match in _variant_requests(clause)}
     brief_requests = [clause for clause in clauses if _BRIEF_DELIVERABLE.search(clause)]
     return (any(_INTRO_MESSAGE.match(clause) for clause in clauses),
             next(iter(counts)) if len(counts) == 1 else None,
@@ -289,11 +359,48 @@ def parse_calendar_weeks(phrase):
 
 
 def requested_calendar_weeks(packet):
+    layout = calendar_layout(packet)
+    return layout.weeks if layout else _weekly_blocks(packet)
+
+
+def _weekly_blocks(packet):
     values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == CALENDAR_WEEKS]
     if not values:
         return None
     if len(values) != 1 or type(values[0]) is not int or not 1 <= values[0] <= 12:
         raise ValueError("invalid calendar requirement")
+    return values[0]
+
+
+def calendar_layout(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == CALENDAR_LAYOUT]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not tuple or len(values[0]) != 3:
+        raise ValueError("invalid calendar layout")
+    layout = Calendar(*values[0])
+    if (layout.unit not in ("week", "day", "month", "quarter") or type(layout.count) is not int
+            or not 1 <= layout.count <= 84 or layout.detail not in ("daily", "weekly", "stages")
+            or (layout.weeks is not None and layout.weeks > 12) or layout.weekly_blocks != _weekly_blocks(packet)
+            or (layout.unit == "month" and layout.count > 12)
+            or (layout.unit == "quarter" and layout.count != 1)
+            or (layout.unit in ("month", "quarter") and layout.detail != "stages")):
+        raise ValueError("inconsistent calendar layout")
+    return layout
+
+
+def roadmap_rows(packet):
+    layout = calendar_layout(packet)
+    return layout.rows if layout else _weekly_blocks(packet)
+
+
+def priority_counts(packet):
+    values = [f.value for f in (*packet.known_facts, *packet.relevant_project_context) if key(f) == PRIORITY_COUNTS]
+    if not values:
+        return (None, None)
+    if (len(values) != 1 or type(values[0]) is not tuple or len(values[0]) != 2 or not any(values[0])
+            or any(v is not None and (type(v) is not int or v not in (2, 3)) for v in values[0])):
+        raise ValueError("invalid strategy priority counts")
     return values[0]
 
 
@@ -369,8 +476,10 @@ def strategy_topology(nodes, edges, limitations=()):
     urls = []
     for node in nodes:
         facts = (*node.context_packet.known_facts, *node.context_packet.relevant_project_context)
+        if any(priority_counts(node.context_packet)) and node.module_id is not ModuleId.VIRTUAL_CMO:
+            raise ValueError("priority counts require Virtual CMO")
         calendar = requested_calendar_weeks(node.context_packet)
-        if calendar is not None and (node.module_id is not ModuleId.VIRTUAL_CMO or "roadmap" not in node.expected_outputs):
+        if (calendar_layout(node.context_packet) or calendar is not None) and (node.module_id is not ModuleId.VIRTUAL_CMO or "roadmap" not in node.expected_outputs):
             raise ValueError("calendar requirement needs a Virtual CMO roadmap")
         if requested_lead_definition(node.context_packet) and (
                 node.module_id is not ModuleId.VIRTUAL_CMO or "decision_triggers." not in node.expected_outputs):
@@ -422,8 +531,17 @@ def scoped_packet(planner, context, module, interpretation, *, competitor=None):
                      relevant_project_context=select(packet.relevant_project_context), evidence=(), upstream_findings=())
     facts = (*packet.relevant_project_context, *packet.known_facts)
     additions = []
-    if module is ModuleId.VIRTUAL_CMO and interpretation.calendar_weeks is not None:
-        additions.append(AuthorizedContextFact("strategy.roadmap.weeks", CALENDAR_WEEKS, interpretation.calendar_weeks,
+    counts = interpretation.audience_segment_count, interpretation.hypothesis_count
+    if module is ModuleId.VIRTUAL_CMO and any(counts):
+        additions.append(AuthorizedContextFact("strategy.priorities.counts", PRIORITY_COUNTS, counts,
+            source="explicitly requested segments and positioning hypotheses", module_relevance=frozenset({module})))
+    weeks = interpretation.calendar_weeks
+    if module is ModuleId.VIRTUAL_CMO and interpretation.calendar_layout:
+        weeks = Calendar(*interpretation.calendar_layout).weekly_blocks
+        additions.append(AuthorizedContextFact("strategy.roadmap.layout", CALENDAR_LAYOUT, interpretation.calendar_layout,
+            source="explicit campaign duration and requested detail", module_relevance=frozenset({module})))
+    if module is ModuleId.VIRTUAL_CMO and weeks is not None:
+        additions.append(AuthorizedContextFact("strategy.roadmap.weeks", CALENDAR_WEEKS, weeks,
             source="explicit calendar horizon in the request", module_relevance=frozenset({module})))
     if module is ModuleId.VIRTUAL_CMO and interpretation.qualified_lead_definition_requested:
         additions.append(AuthorizedContextFact("strategy.lead.definition", LEAD_DEFINITION, True,

@@ -78,12 +78,19 @@ class DaycareProvider:
             for name in data["expected_outputs"]]
         payload = dict(outputs=outputs, assumptions=[], limitations=[])
         grounded_output(payload, data)
-        if self.failure == "large_success":
+        if self.failure in ("large_success", "duplicate_roadmap"):
             # Nine material outputs with eight parents each, full qualitative
             # rationale, and repeated exact numeric leaves: larger than 4k tokens.
             for statement in outputs:
                 statement["text"] = "Проверить влияние форматов посещения на спрос без предположений о рентабельности. " * 12
-                statement["items"] *= 1 if statement["output_name"] == "main_growth_constraint" else 3
+                if statement["output_name"] == "roadmap" and self.failure == "large_success":
+                    statement["items"] = [
+                        "Разметить источники обращений и выбранные форматы посещения.",
+                        "Сопоставить затраты с подтверждёнными визитами по каждому источнику.",
+                        "Сократить расходы на форматы без подтверждённых визитов.",
+                    ]
+                elif statement["output_name"] != "main_growth_constraint":
+                    statement["items"] *= 3
                 statement["evidence_ids"] = list(outputs[0]["evidence_ids"])
                 statement["numeric_context"] = list(outputs[0]["numeric_context"])
         if self.failure in ("text", "items"):
@@ -113,7 +120,7 @@ class DaycareProvider:
         return httpx.Response(200, json={"status": "completed", "output_text": json.dumps(payload, ensure_ascii=False)})
 
 
-@pytest.mark.parametrize("failure", [None, "large_success", "text", "items", "combination", "experiment_text", "experiment_signal", "experiment_exhausted", "incomplete", "empty_incomplete", "exhausted_incomplete"])
+@pytest.mark.parametrize("failure", [None, "large_success", "duplicate_roadmap", "text", "items", "combination", "experiment_text", "experiment_signal", "experiment_exhausted", "incomplete", "empty_incomplete", "exhausted_incomplete"])
 def test_daycare_production_graph_numeric_grounding(mvp_database, monkeypatch, failure, caplog):
     provider = DaycareProvider(failure)
     install_transport(monkeypatch, provider)
@@ -143,12 +150,13 @@ def test_daycare_production_graph_numeric_grounding(mvp_database, monkeypatch, f
             cmo = next(j for j in jobs if j.workflow_step == "virtual_cmo")
             expected_calls = 2
             assert len(provider.calls) == expected_calls
-            if failure in ("text", "items", "combination", "exhausted_incomplete", "empty_incomplete", "incomplete"):
+            if failure in ("text", "items", "combination", "duplicate_roadmap", "exhausted_incomplete",
+                           "empty_incomplete", "incomplete"):
                 assert run.status == "failed"
                 assert cmo.status is JobStatus.FAILED
                 assert not any(a.step == "virtual_cmo" for a in artifacts)
                 assert not any(j.workflow_step == "experiments" for j in jobs)
-                if failure not in ("exhausted_incomplete", "empty_incomplete", "incomplete"):
+                if failure in ("text", "items", "combination"):
                     assert "rule=numerical_support_required field=" + (
                         "numeric_context" if failure == "combination" else failure) in caplog.text
                 else:

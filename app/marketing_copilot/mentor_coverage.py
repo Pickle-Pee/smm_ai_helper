@@ -22,6 +22,17 @@ _LOOKUP = re.compile(
     r"^(?:пожалуйста[, ]+)?(?:как[оаиуе]\w*|сколько|на какой|за какой|"
     r"укажи\w*|назови\w*|сравни\w*|покажи\w*|what|how many|how much|compare|state)\b", re.I
 )
+_DECISION = re.compile(
+    r"\b(?:не соглас\w*|возраж\w*|взамен|варианты|теперь нужен|выбрать|оставить|изменить|пересмотр\w*|скорректир\w*|посоветуй\w*|"
+    r"рекоменду\w*|распределить|сократить|почему|объясни\w*|обоснуй\w*|что делать|"
+    r"recommend\w*|choose|options?|explain|why|adjust)\b", re.I)
+
+
+def requires_advice(question):
+    return bool(_DECISION.search(question) or re.search(
+        r"\b(?:сравни\w*|поменять|новой аудиторией|измени\w*|переделай\w*|обнови\w*|замени\w*|продолжи\w*|revise|update)\b", question, re.I))
+
+
 _COMPARE = re.compile(r"^(?:сравни\w*|compare)\b", re.I)
 _HYPOTHETICAL = re.compile(
     r"\b(?:допустим|предположим|гипотетически|если бы|suppose|hypothetically|what if|could be)\b", re.I
@@ -170,6 +181,7 @@ class EvidenceCoverage:
             return parts
         if shape.table_only:
             rows = ["| Источник | Свидетельство |", "| --- | --- |"]
+            rows.extend(f"| Вывод | {line.replace('|', '｜').replace(chr(10), ' ')} |" for line in prose)
             for key in self.required:
                 evidence = catalog[key]
                 quote = evidence.text.replace("|", "｜")
@@ -196,11 +208,21 @@ def _resolve(question, catalog, shape, *, quantity_check):
     update = _UPDATE.search(body)
     report = body[:update.start()] if update else body
     factual_update = bool(update and FACTUAL_UPDATE.fullmatch(body[update.start() + 1:].strip()))
+    comparison = bool(update and re.search(r"сравнение|comparison", body[update.end():], re.I))
     if _contains_report(report) and (update or (
         body != question and shape is not None and _REPORT.search(report)
     )):
         for key, entry in catalog.items():
             if entry.source == "Из вашего запроса" and _contains_report(entry.text):
+                if comparison and (shape is None or shape.table_only or shape.list_only):
+                    # Include whole owner records with the same comparison criterion.
+                    minimum = _METRICS["минимальная партия"]
+                    owner = tuple(k for k, item in catalog.items()
+                                  if item.source == "Вводные сохранённой стратегии"
+                                  and re.search(minimum, report, re.I)
+                                  and re.search(minimum + r"|заказы от \d+", item.text, re.I))
+                    if owner or re.search(r"неизвестн|известен только|данных нет|нет данных|unknown", body, re.I):
+                        return EvidenceCoverage((key, *owner), factual_lookup=False)
                 return EvidenceCoverage((key,), factual_lookup=(factual_update or (
                     update is None and bool(_REPORTED_CONTRAST.search(report))
                 )))
@@ -210,7 +232,7 @@ def _resolve(question, catalog, shape, *, quantity_check):
                 r"|^what (?:is )?(?:the )?(?:conversion (?:rate )?formula|formula for (?:the )?conversion)\b",
                 body, re.I):
         return None
-    if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body):
+    if not _LOOKUP.match(body) or _HYPOTHETICAL.search(body) or _DECISION.search(body):
         return None
 
     segments = re.split(r"\s+(?:и|and|versus|против)\s+", body)
