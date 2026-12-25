@@ -214,10 +214,15 @@ _HYPOTHESES = re.compile(
     r"\b(?P<count>две|три|two|three|[23])\s+(?:гипотез\w*\s+позиционирования|positioning hypotheses)\b", re.I)
 
 
+_CHANNEL_CLAUSE = re.compile(
+    r"(?:^|[.!?;,\n]|\bи\b)\s*(?:составь|предложи|подготовь|разработай|дай|построй)(?:те)?\s+"
+    r"([^.!?;\n]{1,300})", re.I)
 _CHANNEL_REQUEST = re.compile(
     r"(?:^|,\s*|\bи\s+)(?:экономный\s+|тестовый\s+)?"
     r"(?:(?P<compound>двухканальн\w*|тр[её]хканальн\w*|[23][-‐‑]канальн\w*)\s+(?:стратегию|план|пилот)"
-    r"|пилот\s+(?:(?:для|на)\s+)?(?P<quantity>(?:двух|тр[её]х|два|три|[23])\s+канал(?:а|ов)))\b", re.I)
+    r"|(?:пилот\s+(?:(?:для|на)\s+)?|(?:стратегию|план)\s+(?:для|на)\s+)"
+    r"(?P<quantity>(?:двух|тр[её]х|два|три|[23])\s+канал(?:а|ов)))\b"
+    r"(?!\s+(?:уже\s+)?(?:был|заверш|закончил|прош[её]л|отмен|провалил))", re.I)
 
 
 def explicit_channel_count(message):
@@ -226,7 +231,7 @@ def explicit_channel_count(message):
 
     counts = {
         parse_resource_quantity("pilot_channels", match["compound"] or match["quantity"])
-        for clause in _CREATOR_CLAUSE.finditer(message)
+        for clause in _CHANNEL_CLAUSE.finditer(message)
         for match in _CHANNEL_REQUEST.finditer(clause[1])
     }
     return next(iter(counts)) if len(counts) == 1 else None

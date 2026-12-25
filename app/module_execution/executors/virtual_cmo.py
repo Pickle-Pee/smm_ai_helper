@@ -11,7 +11,7 @@ from app.marketing_orchestrator.strategy import (
     calendar_layout, priority_counts, roadmap_rows, requested_calendar_weeks, requested_lead_definition, strategy_operating_requirements, strategy_operating_schedule,
     strategy_funnel_report, strategy_resource_report, weekly_measurement_requested,
 )
-from app.marketing_tools.strategy_resources import labelled_plan_items, named_spending_uses
+from app.marketing_tools.strategy_resources import named_spending_uses
 from app.module_registry import ModuleId
 from app.model_generation_policy import ModuleOutputBudget
 
@@ -474,7 +474,7 @@ Keep all original strategy, numerical grounding and uncertainty requirements."""
             if statement.output_name == "resource_priorities" and "channel_pilot" in operating:
                 target = schedule.pilot_channels if schedule is not None else None
                 if target is None or target <= 3:
-                    names = labelled_plan_items(statement.items)
+                    names = named_spending_uses(statement.items)
                     if not names or target not in (None, len(names)):
                         raise ValueError("The pilot must choose distinct named channels and give an action for each")
             if (statement.output_name == "resource_priorities" and "budget_allocation" in operating

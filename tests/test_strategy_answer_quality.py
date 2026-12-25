@@ -276,6 +276,10 @@ def test_channel_count_survives_missing_strategy_evidence(task):
 
 @pytest.mark.parametrize("task,count", [
     ("Предложи трёхканальную стратегию.", 3),
+    ("Составь план на два канала.", 2),
+    ("Предложи стратегию на три канала.", 3),
+    ("Разработай двухканальную стратегию.", 2),
+    ("Составь план, пилот двух каналов уже завершён.", None),
     ("Составь план. История — пилот двух каналов.", None),
     ("Не предлагай пилот двух каналов. Дай план.", None),
     ("Предложи оценку прошлого пилота двух каналов.", None),
@@ -286,3 +290,9 @@ def test_only_requested_channels_are_counted(task, count):
     from app.marketing_orchestrator.strategy import strategy_operating_schedule
     terms = strategy_operating_schedule(compile_request(task).context_packet)
     assert (terms.pilot_channels if terms else None) == count
+
+
+def test_reserve_does_not_count_as_a_channel():
+    with pytest.raises(ExecutorOutputError):
+        generate("Дай пилот двух каналов.", ACTIONS, channels=[
+            "Районный чат: пригласить семьи на показ", "Резерв: отложить деньги на будущее"])
