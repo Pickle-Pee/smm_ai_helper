@@ -4,7 +4,7 @@ import re
 
 from .actual_funnel import (
     _CONSISTENCY_PATHS, _FORMULAS, _inconsistent_stages, _values,
-    FunnelMetric, analyze_actual_funnel,
+    FunnelMetric, analyze_actual_funnel, preserve_historical_funnel,
 )
 from .observed_metrics import (
     _NAMED_MONTH, _RELATIVE_PERIOD, ObservationsNeeded, ObservedMetrics, equation, requested_precision,
@@ -147,6 +147,21 @@ def historical_rows(message):
     return rows, " ".join(instructions)
 
 
+def _check_limits(message, metrics):
+    for constraint in re.findall(r"^[ \t]*Ограничения:[ \t]*(.+)$", message, re.I | re.M):
+        for clause in re.split(r"[.;!?]", constraint.casefold()):
+            if not _NEGATED.search(clause):
+                continue
+            for metric in metrics:
+                _, top, base = _FORMULAS[metric]
+                pattern = _COST if top == "spend" else _CONVERSION
+                if match := pattern.search(clause):
+                    stages = _stages(clause[match.end():])
+                    affected = base if top == "spend" else top
+                    if not stages or affected in stages:
+                        raise ObservationsNeeded("historical_funnel")
+
+
 def requested_cohorts(message, *, direct=False):
     """None delegates other grammars. An empty tuple suppresses an unrequested calculation."""
     rows, task = historical_rows(message)
@@ -159,21 +174,27 @@ def requested_cohorts(message, *, direct=False):
     requests = [part for part in active.split(".") if _ASK.search(part) or antecedent and "метриками " in part]
     asks = ". ".join(requests)
     if not (_COST.search(asks) or _CONVERSION.search(asks) or re.search(r"\bворонк\w*", asks)):
-        return () if _NEGATED.search(task) or rows and _COST.search(task) else None
+        if _NEGATED.search(task) or rows and _COST.search(task):
+            return ()
+        if not rows or direct or _CONVERSION.search(task):
+            return None
+        # A strategy may require its existing baseline without an explicit
+        # calculation. An invented model metric is not a scenario requirement.
+        if len(rows) != 1 or _UNSAFE.search(task):
+            return ()
+        source, period, _ = rows[0]
+        _, metrics = preserve_historical_funnel(source, None, ())
+        _check_limits(message, metrics)
+        return (Cohort(source, period, metrics),) if metrics else ()
     if not rows and not _HISTORY.search(task):
         return None
-    for constraint in re.findall(r"^Ограничения:\s*(.+)$", message, re.I | re.M):
-        prohibition = constraint.casefold()
-        if _NEGATED.search(prohibition) and any(
-            pattern.search(prohibition) and pattern.search(asks) for pattern in (_COST, _CONVERSION)
-        ):
-            raise ObservationsNeeded("historical_funnel")
     if _UNSAFE.search(task) or _HISTORY.search(task) or re.search(r"\b(?:неизвестн\w*|не задан\w*)\b", asks):
         raise ObservationsNeeded("historical_funnel")
     cohorts = tuple(Cohort(line, period, _metrics(asks, values))
                     for line, period, values in _scope(active, rows))
     if sum(len(row.metrics) for row in cohorts) > 8:
         raise ObservationsNeeded("historical_funnel")
+    _check_limits(message, {metric for row in cohorts for metric in row.metrics})
     return cohorts
 
 

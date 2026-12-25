@@ -87,6 +87,12 @@ def test_only_requested_metrics(task, history, expected):
 @pytest.mark.parametrize("task", ["Дай план на месяц.", "Не считай стоимость записи.", "Предложи KPI стоимости записи."])
 def test_no_implicit_cost(task):
     assert "÷" not in strategy(task, BOOK)
+    assert "÷" not in strategy(task, BOOK, proposal=(M.COST_PER_VISIT,), excerpt=BOOK)
+
+
+def test_model_cannot_invent_an_unrequested_webinar_conversion():
+    assert "÷" not in strategy("Напиши сообщение для регистрации.", WEB,
+                               proposal=(M.REGISTRATION_TO_PURCHASE,), excerpt=WEB)
 
 
 @pytest.mark.parametrize("history", [
@@ -132,6 +138,7 @@ def test_two_independent_channels_and_periods():
     (COST, BOOK + " Эти данные гипотетические."),
     (COST, BOOK + " Это пример."),
     (COST, BOOK + "\nОграничения: не считай стоимость записи."),
+    (COST, BOOK + "\n  Ограничения: не считай стоимость записи."),
     ("Посчитай стоимость визита.", BOOK + " Визиты относятся к другой неделе."),
     (COST + " Только для Яндекса.", "Март, канал VK: 100 ₽ расходов, 5 записей."),
     (COST, BOOK + " Все записи из другого канала."),
@@ -148,6 +155,7 @@ def test_no_scope_substitution(task, history):
     ("Посчитай конверсию только из регистрации в участие.", WEB, "40% (100 ÷ 250"),
     ("Посчитай стоимость записи без расчёта конверсии.", BOOK, "600 ₽"),
     (COST + " Конверсия уже известна.", BOOK, "600 ₽"),
+    (COST, BOOK + "\nОграничения: не считай стоимость визита.", "600 ₽"),
     (COST + " Только за апрель.", MANY, "53.33 USD"),
     ("Посчитай стоимость записи по каналу VK.", MANY, "600.01 ₽"),
     ("Посчитай конверсию записи в визит. Не считай стоимость записи.", BOOK, "75%"),
