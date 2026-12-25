@@ -239,7 +239,10 @@ def test_monthly_actions_fit_legacy_nonweekly_strategy(months):
         f"Месяц {i}. {item}" for i, item in enumerate(actions[:months], 1)]
 
 
-@pytest.mark.parametrize("heading", ["Неделя первая — ", "Вторая неделя. ", "Week one: ", "Месяц четвёртый — "])
+@pytest.mark.parametrize("heading", [
+    "Неделя первая — ", "Вторая неделя. ", "Week one: ", "Месяц четвёртый — ",
+    "Старт. Неделя первая — ", "**Неделя первая** — ", "• Неделя первая — ",
+])
 @pytest.mark.parametrize("in_summary", [True, False])
 def test_server_calendar_disallows_competing_model_labels(heading, in_summary):
     items = list(ACTIONS)

@@ -55,7 +55,8 @@ _PERIOD_NUMBER = (
     r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)"
 )
 _PERIOD_HEADING = re.compile(
-    rf"(?:^|[;\n])\s*(?:{_PERIOD_UNIT}\s+{_PERIOD_NUMBER}|{_PERIOD_NUMBER}\s+{_PERIOD_UNIT})\b",
+    r"(?:^|[.!?;:\n])[\s*#_•>–—-]*"
+    rf"(?:{_PERIOD_UNIT}\s+{_PERIOD_NUMBER}|{_PERIOD_NUMBER}\s+{_PERIOD_UNIT})(?![^\W_])",
     re.IGNORECASE,
 )
 _WEEKLY_MEASUREMENT = re.compile(r"(?:[.!?]\s+|;\s+)(?:Измерение|Measure)\s*[—–:]\s*(.+)", re.IGNORECASE)
