@@ -73,7 +73,8 @@ def _brief_limits(context, message, limits):
               and isinstance(fact.value, str)}
     lines = []
     prior = limits[-1] + " " if len(limits) == 4 else ""
-    for label, key in (("География", "geography"), ("Цель", "business_goal"), ("Ограничения", "economics")):
+    for label, key in (("География", "geography"), ("Цель", "business_goal"),
+                       ("Бюджет", "economics"), ("Ограничения", "economics")):
         values = re.findall(rf"^{label}:[ \t]*(.*)$", message, re.M | re.I)
         if len(values) != 1 or key not in fields:
             continue
@@ -82,7 +83,12 @@ def _brief_limits(context, message, limits):
         # constraints. Never report a partial sentence or a truncated number.
         if not value or len(value) > 400:
             continue
-        if key == "economics":
+        if label == "Бюджет":
+            # The structured economics field starts with the current budget.
+            # Do not match a historical amount or a prefix missing its period.
+            if fields[key] != value and not (value.endswith(".") and fields[key].startswith(value + " ")):
+                continue
+        elif key == "economics":
             if fields[key] != value and not fields[key].endswith(". " + value):
                 continue
         elif fields[key] != value:

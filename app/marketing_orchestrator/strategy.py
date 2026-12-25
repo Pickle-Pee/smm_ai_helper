@@ -359,7 +359,9 @@ def calendar_layout(packet):
     if (layout.unit not in ("week", "day", "month", "quarter") or type(layout.count) is not int
             or not 1 <= layout.count <= 84 or layout.detail not in ("daily", "weekly", "stages")
             or (layout.weeks is not None and layout.weeks > 12) or layout.weekly_blocks != _weekly_blocks(packet)
-            or (layout.unit in ("month", "quarter") and (layout.count != 1 or layout.detail != "stages"))):
+            or (layout.unit == "month" and layout.count > 12)
+            or (layout.unit == "quarter" and layout.count != 1)
+            or (layout.unit in ("month", "quarter") and layout.detail != "stages")):
         raise ValueError("inconsistent calendar layout")
     return layout
 

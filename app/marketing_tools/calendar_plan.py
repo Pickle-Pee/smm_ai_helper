@@ -23,6 +23,8 @@ class Calendar:
     def rows(self):
         if self.detail in {"daily", "weekly"}:
             return (self.days + 6) // 7
+        if self.unit == "month" and self.count > 1:
+            return self.count
         if self.unit in {"month", "quarter"}:
             return 3
         return min(3, self.count)
@@ -36,6 +38,8 @@ class Calendar:
         if self.detail == "daily":
             return tuple(f"День {i}" for i in range(1, self.days + 1))
         if self.unit == "month":
+            if self.count > 1:
+                return tuple(f"Месяц {i}" for i in range(1, self.count + 1))
             return ("Начало месяца", "Середина месяца", "Конец месяца")
         if self.unit == "quarter":
             return ("Месяц 1 квартала", "Месяц 2 квартала", "Месяц 3 квартала")
@@ -70,7 +74,7 @@ _ANCHOR = re.compile(
 _PERIOD = re.compile(
     r"\b(?:(?P<adj>\d{1,3}[-‐‑]|одно|двух|трех|четырех|пяти|шести|семи|восьми|девяти|десяти|"
     r"одиннадцати|двенадцати)недельн\w+|(?:(?P<num>\d+|[а-яa-z]+)[ -]+)?"
-    r"(?P<unit>недел[июья]|день|дня|дней|weeks?|days?)|(?P<long>месяц|квартал|month|quarter))\b")
+    r"(?P<unit>недел[июья]|день|дня|дней|weeks?|days?|месяц(?:а|ев)?|months?)|(?P<long>квартал|quarter))\b")
 _HISTORY = re.compile(
     r"\b(?:прошл\w*|прежн\w*|стар\w*|был\w*|раньше|ранее|пример|цитата|история|факт|"
     r"отменил\w*|бюджетн\w*|конкурент\w*|не (?:нуж\w*|состав\w*|дела\w*|предлаг\w*|готов\w*|дава\w*)|"
@@ -78,7 +82,7 @@ _HISTORY = re.compile(
 _CHANGE = re.compile(r"\b(?:теперь|точнее|другой срок|новый план|передумал\w*|давай|вместо этого|лучше|поправка|уточняю|исправ\w*|сократ\w*|"
                      r"измени\w*|продли\w*|увелич\w*|передела\w*|замени\w*|пересмотри\w*|instead|now)\b")
 _LINK = re.compile(r"\s*(?:(?:запуска|продвижения|публикаций|действий|продаж|маркетинга|работы|"
-                   r"кампании|набора|по продвижению|продвижения бренда|по неделям|по дням)\s+)?"
+                   r"кампании|набора|по продвижению|продвижения (?:моего )?бренда|по неделям|по дням)\s+)?"
                    r"(?:(?:в|для|через)\s+(?:(?!(?:курс\w*|бюджет\w*|обучени\w*|подписк\w*|на)\b)[а-яa-z-]+\s+){1,4})?"
                    r"(?:[—:-]\s*)?(?:(?:на|сроком на|длительностью|for|over)\s+)?(?:(?:ближайшие|следующую|ближайшую)\s+)?")
 _ADJECTIVE_LINK = re.compile(r"\s+(?:(?:органическ\w*|маркетингов\w*|рекламн\w*|контент|пошагов\w*)[ -]+){0,3}")
@@ -97,12 +101,15 @@ def _periods(clause):
             unit = "week"
         elif match["long"]:
             number = 1
-            unit = "month" if match["long"] in {"месяц", "month"} else "quarter"
+            unit = "quarter"
         else:
             number = calendar_number(match["num"] or "")
-            if number is None and match["unit"] in {"неделю", "неделя", "день", "week", "day"}:
+            if number is None and match["unit"] in {"неделю", "неделя", "день", "месяц", "week", "day", "month"}:
                 number, start = 1, match.start("unit")
-            unit = "week" if match["unit"].startswith(("нед", "week")) else "day"
+            if match["unit"].startswith(("месяц", "month")):
+                unit = "month"
+            else:
+                unit = "week" if match["unit"].startswith(("нед", "week")) else "day"
         if number is not None:
             yield start, match.end(), (unit, int(number)), bool(match["adj"])
 
@@ -186,6 +193,8 @@ def resolve_calendar(message: str) -> Calendar | None:
     unit, count = periods.pop()
     if unit in {"month", "quarter"} and detail != "stages":
         raise UnclearCalendar("Укажите точную длительность в днях или неделях для такой разбивки.")
+    if unit == "month" and not 1 <= count <= 12:
+        raise UnclearCalendar("Укажите срок плана от 1 до 12 месяцев.")
     if unit == "day" and not 1 <= count <= 84:
         raise UnclearCalendar("Укажите срок плана от 1 до 84 дней.")
     return Calendar(unit, count, detail)

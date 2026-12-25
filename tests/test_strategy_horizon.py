@@ -84,6 +84,7 @@ def test_budget_does_not_override_revised_horizon():
 
 @pytest.mark.parametrize("text,expected", [
     ("Стратегия на квартал.", ("quarter", 1, "stages")),
+    ("Стратегия на 1 месяц.", ("month", 1, "stages")),
     ("Дай план на месяц.", ("month", 1, "stages")),
     ("Нужен план на 30 дней.", ("day", 30, "stages")),
     ("Составьте план на 4 недели с разбивкой по дням.", ("week", 4, "daily")),
@@ -177,3 +178,33 @@ def test_lossy_intake_keeps_weekly_checks():
     from app.marketing_orchestrator.strategy import weekly_measurement_requested
     node = compile_request("Предложи план на 6 недель и объясни, что измерять каждую неделю.")
     assert weekly_measurement_requested(node.objective, node.context_packet)
+
+
+@pytest.mark.parametrize("subject", ["моего бренда", "бренда «Маяк»", "бренда \"Радиус\""])
+def test_web_strategy_template_months_without_interpreter_horizon(subject):
+    from app.marketing_orchestrator.strategy import calendar_layout
+    text = (f"Разработай стратегию продвижения {subject} на 3 месяца: цели, этапы по месяцам, "
+            "каналы, бюджет и метрики. За последние 2 месяца получили 8 запросов.")
+    layout = calendar_layout(compile_request(text).context_packet)
+    assert layout and layout.labels() == ("Месяц 1", "Месяц 2", "Месяц 3")
+
+
+@pytest.mark.parametrize("text,count", [
+    ("Стратегия на два месяца. Бюджет на три месяца.", 2),
+    ("Составь план на 6 месяцев.", 6),
+    ("Составь план на 3 месяца. Теперь на пять месяцев.", 5),
+    ("Продвигаем курс на 3 месяца. Нужен план.", None),
+    ("Нужна стратегия продвижения курса на 3 месяца обучения.", None),
+])
+def test_months_follow_the_same_scope_rules(text, count):
+    from app.marketing_orchestrator.strategy import calendar_layout
+    layout = calendar_layout(compile_request(text).context_packet)
+    if count is None:
+        assert layout is None
+    else:
+        assert layout and layout.rows == count and layout.labels()[-1] == f"Месяц {count}"
+
+
+@pytest.mark.parametrize("text", ["План на 2 или 3 месяца.", "План по дням на 2 месяца.", "План на 13 месяцев."])
+def test_unclear_monthly_boundaries(text):
+    compile_request(text, clarify=True)
