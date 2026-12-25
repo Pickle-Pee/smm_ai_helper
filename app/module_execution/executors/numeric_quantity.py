@@ -28,6 +28,9 @@ sixty seventy eighty ninety hundred thousand single
 тысяча тысячи тысячу тысяч тысячей тысячами тысячам тысячах
 """.split())
 _UNITS = frozenset("""
+sale sales order orders
+продажа продажи продажу продаж продажам продажами продажах
+заказ заказа заказу заказом заказы заказов заказам заказами заказах
 visit visits session sessions question questions step steps action actions
 participant participants person persons people customer customers client clients
 item items image images photo photos task tasks group groups option options variant variants version versions set sets

@@ -18,6 +18,7 @@ from app.orchestration_runtime.worker import ModuleGraphWorker
 from tests.postgresql_support import mvp_database
 from tests.test_graph_model_adapter import install_transport
 from tests.test_graph_postgresql import cleanup, setup, state
+from tests.test_positioning_review_ranges import unit_claims
 from tests.test_responses_governance_postgresql import fault
 
 
@@ -33,11 +34,11 @@ def test_checkpoint_replays_paid_response_without_reposting(mvp_database, monkey
 
     install_transport(monkeypatch, respond)
 
-    async def provider(service, item, request, *, verification=False):
+    async def provider(service, item, request, *, verification=False, instruction="Verify"):
         hooks = await service.provider_hooks(item, verification=verification)
         with graph_call_context(item, request, None, hooks):
             return await production_model_call(
-                instruction="Verify" if verification else "Generate", text="Synthetic test",
+                instruction=instruction if verification else "Generate", text="Synthetic test",
                 response_schema={"type": "object", "additionalProperties": False, "properties": {}, "required": []},
             )
 
@@ -115,6 +116,9 @@ def test_checkpoint_replays_paid_response_without_reposting(mvp_database, monkey
             if crash_after == "verification":
                 service, item = await restart(item)
                 assert await service.verification_draft(item, result, {})
+                with pytest.raises(RetryGovernanceError, match="checkpoint_request_mismatch"):
+                    await provider(service, item, request, verification=True, instruction="Changed audit contract")
+                assert len(posts) == 2
             assert await provider(service, item, request, verification=True) == "{}"
             assert len(posts) == 2
             await service.record_verification(item, {"status": "verified", "assessment": "APPROVE"})
@@ -171,14 +175,10 @@ def test_worker_publishes_only_after_separate_review(mvp_database, monkeypatch, 
             calls.append("review")
             reviews = {}
             for name, row in data["outputs"].items():
-                claims = [{"span_id": unit["span_id"], "unit_id": identity,
-                           "verdict": "CLEAR", "support_ids": unit["evidence_ids"]}
-                          for identity, unit in row["units"].items()]
                 exact_sources = [identity for identity, source in row["evidence"].items()
                                  if source["text"] == row["spans"]["whole"]]
-                reviews[name] = {"atoms_complete": True, "output_fulfilled": True, "claims": claims or [{
-                    "span_id": "whole", "unit_id": "free", "verdict": "CLEAR", "support_ids": exact_sources,
-                }]}
+                reviews[name] = {"atoms_complete": True, "output_fulfilled": True,
+                                 "claims": unit_claims(row, ids=exact_sources)}
             output = json.dumps({"draft_fingerprint": data["draft_fingerprint"], "assessment": assessment, "reviews": reviews})
         return httpx.Response(200, json={"status": "completed", "output_text": output})
 

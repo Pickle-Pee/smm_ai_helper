@@ -842,3 +842,97 @@ def test_creator_keeps_quoted_targeting_label_out_of_public_variants(leak):
     else:
         dispatch(req, model)
     assert "targeting label" in model.calls[0]["instruction"]
+
+
+@pytest.mark.parametrize("module", [ModuleId.COMPETITOR_ANALYSIS, ModuleId.CREATOR])
+@pytest.mark.parametrize("promise", [
+    "We guarantee 997 paid sales in 2 days.", "Гарантируем сто клиентов.",
+    "We guarantee one hundred sales.", "Гарантируем сто заказов.",
+])
+def test_citation_alone_cannot_authorize_invented_quantities(module, promise):
+    model = FakeModel(lambda raw, _: raw["outputs"][0].update(text=promise))
+    with pytest.raises(ExecutorOutputError) as caught:
+        dispatch(request(module), model)
+    assert caught.value.stage.value == "statement_semantics_invalid"
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("field", ["headline", "body", "cta"])
+@pytest.mark.parametrize("invented", ["Мы гарантируем 997 продаж.", "Три дополнительных визита бесплатно."])
+def test_creator_checks_each_public_copy_field_before_publication(field, invented):
+    model = FakeModel(lambda raw, _: raw["post"].update({field: invented}))
+    with pytest.raises(ExecutorOutputError):
+        dispatch(request(ModuleId.CREATOR), model)
+    assert len(model.calls) == 1
+
+
+def test_competitor_can_quote_an_actual_numeric_page_statement():
+    site = analyzer()
+    text = "The competitor site states: Support is available 5 days a week."
+    site.analyze.return_value.url_summaries[0]["main_text_excerpt"] = text
+    model = FakeModel(lambda raw, _: raw["outputs"][0].update(text=text, kind="OBSERVATION"))
+    dispatch(request(ModuleId.COMPETITOR_ANALYSIS, outputs=("observable_positioning",)), model, site)
+
+
+@pytest.mark.parametrize("invented", [True, False])
+def test_creator_preserves_exact_quantity_and_rejects_repurposing(invented):
+    text = "В наборе 4 мешочка."
+    facts = (*facts_for_module(ModuleId.CREATOR), fact("product_truth", text))
+    claim = "В наборе 4 подарка." if invented else text
+    model = FakeModel(lambda raw, _: raw["post"].update(body="Покупки без лишней упаковки. " + claim))
+    if invented:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(request(ModuleId.CREATOR, facts=facts), model)
+    else:
+        dispatch(request(ModuleId.CREATOR, facts=facts), model)
+
+
+@pytest.mark.parametrize("invented", [True, False])
+def test_visual_ratio_does_not_authorize_an_unrelated_quantity(invented):
+    from app.marketing_orchestrator.strategy import VISUAL_BRIEF
+
+    facts = (*facts_for_module(ModuleId.CREATOR), fact(VISUAL_BRIEF, ("Бриф на баннер 4:5.", False)))
+    text = "Формат 4:5. Крупный план товара." + (" Скидка 75%." if invented else "")
+    model = FakeModel(lambda raw, _: raw["outputs"][0].update(text=text))
+    req = request(ModuleId.CREATOR, outputs=("visual_briefs",), facts=facts)
+    if invented:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+    else:
+        dispatch(req, model)
+
+
+@pytest.mark.parametrize("subject,accepted", [
+    ("Ровно четыре мешочка.", True), ("В кадре ровно 4 мешочка.", True),
+    ("Не ровно четыре мешочка.", False), ("Ровно пять мешочков.", False), ("Крупный план товара.", False),
+    ("Ровно четыре коробки.", False), ("Ровно четыре мешочка. Доход 1:1.", False),
+])
+def test_visual_brief_preserves_explicit_count_and_subject(subject, accepted):
+    from app.marketing_orchestrator.strategy import VISUAL_BRIEF, explicit_creator_deliverables
+
+    prompt = "Дай три гипотезы позиционирования, два варианта объявления и бриф для одного изображения 1:1, где видно ровно четыре мешочка."
+    _, variants, brief = explicit_creator_deliverables(prompt)
+    assert variants == 2 and brief
+    facts = (*facts_for_module(ModuleId.CREATOR), fact(VISUAL_BRIEF, (brief, False)))
+    req = request(ModuleId.CREATOR, outputs=("visual_briefs",), facts=facts)
+    model = FakeModel(lambda raw, _: raw["outputs"][0].update(text="Формат 1:1. " + subject))
+    if accepted:
+        dispatch(req, model)
+    else:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)
+
+
+@pytest.mark.parametrize("body,accepted", [
+    ("Гарантируем прибыль:\n360 ₽.", False), ("Скидка\n360 ₽.", False),
+    ("Простой заказ\nЦена: 360 ₽.", True), ("Цена: 360 ₽!", True), ("Цена: 360 ₽. Скидка 80%.", False),
+])
+def test_creator_price_is_not_a_discount_or_profit(body, accepted):
+    facts = (*facts_for_module(ModuleId.CREATOR), fact("creator_copy_format", {"price": "360.00 ₽"}))
+    model = FakeModel(lambda raw, _: raw["post"].update(body=body))
+    req = request(ModuleId.CREATOR, facts=facts)
+    if accepted:
+        dispatch(req, model)
+    else:
+        with pytest.raises(ExecutorOutputError):
+            dispatch(req, model)

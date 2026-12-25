@@ -13,7 +13,7 @@ from app.module_execution.executors.positioning_strategy import STRATEGY_OPTIONS
 from app.module_registry import ModuleId
 from app.orchestration_runtime.claim_verification import review_positioning, verification_inputs
 from tests.test_module_executors import FakeModel, dispatch, request
-from tests.test_positioning_review_ranges import audit, source, statement
+from tests.test_positioning_review_ranges import audit, source, statement, unit_claims
 
 
 COMPETITIVE_OUTPUTS = (
@@ -27,11 +27,7 @@ PRODUCT_OUTPUTS = (
 def factual_auditor(identity="evd_source"):
     def mutate(report, data):
         for name, row in data["outputs"].items():
-            report["reviews"][name]["claims"] = [
-                {"span_id": unit["span_id"], "unit_id": unit_id,
-                 "verdict": "CLEAR", "support_ids": [identity]}
-                for unit_id, unit in row["units"].items()
-            ] or [{"span_id": "whole", "unit_id": "free", "verdict": "CLEAR", "support_ids": [identity]}]
+            report["reviews"][name]["claims"] = unit_claims(row, ids=[identity])
     return mutate
 
 
@@ -139,14 +135,12 @@ def test_production_executor_and_reviewer_cannot_launder_competitor_certificate_
             data = json.loads(kwargs["text"])
             reviews = {}
             for name, row in data["outputs"].items():
-                claims = [{"span_id": unit["span_id"], "unit_id": identity,
-                           "verdict": "CLEAR", "support_ids": unit["evidence_ids"]}
-                          for identity, unit in row["units"].items()]
+                exact_sources = [identity for identity, source in row["evidence"].items()
+                                 if source["text"] == row["spans"]["whole"]]
                 if name == "value_proposition":
-                    claims = [{"span_id": "whole", "unit_id": "free", "verdict": "CLEAR", "support_ids": [parent_id]}]
-                reviews[name] = {"atoms_complete": True, "output_fulfilled": True, "claims": claims or [{
-                    "span_id": "whole", "unit_id": "free", "verdict": "CLEAR", "support_ids": [],
-                }]}
+                    exact_sources = [parent_id]
+                reviews[name] = {"atoms_complete": True, "output_fulfilled": True,
+                                 "claims": unit_claims(row, ids=exact_sources)}
             return json.dumps({"draft_fingerprint": data["draft_fingerprint"], "assessment": "APPROVE", "reviews": reviews})
 
         decision = await review_positioning(auditor, result, evidence)

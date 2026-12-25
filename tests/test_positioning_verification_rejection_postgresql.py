@@ -13,6 +13,7 @@ from tests import graph_fakes
 from tests.postgresql_support import mvp_database
 from tests.test_graph_model_adapter import install_transport
 from tests.test_graph_postgresql import cleanup, setup, state
+from tests.test_positioning_review_ranges import unit_claims
 from tests.test_module_executors import FakeModel
 
 
@@ -58,12 +59,10 @@ def test_worker_blocks_fulfillment_contradiction_despite_approve(mvp_database, m
                 if name == "offer":
                     assert text == promise
                     assert any(evidence.get("requires_follow_up") is True for evidence in row["evidence"].values())
-                claims = [{"span_id": unit["span_id"], "unit_id": identity,
-                           "verdict": "CLEAR", "support_ids": unit["evidence_ids"]}
-                          for identity, unit in row["units"].items()]
-                reviews[name] = {"atoms_complete": True, "output_fulfilled": True, "claims": claims or [{
-                    "span_id": "whole", "unit_id": "free", "verdict": "CLEAR", "support_ids": [],
-                }]}
+                exact_sources = [identity for identity, source in row["evidence"].items()
+                                 if source["text"] == row["spans"]["whole"]]
+                reviews[name] = {"atoms_complete": True, "output_fulfilled": True,
+                                 "claims": unit_claims(row, ids=exact_sources)}
             output = json.dumps({"draft_fingerprint": data["draft_fingerprint"],
                                  "assessment": "APPROVE", "reviews": reviews})
         return httpx.Response(200, json={"status": "completed", "output_text": output})

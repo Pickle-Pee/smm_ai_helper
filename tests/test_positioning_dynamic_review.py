@@ -11,6 +11,7 @@ from app.module_execution.executors import PositioningExecutor
 from app.module_execution.executors.positioning_strategy import build_strategy_choices
 from app.module_registry import ModuleId
 from app.orchestration_runtime.claim_verification import review_contract, review_positioning, verification_inputs
+from tests.test_positioning_review_ranges import unit_claims
 from tests.test_module_executors import fact, request
 from tests.test_positioning_support_selection import SelectionModel, qualitative, sourced
 
@@ -53,10 +54,7 @@ def run_review(rows, evidence, mutate=None):
             text = row["spans"]["whole"]
             exact_ids = [identity for identity, source in row["evidence"].items()
                          if source["role"] == "product_truth" and source["text"] == text]
-            claims = ([{"span_id": unit["span_id"], "unit_id": identity, "verdict": "CLEAR",
-                        "support_ids": unit["evidence_ids"]} for identity, unit in row["units"].items()]
-                      if row["units"] else [{"span_id": "whole", "unit_id": "free", "verdict": "CLEAR",
-                                            "support_ids": exact_ids}])
+            claims = unit_claims(row, ids=exact_ids)
             reviews[name] = {"atoms_complete": True, "output_fulfilled": True, "claims": claims}
         report = {"draft_fingerprint": data["draft_fingerprint"], "assessment": "APPROVE", "reviews": reviews}
         if mutate:
@@ -109,7 +107,7 @@ def test_closed_proposal_has_a_whole_anchor_and_retains_the_independent_veto():
 
     def reject(report, _data):
         report["assessment"] = "REJECT"
-        report["reviews"]["value_proposition"]["claims"][0]["verdict"] = "UNSUPPORTED"
+        next(iter(report["reviews"]["value_proposition"]["claims"].values()))[0]["verdict"] = "UNSUPPORTED"
 
     decision, captured = run_review([row], evidence, reject)
     assert decision["status"] == "rejected"
@@ -117,6 +115,8 @@ def test_closed_proposal_has_a_whole_anchor_and_retains_the_independent_veto():
     view, schema = review_contract([row], evidence)
     assert set(view["outputs"]["value_proposition"]["spans"]) == {"whole"}
     claims = schema["properties"]["reviews"]["properties"]["value_proposition"]["properties"]["claims"]
+    assert claims["required"] == ["whole"]
+    claims = schema["$defs"]["Judgments0"]
     assert claims["minItems"] == claims["maxItems"] == 1
     assert Draft202012Validator(captured["schema"]).is_valid(captured["report"])
 
@@ -136,13 +136,7 @@ def test_several_recommendations_inside_a_complete_bound_message_plan_are_review
     evidence = verification_inputs(invocation("course"))
     choice = dynamic_choice(evidence, "message_hierarchy")
 
-    def separate(report, data):
-        report["reviews"]["message_hierarchy"]["claims"] = [
-            {"span_id": identity, "unit_id": "free", "verdict": "CLEAR", "support_ids": []}
-            for identity in data["outputs"]["message_hierarchy"]["spans"] if identity.startswith("clause_")
-        ]
-
-    decision, _ = run_review([output(choice["text"], choice["required_source_ids"], name="message_hierarchy")], evidence, separate)
+    decision, _ = run_review([output(choice["text"], choice["required_source_ids"], name="message_hierarchy")], evidence)
     assert decision["status"] == "verified"
     assert len(decision["reviews"][0]["claims"]) > 1
 
@@ -155,14 +149,14 @@ def test_counterfactual_risk_check_is_reviewable_but_negative_audit_still_blocks
     assert "сверить каждое обещание" in choice["text"]
 
     def recommendation(report, data):
-        report["reviews"]["claim_risks"]["claims"][0]["verdict"] = "CLEAR"
+        next(iter(report["reviews"]["claim_risks"]["claims"].values()))[0]["verdict"] = "CLEAR"
 
     row["kind"] = "RECOMMENDATION"
     decision, _ = run_review([row], evidence, recommendation)
     assert decision["status"] == "verified"
 
     def uncertain(report, data):
-        report["reviews"]["claim_risks"]["claims"][0]["verdict"] = "UNSUPPORTED"
+        next(iter(report["reviews"]["claim_risks"]["claims"].values()))[0]["verdict"] = "UNSUPPORTED"
 
     decision, _ = run_review([row], evidence, uncertain)
     assert decision["assessment"] == "APPROVE"
@@ -176,7 +170,7 @@ def test_auditor_cannot_supply_proof_category_kind_or_status(field, value):
     choice = dynamic_choice(evidence)
 
     def relabel(report, data):
-        report["reviews"]["value_proposition"]["claims"][0][field] = value
+        next(iter(report["reviews"]["value_proposition"]["claims"].values()))[0][field] = value
 
     decision, _ = run_review([output(choice["text"], choice["required_source_ids"])], evidence, relabel)
     assert decision == {"status": "blocked", "reason": "invalid_claim_review"}
@@ -191,8 +185,8 @@ def test_clear_verdict_keeps_the_server_owned_declared_proposal_kind(declared_ki
     assert decision["status"] == "verified"
     assert captured["data"]["outputs"]["value_proposition"]["declared_kind"] == declared_kind
     assert decision["reviews"][0]["claims"][0]["kind"] == expected_kind
-    assert set(captured["report"]["reviews"]["value_proposition"]["claims"][0]) == {
-        "span_id", "unit_id", "verdict", "support_ids",
+    assert set(captured["report"]["reviews"]["value_proposition"]["claims"]["whole"][0]) == {
+        "verdict", "support_ids",
     }
 
 
@@ -214,7 +208,7 @@ def test_negative_verdict_overrides_an_exact_supported_proposal(verdict):
     choice = dynamic_choice(evidence)
 
     def reject(report, data):
-        report["reviews"]["value_proposition"]["claims"][0]["verdict"] = verdict
+        next(iter(report["reviews"]["value_proposition"]["claims"].values()))[0]["verdict"] = verdict
 
     decision, _ = run_review([output(choice["text"], choice["required_source_ids"])], evidence, reject)
     if verdict == "UNVERIFIABLE":
@@ -232,8 +226,8 @@ def test_bound_proposal_separates_factual_fidelity_from_empirical_validation():
     view = captured["data"]["outputs"]["value_proposition"]
     assert view["audit_scope"] == "authorized_prospective_proposal"
     assert decision["empirical_validation"]["value_proposition"] == "REQUIRED"
-    schema = captured["schema"]["properties"]["reviews"]["properties"]["value_proposition"]
-    assert schema["properties"]["claims"]["items"]["properties"]["verdict"]["enum"] == [
+    schema = captured["schema"]["$defs"]["Judgments0"]
+    assert schema["items"]["properties"]["verdict"]["enum"] == [
         "CLEAR", "UNSUPPORTED", "CONTRADICTED"]
     assert decision["status"] == "verified"
 
@@ -271,18 +265,18 @@ def test_prospective_scope_cannot_be_obtained_by_a_producer_label(alteration):
     assert decision["status"] == "rejected"
 
 
-def test_source_fact_keeps_unverifiable_verdict_over_complete_free_atoms():
+def test_source_fact_keeps_unverifiable_verdict_over_complete_units():
     req = invocation("course")
     evidence = verification_inputs(req)
     identity = next(identity for identity, source in evidence.items() if source["role"] == "product_truth")
     text = evidence[identity]["text"]
 
     def uncertain(report, data):
-        report["reviews"]["offer"]["claims"][0]["verdict"] = "UNVERIFIABLE"
+        next(iter(report["reviews"]["offer"]["claims"].values()))[0]["verdict"] = "UNVERIFIABLE"
 
     decision, captured = run_review([output(text, [identity], name="offer")], evidence, uncertain)
     assert captured["data"]["outputs"]["offer"]["audit_scope"] == "source_fact"
-    assert decision["source_unit_coverage"]["offer"] == []
+    assert len(decision["source_unit_coverage"]["offer"]) == 3
     assert decision["status"] == "rejected"
     assert decision["findings"][0]["status"] == "UNVERIFIABLE"
 
@@ -301,7 +295,7 @@ def test_rtb_checks_owner_scope_and_keeps_independent_veto(kind):
         if kind == "unfulfilled":
             reviewed["output_fulfilled"] = False
         if kind == "unverifiable":
-            reviewed["claims"][0]["verdict"] = "UNVERIFIABLE"
+            reviewed["claims"]["whole"][0]["verdict"] = "UNVERIFIABLE"
 
     decision, captured = run_review([output(text, ["owner"], name="RTB")], evidence, verifier_verdict)
     expected = {

@@ -4,14 +4,15 @@ import re
 
 from app.marketing_orchestrator.quality_gates.contracts import BlockingReason
 from app.marketing_orchestrator.strategy import (
-    AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, key, requested_audience_message_count,
+    AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, VISUAL_BRIEF, key, requested_audience_message_count,
     requested_post_variant_count, requested_visual_brief,
 )
-from app.marketing_tools.business_quantity import quoted_prices
+from app.marketing_tools.business_quantity import item_count, quoted_prices, standalone_price
 from app.module_registry import ModuleId
 
-from .common import ExecutorOutputError, OutputFailureStage, WireRule
+from .common import ExecutorOutputError, OutputFailureStage, SemanticRule, StatementSemanticsError, WireRule
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
+from .numeric_quantity import has_numeric_quantity
 from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
 
@@ -96,6 +97,55 @@ def _compose_ads(request, posts, requirements):
     return {"headline": headline, "body": body, "cta": cta}
 
 
+_RATIO = re.compile(r"(?<!\d)([1-9]\d?)\s*[:×]\s*([1-9]\d?)(?!\d)")
+_OFFER_KEYS = {"product", "product_or_offer", "product_truth", "confirmed_business_fact"}
+_EXACT_SUBJECT = re.compile(r"\b(?:ровно|exactly)\s+(\w+)\s+([^.,;!?\n]+)", re.I)
+
+
+def _brief_remainder(text, instruction):
+    """Check explicit composition constraints before validating other quantities."""
+    ratio = _RATIO.search(instruction)
+    if ratio:
+        if _RATIO.findall(text) != [ratio.groups()]:
+            raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
+        text = _RATIO.sub(" ", text, count=1)
+    target = _EXACT_SUBJECT.search(instruction)
+    if target and (count := item_count(target[1])):
+        matches = list(_EXACT_SUBJECT.finditer(text))
+        if (len(matches) != 1 or item_count(matches[0][1]) != count
+                or re.search(r"\b(?:не|not)\s+$", text[:matches[0].start()], re.I)
+                or matches[0][2].strip().casefold() != target[2].strip().casefold()):
+            raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
+        text = text[:matches[0].start()] + " " + text[matches[0].end():]
+    return text
+
+
+def _copy_quantities(text, sources, *, price=None, window=None):
+    """Check supplied assertions as a whole, before any server numbering."""
+    if text.strip() in sources:
+        return
+    for line in re.split(r"(?<=[.!?])\s+|\n(?=\s*(?:цена|стоимость|price)\b)", text.strip(), flags=re.I):
+        if line in sources or (price and price in standalone_price(line)):
+            continue
+        if window:
+            line = _WINDOW.sub(lambda m: " " if m.groups() == window else m[0], line)
+        if has_numeric_quantity(line):
+            raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
+
+
+def _validate_copy(request, post, evidence, requirements):
+    sources = {e.value.strip() for e in evidence if e.input_key in _OFFER_KEYS and isinstance(e.value, str)}
+    window = _visit_window(request)
+    for copy in post if isinstance(post, list) else [post]:
+        for field in ("headline", "body", "cta"):
+            value = copy[field]
+            if field == "cta" and value == requirements.get("cta"):
+                continue
+            for item in value if isinstance(value, list) else [value]:
+                text = item["text"] if isinstance(item, dict) else item
+                _copy_quantities(text, sources, price=requirements.get("price"), window=window)
+
+
 class CreatorExecutor(BaseExecutor):
     module_id = ModuleId.CREATOR
     executor_key = "creator.v1"
@@ -142,7 +192,13 @@ with the actual composition, format, subject and constraints. An instruction to
 prepare a brief later is not a deliverable. Use the specified aspect ratio numerically
 (e.g. 4:5). Carry supplied subjects, counts and limitations exactly. A brief is
 a text concept, not produced media. No new discounts, scarcity, testimonials, awards, numbers, social proof or
-guarantees. Do not promise platform-specific current compliance without evidence."""
+guarantees. Keep rationales qualitative. If a number is necessary, copy the
+complete supplied product statement verbatim as a standalone sentence with
+all qualifiers. Put an explicitly required price on its own line. Preserve
+the requested image ratio exactly once and use the exact visit window.
+Copy any "exactly N subjects" or "ровно N предметов" requirement verbatim
+as a separate sentence in the visual brief. Never publish internal numbers.
+Do not promise platform-specific current compliance without evidence."""
     limitation = "Text post and creative hypotheses only; no image/video generation, platform-current compliance or performance validation."
 
     def model_input_for(self, request, data, evidence, parents):
@@ -206,18 +262,15 @@ guarantees. Do not promise platform-specific current compliance without evidence
         outputs = [{"output_name": name, **payload["outputs"][name]} for name in request.expected_outputs]
         payload = {**payload, "outputs": outputs}
         requirements = _copy_format(request)
+        if requested_visual_brief(request.context_packet) and (
+            "visual_briefs" not in request.expected_outputs or not any(e.input_key == VISUAL_BRIEF for e in evidence)
+        ):
+            raise ValueError("Missing requested visual brief")
+        _validate_copy(request, payload["post"], evidence, requirements)
         if requirements.get("ad_count"):
             return {**payload, "post": _compose_ads(request, payload["post"], requirements)}
         if requirements:
             return {**payload, "post": _bounded_copy(TextPost.model_validate(payload["post"]), requirements)}
-        brief = requested_visual_brief(request.context_packet)
-        if brief is not None:
-            statement = next((row["text"] for row in outputs if row["output_name"] == "visual_briefs"), None)
-            if statement is None:
-                raise ValueError("Missing requested visual brief")
-            ratio = re.search(r"(?<!\d)([1-9]\d?)\s*[:×]\s*([1-9]\d?)(?!\d)", brief[0])
-            if ratio and not re.search(rf"(?<!\d){ratio[1]}\s*[:×]\s*{ratio[2]}(?!\d)", statement):
-                raise ValueError("Textual brief must preserve the requested aspect ratio")
         if requested_post_variant_count(request.context_packet) is not None:
             variants = [item.strip() for item in payload["post"]["body"]]
             sources = {" ".join(s.split()).rstrip(".") for s in self._audience_sources(scoped_facts(request))}
@@ -282,6 +335,16 @@ guarantees. Do not promise platform-specific current compliance without evidence
             AUDIENCE_MESSAGE_COUNT, POST_VARIANT_COUNT, "creator_copy_format",
         }))
         return await self.generate(request, evidence)
+
+    def validate_statement(self, statement, local, parents):
+        cited = [local[eid] for eid in statement.evidence_ids]
+        sources = {e.value.strip() for e in cited if e.input_key in _OFFER_KEYS and isinstance(e.value, str)}
+        text = statement.text
+        if statement.output_name == "visual_briefs":
+            for item in local.values():
+                if item.input_key == VISUAL_BRIEF:
+                    text = _brief_remainder(text, item.value[0])
+        _copy_quantities(text, sources)
 
     def build_result(self, request, output, evidence, parents):
         facts = scoped_facts(request)

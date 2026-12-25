@@ -126,7 +126,7 @@ def test_rtb_retains_demonstration_source_and_unrestricted_boolean_map():
     assert fully_accepted(result, quality['accepted_result_ids'], quality['accepted_claim_ids'])
 
     def cite_demo(report, data):
-        report['reviews']['RTB']['claims'][0]['support_ids'] = [demo_id]
+        report['reviews']['RTB']['claims']['whole'][0]['support_ids'] = [demo_id]
 
     decision, _ = run_review(list(result.payload['outputs']), verification_inputs(req), cite_demo)
     assert decision['status'] == 'verified', decision
