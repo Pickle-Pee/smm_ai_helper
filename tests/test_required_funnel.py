@@ -97,6 +97,13 @@ def test_model_cannot_invent_an_unrequested_webinar_conversion():
                                proposal=(M.REGISTRATION_TO_PURCHASE,), excerpt=WEB)
 
 
+@pytest.mark.parametrize("negative", ["но не включай воронку", "не добавляй воронку", "без воронки", "исключи воронку"])
+def test_pilot_plan_can_explicitly_exclude_a_funnel(negative):
+    task = f"Предложи план пилота, {negative}."
+    assert not strategy(task, PILOT, proposal=(M.INQUIRY_TO_ESTIMATE,), excerpt=PILOT)
+    assert not strategy(task, PILOT)
+
+
 def test_mention_of_known_conversion_does_not_authorize_model_cost():
     task = "Дай план продвижения. Конверсия уже известна.\nОграничения: не считай стоимость визита."
     assert "÷" not in strategy(task, BOOK, proposal=(M.COST_PER_VISIT,), excerpt=BOOK)

@@ -24,7 +24,10 @@ _STAGES = {
 _OVERALL = re.compile(r"\b(?:общ|сквозн|итогов|суммарн)\w*\b")
 _EACH = re.compile(r"\b(?:по кажд\w+ (?:канал|когорт|период|месяц)\w*|отдельно|раздельно|по (?:каналам|когортам|периодам|месяцам))\b")
 _HEADER = re.compile(r"^(?:продукт|география|аудитория|цель|бюджет|ограничения):", re.I)
-_NEGATED = re.compile(r"\b(?:не (?:нужно |надо )?(?:счита|рассчитыва|показыва|вычисля)|без расч[её]т)")
+_NEGATED = re.compile(
+    r"\b(?:не (?:нужно |надо )?(?:счита|рассчитыва|показыва|вычисля|включа|добавля|выводи|давай)|"
+    r"без (?:расч[её]т|воронк)|исключи\w* (?:из плана )?воронк|воронк\w* не нужн)"
+)
 _HISTORY = re.compile(r"исходные метрики:|прошл\w* (?:месяц|квартал):|предыдущий поток:|факт,? период:")
 _UNSAFE = re.compile(
     r"\b(?:это|данные)\s+(?:пример|план|прогноз|гипотеза)\b|"
@@ -170,7 +173,7 @@ def requested_cohorts(message, *, direct=False):
     if not rows and direct:
         return None
     task = re.sub(r"\b(оцен\w*) стоимости\b", r"\1", task)
-    clauses = re.split(r"[.!?;]|,\s+(?=не |посчита|рассчита)|\s+(?=без расч[её]та)", task)
+    clauses = re.split(r"[.!?;]|,\s+(?=(?:но |а )?не |посчита|рассчита)|\s+(?=без расч[её]та)", task)
     active = " ".join(part + "." for part in clauses if not _NEGATED.search(part))
     antecedent = re.search(r"\bих\s+(?:прошлую\s+)?стоимость", active)
     requests = [part for part in active.split(".")
