@@ -33,7 +33,48 @@ def strategy_evidence(evidence):
             for item in evidence if item.input_key in STRATEGY_SOURCE_ROLES and isinstance(item.value, str)}
 
 
-def strategy_selection_catalog(evidence):
+def usp_proposal(sources, count):
+    """Offer hypotheses by buying situation, tied to the complete owner inputs."""
+    product = _single_source(sources, "product_identity")
+    audience = _single_source(sources, "audience")
+    truth = _single_source(sources, "product_truth")
+    if not product or not audience or not truth or count not in (1, 2, 3):
+        raise ValueError("Missing USP scope")
+
+    def label(row, fallback):
+        text = " ".join(row[1].split())
+        return fallback if has_numeric_quantity(text) or len(text) > 180 else _quoted(text)
+
+    subject = label(product, "Предложение из брифа")
+    target = label(audience, "Аудитория из брифа")
+    need = _single_source(sources, "customer_need")
+    task = label(need, "") if need else ""
+    motivation = f"решить задачу «{task.strip('«»')}»" if task else "сразу понимать, что входит в предложение"
+    alternative = _single_source(sources, "current_alternative")
+    comparison = label(alternative, "привычный способ") if alternative else "привычный способ"
+    conditions = label(truth, "см. полный состав предложения и ограничения в разделе «Оффер»")
+    angles = [
+        (f"{subject} — выбор под конкретную задачу",
+         f"{subject} для тех, кому важно {motivation}. Условия — {conditions}.",
+         "выбирают впервые", "на старте важно понять, подходит ли предложение для конкретной задачи"),
+        (f"{subject} — альтернатива привычному решению",
+         f"Вместо варианта «{comparison.strip('«»')}» — {subject} с понятным составом предложения. {conditions}.",
+         "сравнивают альтернативы", "можно сопоставить объём предложения с привычным способом"),
+        (f"{subject} — выбор с учётом ограничений",
+         f"Условия до принятия решения — {conditions}. С {subject} можно заранее оценить, подходит ли вам такой порядок.",
+         "готовы принять решение", "оставшиеся сомнения могут касаться условий получения результата"),
+    ]
+    blocks = [f"Позиционирование: {position}\nУТП: {promise}\nСегмент: {target} — {segment}\nПочему: {reason}."
+              for position, promise, segment, reason in angles[:count]]
+    ids = [product[0], audience[0], truth[0]]
+    if count > 1 and alternative:
+        ids.append(alternative[0])
+    if need:
+        ids.append(need[0])
+    return {"text": "\n\n".join(blocks), "required_source_ids": sorted(ids)}
+
+
+def strategy_selection_catalog(evidence, *, usp_count=None):
     """Request-scoped opaque choices; only the server renders selected prose."""
     import hashlib
     import json
@@ -41,9 +82,12 @@ def strategy_selection_catalog(evidence):
     sources = strategy_evidence(evidence)
     if not any(row["role"] == "product_identity" for row in sources.values()):
         return {}
+    options = build_strategy_choices(sources, prefer_specific=True, bound_offer=True)
+    if usp_count:
+        options["USP_directions"] = (usp_proposal(sources, usp_count),)
     return {name: {"strategy_" + hashlib.sha256(json.dumps(choice, sort_keys=True, ensure_ascii=False).encode()).hexdigest(): choice
                    for choice in choices}
-            for name, choices in build_strategy_choices(sources, prefer_specific=True, bound_offer=True).items()}
+            for name, choices in options.items()}
 
 
 POSITIONING_OUTPUT_PURPOSES: dict[str, str] = {
@@ -672,4 +716,8 @@ def build_strategy_choices(
     if audience and (not choices["positioning_statement"] or not prefer_specific and legacy_numbered_fallback):
         add("positioning_statement", f"Для аудитории, указанной владельцем, предлагаем проверить позиционирование "
             f"с акцентом на теме «{angle}»; ценность акцента требует проверки.", (*terms, audience[0]))
+    if bound_offer and not prefer_specific and product and audience and truth:
+        # The independent verifier reconstructs exact proposals from the same
+        # owner sources. A match never overrides a negative review.
+        choices["USP_directions"].extend(usp_proposal(evidence, n) for n in (1, 2, 3))
     return {name: tuple(options) for name, options in choices.items()}

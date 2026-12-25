@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
+from app.copilot_topics import finding_heading, finding_status, human
 from app.models import Membership, Organization, Project, User, WorkspaceMessage, WorkspaceResultSnapshot, WorkspaceThread
 from app.services import organizations, telegram_brand_selection, web_telegram_archive, workspace_results
 from app.web_security import WebFailure
@@ -153,7 +154,7 @@ def _preview(text):
     return text[:4000 - len(_PREVIEW) - 3].rstrip() + "…\n\n" + _PREVIEW
 
 
-def saved_reply(snapshot):
+def saved_reply(snapshot, *, full=False):
     try:
         if workspace_results.canonical_hash(snapshot.payload) != snapshot.payload_hash:
             return None
@@ -161,12 +162,32 @@ def saved_reply(snapshot):
     except (ValueError, WebFailure):
         return None
     if isinstance(decoded, WebChatReply):
-        return _preview(decoded.reply)
+        return decoded.reply if full else _preview(decoded.reply)
     if snapshot.kind == "RUN":
-        sections = list(web_telegram_archive.graph_sections(decoded))
+        sections = list(web_telegram_archive.graph_sections(decoded, include_limitations=not full))
+        if full:
+            notes = list(decoded.limitations)
+            if decoded.strategy:
+                notes.extend(decoded.strategy.limitations)
+            for detail in decoded.details:
+                notes.extend(detail.limitations)
+                if hasattr(detail, "findings"):
+                    sections.append(("Основания выводов", "\n".join(
+                        f"{finding_heading(row.topic)} — {finding_status(row.kind, row.confidence)}" for row in detail.findings)))
+                    if detail.sources:
+                        sections.append(("Источники", "\n".join(
+                            " ".join(filter(None, (human(source.label), source.url))) for source in detail.sources)))
+            if decoded.experiments:
+                notes.extend(decoded.experiments.limitations)
+            if decoded.evidence_coverage:
+                notes.extend(decoded.evidence_coverage.limitations)
+            if notes:
+                sections.append(("Ограничения разделов", "\n".join(dict.fromkeys(map(human, notes)))))
     else:
         sections = web_telegram_archive.copilot_sections(decoded)
     text = "\n\n".join(f"{heading}\n{body}" for heading, body in sections)
+    if full:
+        return text or None
     if len(text) > 4000 and snapshot.kind == "RUN":
         # A long strategy precedes the authoritative equations in the full
         # archive. Prioritize complete lines and never cut a number in half.
@@ -184,7 +205,7 @@ def saved_reply(snapshot):
     return _preview(text) or None
 
 
-async def bot_messages(db, actor, thread_id, limit, before):
+async def _shared_thread(db, actor, thread_id):
     scope = await live_scope(db, actor)
     # The current grant and preference fence revocation. Saved Workspace rows
     # are read without taking the thread lock used by execution.
@@ -192,6 +213,27 @@ async def bot_messages(db, actor, thread_id, limit, before):
     thread = await db.scalar(query.with_for_update(of=WorkspaceTelegramShare, read=True))
     if thread is None:
         raise WebFailure(404, "not_found")
+    return thread
+
+
+async def bot_result(db, actor, thread_id, seq, page):
+    # Reauthorize each page, including bookmarks reopened after a restart.
+    await _shared_thread(db, actor, thread_id)
+    snapshot = await db.scalar(select(WorkspaceResultSnapshot).where(
+        WorkspaceResultSnapshot.thread_id == thread_id, WorkspaceResultSnapshot.seq == seq))
+    text = saved_reply(snapshot, full=True) if snapshot else None
+    if not text:
+        raise WebFailure(404, "not_found")
+    # Leave room for navigation even if every character takes two UTF-16 units.
+    size = 1750
+    start = (page - 1) * size
+    if start >= len(text):
+        raise WebFailure(404, "not_found")
+    return {"text": text[start:start + size], "pages": (len(text) + size - 1) // size}
+
+
+async def bot_messages(db, actor, thread_id, limit, before):
+    thread = await _shared_thread(db, actor, thread_id)
     sequence = message_sequence(thread_id)
     page = select(sequence)
     if before is not None:

@@ -769,8 +769,10 @@ def test_separate_ads_have_individual_headlines_and_calls_to_action(invalid, quo
         return
     created = dispatch(req, model)
     post = created.payload["post"]
-    assert "\n".join(post[key] for key in ("headline", "body", "cta")) == (
-        "Для студентов\nВедите конспекты. 360 ₽.\nВ чат!\n\nДля преподавателей\nГотовьте лекции. 360 ₽.\nВ чат!")
+    assert post["headline"] == "Варианты объявлений" and not post["cta"]
+    assert post["body"] == (
+        "Вариант 1\nЗаголовок: Для студентов\nТекст: Ведите конспекты. 360 ₽.\nCTA: В чат!\n\n"
+        "Вариант 2\nЗаголовок: Для преподавателей\nТекст: Готовьте лекции. 360 ₽.\nCTA: В чат!")
     schema = model.calls[0]["response_schema"]["properties"]["post"]
     assert schema["minItems"] == schema["maxItems"] == 2
 

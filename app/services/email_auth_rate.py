@@ -10,6 +10,10 @@ from app.redis_keys import EMAIL_AUTH_PREFIX
 WINDOW = 300
 SOURCE_LIMIT = 30
 SUBJECT_LIMIT = 5
+# Internal, authenticated Telegram navigation only. Never share these buckets
+# with linking, authentication, code challenges or requests that can generate.
+_HISTORY_READS = {"linked-web-threads-read_saved_result", "linked-web-threads-read_shared_messages"}
+HISTORY_PAGE_LIMIT = 120
 _CONSUME = """
 for i, key in ipairs(KEYS) do
     if tonumber(redis.call('GET', key) or '0') >= tonumber(ARGV[i + 1]) then return 0 end
@@ -63,9 +67,10 @@ async def allow(operation, source, subject=None, *, telegram_actor=False):
 
     source_key = "actor:" + str(source) if telegram_actor else "ip:" + network_source(source)
     keys = [prefix + digest(source_key)]
-    limits = [SOURCE_LIMIT]
+    navigation = telegram_actor and operation in _HISTORY_READS
+    limits = [HISTORY_PAGE_LIMIT if navigation else SOURCE_LIMIT]
     if subject is not None:
         keys.append(prefix + digest("subject:" + subject))
-        limits.append(SUBJECT_LIMIT)
+        limits.append(HISTORY_PAGE_LIMIT if navigation else SUBJECT_LIMIT)
     async with Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2) as redis:
         return bool(await redis.eval(_CONSUME, len(keys), *keys, WINDOW, *limits))

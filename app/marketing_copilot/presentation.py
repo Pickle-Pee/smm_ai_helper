@@ -37,7 +37,7 @@ _BUSINESS_QUESTIONS = {
 
 
 def clarification_actions(clarification, message):
-    if clarification.code == "strategy_resources_unclear":
+    if clarification.code in {"strategy_resources_unclear", "output_shape_unclear"}:
         return list(clarification.blocking_reasons)
     if re.search("[а-яё]", message, re.I):
         if len(clarification.alternatives) == 1:

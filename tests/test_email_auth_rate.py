@@ -81,3 +81,22 @@ def test_atomic_limits_do_not_share_a_global_authentication_bucket(monkeypatch):
                     await redis.delete(*keys)
 
     asyncio.run(run())
+
+def test_history_pages_do_not_share_auth_limits(monkeypatch):
+    url = os.getenv("REDIS_TEST_URL")
+    if not url:
+        pytest.skip("REDIS_TEST_URL is required for the Redis admission test")
+    monkeypatch.setattr(settings, "WEB_AUTH_RATE_LIMIT_SECRET", SecretStr(uuid4().hex))
+    monkeypatch.setattr(settings, "REDIS_URL", url)
+    actor = uuid4().int >> 80
+
+    async def consume(operation, count):
+        return [await rate.allow(operation, actor, str(actor), telegram_actor=True) for _ in range(count)]
+
+    async def exercise():
+        assert await consume("account-link-bot", 6) == [True] * 5 + [False]
+        assert await consume("linked-web-threads-read_shared_messages", 10) == [True] * 10
+        assert await consume("linked-web-threads-read_saved_result", 121) == [True] * 120 + [False]
+        assert await consume("account-link-bot", 1) == [False]
+
+    asyncio.run(exercise())

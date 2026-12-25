@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import delete, func, select
 
 from app.config import settings
@@ -36,6 +37,7 @@ def test_saved_strategy_preserves_research_calendar_funnel_and_post():
     )
     run = RunResponse(
         run_id="a" * 64, status=RunStatus.COMPLETED, strategy=strategy,
+        limitations=["Market research was not supplied."],
         details=[
             Findings(kind="market_analysis", findings=[
                 Finding(topic="Рынок", text="Наблюдение с источником", kind="OBSERVATION", confidence="MEDIUM"),
@@ -56,6 +58,10 @@ def test_saved_strategy_preserves_research_calendar_funnel_and_post():
     assert "Стоимость визита — 800 ₽" in rendered
     assert "Образовательный пост\n\nТекст публикации\n\nОставьте заявку" in rendered
     assert "Наблюдение с источником" in rendered
+    full = web_shared_history.saved_reply(snapshot, full=True)
+    assert "Наблюдение, средняя уверенность." in full
+    assert "Источники исследования рынка не предоставлены." in full
+    assert "Market research" not in full and "MEDIUM" not in full
 
 
 def test_long_saved_strategy_keeps_complete_funnel_once_and_marks_preview():
@@ -68,6 +74,8 @@ def test_long_saved_strategy_keeps_complete_funnel_once_and_marks_preview():
                                payload_hash=workspace_results.canonical_hash(payload))
     text = web_shared_history.saved_reply(snapshot)
     assert len(text) <= 4000 and text.count("\n".join(lines)) == 1
+    full = web_shared_history.saved_reply(snapshot, full=True)
+    assert len(full) > 4000 and full.count(section.text) == len(web_telegram_archive.STRATEGY_HEADINGS)
     assert "сокращён" in text
     assert web_shared_history.saved_reply(snapshot) == text
     assert workspace_results.canonical_hash(payload) == snapshot.payload_hash
@@ -75,7 +83,8 @@ def test_long_saved_strategy_keeps_complete_funnel_once_and_marks_preview():
     assert web_shared_history.saved_reply(snapshot) is None
 
 
-def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_database, configured, monkeypatch):
+@pytest.mark.parametrize("long_run", [False, True])
+def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_database, configured, monkeypatch, long_run):
     async def database():
         async with mvp_database() as db:
             yield db
@@ -165,14 +174,23 @@ def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_databa
 
                 request_id = uuid4()
                 reply = WebChatReply(reply="A saved reply", follow_up_question=None).model_dump(mode="json")
+                kind, schema = "CHAT_REPLY", "web_chat.v1"
+                if long_run:
+                    section = StrategySection(text="Стратегия 🫖 " * 90, items=["Действие"])
+                    strategy = Strategy(**dict.fromkeys(web_telegram_archive.STRATEGY_HEADINGS, section),
+                                        funnel_report=["Стоимость визита — 800 ₽"], limitations=["Только для пилота"])
+                    reply = RunResponse(run_id="a" * 64, status=RunStatus.COMPLETED, strategy=strategy).model_dump(mode="json")
+                    kind, schema = "RUN", "copilot_api.v1"
+                snapshot = SimpleNamespace(kind=kind, schema_version=schema, payload=reply,
+                                           payload_hash=workspace_results.canonical_hash(reply))
                 async with mvp_database.begin() as db:
                     db.add(WorkspaceMessage(id=request_id, thread_id=thread_id, author_id=web_owner, seq=1,
                                             request_key="w-01939f6c-8a10-7c3e-9b1a-4d5e6f708192", revision=1,
                                             input_json={"message": "A saved question", "context": {"product_truth": "not exported"}}))
                     await db.flush()
                     db.add(WorkspaceResultSnapshot(id=uuid4(), assistant_id=uuid4(), request_id=request_id,
-                                                   thread_id=thread_id, seq=2, state="completed", kind="CHAT_REPLY",
-                                                   schema_version="web_chat.v1", writer_version="workspace.v1",
+                                                   thread_id=thread_id, seq=2, state="completed", kind=kind,
+                                                   schema_version=schema, writer_version="workspace.v1",
                                                    payload=reply, payload_hash=workspace_results.canonical_hash(reply)))
                 async with mvp_database.begin() as writer:
                     await writer.execute(select(WorkspaceThread.id).where(WorkspaceThread.id == thread_id).with_for_update())
@@ -180,7 +198,7 @@ def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_databa
                 assert latest.status_code == 200, latest.text
                 assert latest.headers["Cache-Control"] == "private, no-store"
                 assert latest.json()["items"] == [
-                    {"seq": 2, "role": "assistant", "text": "A saved reply", "result_kind": "CHAT_REPLY", "source_channel": "web"},
+                    {"seq": 2, "role": "assistant", "text": web_shared_history.saved_reply(snapshot), "result_kind": kind, "source_channel": "web"},
                 ]
                 older = await bot.get(bot_messages, headers=bot_headers,
                                       params={"before_seq": latest.json()["prev_before_seq"]})
@@ -188,12 +206,26 @@ def test_explicit_share_reads_existing_sequence_and_revokes_on_unlink(mvp_databa
                     {"seq": 1, "role": "user", "text": "A saved question", "result_kind": None, "source_channel": "web"},
                 ]
                 assert "not exported" not in older.text
+                full = f"{BOT_COLLECTION}/{thread_id}/results?seq=2"
+                first = (await bot.get(full, headers=bot_headers)).json()
+                assert first == await call(web_shared_history.bot_result, actor, thread_id, 2, 1)
+                pages = first["pages"]
+                assert (pages > 1) == long_run
+                parts = [(await bot.get(full + f"&page={n}", headers=bot_headers)).json()["text"]
+                         for n in range(1, pages + 1)]
+                assert "".join(parts) == web_shared_history.saved_reply(snapshot, full=True)
+                if long_run:
+                    assert "сокращён" in latest.text
+                    assert "Только для пилота" in parts[-1]
+                assert (await bot.get(full, headers=foreign_headers)).status_code == 404
+                assert (await bot.get(full + f"&page={pages + 1}", headers=bot_headers)).status_code == 404
 
                 async with mvp_database.begin() as unlink:
                     await unlink.execute(select(User.id).where(User.id == web_owner).with_for_update())
                     busy = await asyncio.wait_for(browser.get(target), 3)
                     assert busy.json()["code"] == "request_conflict"
                 assert (await browser.delete(target)).status_code == 204
+                assert (await bot.get(full, headers=bot_headers)).status_code == 404
                 assert (await bot.get(bot_messages, headers=bot_headers)).status_code == 404
                 assert (await browser.put(target)).status_code == 200
                 await call(links.unlink, session.id, PASSWORD)

@@ -30,3 +30,48 @@ def funnel_value(value: str) -> str:
     if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?E[+-][0-9]{1,2}", value):
         return format(Decimal(value), "f")
     return value
+
+
+TRANSLATIONS = {
+    "customer_job_or_need was not supplied; customer job and demand context are hypotheses requiring validation.":
+        "Задача клиента не указана. Предположения о потребности и ситуации спроса нужно проверить.",
+    "relevant_alternative was not supplied; category, frame of reference and points of parity are hypotheses requiring validation.":
+        "Альтернатива не указана. Категорию, критерии сравнения и общие свойства предложений нужно проверить.",
+    "Positioning uses supplied product truth and optional predecessor claims; uniqueness and customer response require validation.":
+        "Позиционирование основано на предоставленных сведениях. Уникальность и реакцию клиентов нужно проверить.",
+    "Validate working strategic hypotheses before treating them as confirmed conclusions.":
+        "Проверьте рабочие гипотезы стратегии, прежде чем делать выводы.",
+    "One or more roadmap weeks are missing the requested measurable checkpoint.":
+        "Для части недель не указано, как измерить результат.",
+    "Additional context or an accessible source is required.": "Нужны дополнительные сведения или доступный источник.",
+    "Review the supplied context and sources, then submit a new request key.": "Проверьте сведения и источники, затем начните новый запрос: /new",
+    "Market research was not supplied.": "Источники исследования рынка не предоставлены.",
+    "Competitor research was not supplied.": "Источники исследования конкурентов не предоставлены.",
+    "Text post and creative hypotheses only; no image/video generation, platform-current compliance or performance validation.": "Доступны только текстовый пост и креативные гипотезы; генерация изображений и видео, проверка актуальных требований платформ и оценка эффективности не выполняются.",
+    "Only one competitor was analyzed.": "Проанализирован только один конкурент.",
+    "Economics are unavailable; profitability and affordability remain unknown.": "Данных об экономике нет: прибыльность и доступность ресурсов не оценены.",
+    "One competitor analysis is unavailable.": "Анализ одного из конкурентов недоступен.",
+    "Market research is unavailable.": "Исследование рынка недоступно.",
+    "Experiments are unavailable.": "Эксперименты не сформированы: план экспериментов не получен или не прошёл автоматическую проверку, поэтому не показывается. Остальные результаты выше проверены и сохранены; для плана экспериментов можно отправить новый запрос.",
+    "Experiments are temporarily disabled.": "План экспериментов временно не формируется: эта часть отключена на время доработки. Позиционирование и стратегия сформированы как обычно.",
+    "An optional result is unavailable.": "Один из дополнительных результатов недоступен.",
+    "Evidence coverage is limited.": "Исследование охватывает не все источники.",
+    "The requested qualified lead definition is missing.": "В результате нет запрошенного определения квалифицированной заявки.",
+    "Public page; published assertions are not independently verified": "Публичная страница; её утверждения независимо не проверены",
+    "Supplied business context; not independently verified": "Предоставленные сведения о бизнесе; независимо не проверены",
+    "Caller-supplied source excerpt; not independently verified": "Предоставленная выдержка из источника; независимо не проверена",
+    **FUNNEL_ASSUMPTIONS,
+    "Strategic synthesis of supplied context only; missing market or economics evidence cannot support factual market, profitability or affordability claims.": "Стратегия построена только на предоставленных сведениях: без данных о рынке и экономике выводы о рынке, прибыльности и доступности ресурсов не делаются.",
+    "Economics absent: profitability, budget affordability and unit economics are unknown; resource priorities are qualitative.": "Данных об экономике нет: прибыльность, достаточность бюджета и юнит-экономика неизвестны; приоритеты ресурсов указаны качественно.",
+    "Experiment designs are hypotheses, not forecasts; missing baseline, population, economics and resource inputs prevent formal sizing or causal conclusions.": "Эксперименты — гипотезы, а не прогнозы: без исходных показателей, размера аудитории, экономики и ресурсов нельзя рассчитать объём проверки или делать выводы о причинах.",
+}
+
+
+def human(text):
+    return TRANSLATIONS.get(text, text)
+
+
+def finding_status(kind, level):
+    kinds = {"OBSERVATION": "Наблюдение", "INFERENCE": "Вывод", "HYPOTHESIS": "Гипотеза", "RECOMMENDATION": "Рекомендация"}
+    confidence = {"UNKNOWN": "уверенность не оценена", "LOW": "низкая уверенность", "MEDIUM": "средняя уверенность", "HIGH": "высокая уверенность"}
+    return f"{kinds[kind]}, {confidence[level]}."

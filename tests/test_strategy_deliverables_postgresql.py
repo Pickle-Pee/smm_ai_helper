@@ -54,7 +54,8 @@ def test_requested_visual_brief_is_saved_and_presented_without_provider_replay(m
 
         def output(raw, data):
             if "post" in raw and with_posts:
-                raw["post"]["body"] = variants
+                titles = ["Семейный архив", "Фотографии с историей", "Подборка для встречи"]
+                raw["post"] = [dict(headline=h, body=b, cta="") for h, b in zip(titles, variants, strict=True)]
             for statement in raw["outputs"]:
                 if statement["output_name"] == "visual_briefs":
                     statement["text"] = brief
@@ -147,7 +148,8 @@ def test_grounded_pilot_preserves_scope_allocations_and_reads_without_another_ca
                         "Поисковая реклама: предложить аудит тем, кто уже ищет решение",
                     ]
                 if output["output_name"] == "roadmap":
-                    output["items"] = WEEKS[:2]
+                    output["items"] = ["Партнёрская рассылка: пригласить читателей",
+                                       "Поисковая реклама: проверить отклик на аудит"]
 
         model.change = operating_output
         executors = strategy_executors(model)
@@ -217,7 +219,7 @@ def test_strategy_deliverables(mvp_database, horizon, ready_post, roadmap_size, 
 
         def output(raw, data):
             if audience_copy and "post" in raw:
-                raw["post"]["body"] = messages
+                raw["post"].update(headline="Оцифровка архивов", body=messages, cta="Обсудить выезд")
             for statement in raw["outputs"]:
                 if statement["output_name"] == "roadmap":
                     assert data.get("requested_calendar_weeks") == (

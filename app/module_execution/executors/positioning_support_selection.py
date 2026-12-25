@@ -74,7 +74,8 @@ def rtb_source_catalog(evidence):
     return catalog
 
 
-def support_selection_wire_schema(canonical, output_type, names, evidence, parent_ids, *, parent_assertions=(), strategy_selection=False):
+def support_selection_wire_schema(canonical, output_type, names, evidence, parent_ids, *, parent_assertions=(), strategy_selection=False,
+                                  usp_count=None):
     """Transform only the exact server-built contract, never unknown constraints."""
     try:
         names, evidence, parent_ids = tuple(names), tuple(evidence), tuple(parent_ids)
@@ -88,7 +89,7 @@ def support_selection_wire_schema(canonical, output_type, names, evidence, paren
             _fail()
         definitions = {}
         from .positioning_strategy import strategy_selection_catalog
-        strategy_catalog = strategy_selection_catalog(evidence) if strategy_selection else {}
+        strategy_catalog = strategy_selection_catalog(evidence, usp_count=usp_count) if strategy_selection else {}
         source_roles = {item.record.evidence_id: STRATEGY_SOURCE_ROLES.get(item.input_key) for item in evidence}
         if strategy_selection and any(
             not citation_role_allowed(name, source_roles.get(identity))
@@ -263,13 +264,14 @@ def support_selection_wire_schema(canonical, output_type, names, evidence, paren
         _fail()
 
 
-def decode_support_selection_wire(payload, canonical, output_type, names, evidence, parent_ids, *, parent_assertions=(), strategy_selection=False):
+def decode_support_selection_wire(payload, canonical, output_type, names, evidence, parent_ids, *, parent_assertions=(), strategy_selection=False,
+                                  usp_count=None):
     """Only explicit typed choices become arrays; model arrays are forbidden."""
     try:
         names, evidence, parent_ids = tuple(names), tuple(evidence), tuple(parent_ids)
         choices = support_selection_catalog((e.record.evidence_id for e in evidence), parent_ids)
         schema = support_selection_wire_schema(canonical, output_type, names, evidence, parent_ids,
-            parent_assertions=parent_assertions, strategy_selection=strategy_selection)
+            parent_assertions=parent_assertions, strategy_selection=strategy_selection, usp_count=usp_count)
         if type(payload) is not dict or not Draft202012Validator(schema).is_valid(payload):
             _fail()
         result = deepcopy(payload)
@@ -278,7 +280,7 @@ def decode_support_selection_wire(payload, canonical, output_type, names, eviden
         product_sources = product_source_catalog(evidence)
         product_literals = {source["text"] for source in product_sources.values()}
         from .positioning_strategy import strategy_selection_catalog
-        strategy_catalog = strategy_selection_catalog(evidence) if strategy_selection else {}
+        strategy_catalog = strategy_selection_catalog(evidence, usp_count=usp_count) if strategy_selection else {}
         outputs = []
         for name in names:
             statement = result["outputs"][name]

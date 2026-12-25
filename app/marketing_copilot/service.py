@@ -32,6 +32,7 @@ from .context_resolver import ContextEntry
 from .context_projection import InterpretedRequest, merge_projected_context, validate_interpreted_request
 from .contracts import CopilotContractError, ExecutionMode, IntentKind, ReasonCode
 from .observability import stage_timing
+from .orchestrator_adapter import UnclearOutput
 
 
 def identity(*parts):
@@ -181,6 +182,8 @@ class MarketingCopilotService:
         try:
             interpretation, scoped = self.adapter.adapt(decision, context, message=request.message,
                                                         strategy_evidence=strategy_evidence)
+        except UnclearOutput as exc:
+            return needs("output_shape_unclear", (("requested_output",),), (str(exc),))
         except ObservationsNeeded as exc:
             return needs("strategy_resources_unclear", ((exc.field,),), (QUESTIONS[exc.field],))
         try:
