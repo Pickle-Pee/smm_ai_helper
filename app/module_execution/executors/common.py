@@ -25,7 +25,7 @@ from app.module_execution.errors import ModuleCompatibilityError, ModuleExecutio
 from app.module_registry import ModuleId, ModuleRegistry, ModuleResultStatus
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 
-from .numeric_quantity import has_note_quantity
+from app.marketing_tools.numeric_quantity import has_note_quantity
 from .schemas import OutputBase
 from .diagnostics import statement_metadata
 from .provider_schema import schema_measurement

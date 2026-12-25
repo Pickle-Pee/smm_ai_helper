@@ -10,7 +10,7 @@ import pytest
 from app.module_execution.executors import provider_language as language
 from app.module_execution.executors.cmo_demo_plans import DEMO_FREE_PATTERN, PLAN_NOTES
 from app.module_execution.executors.provider_schema import nodes
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from app.module_execution.executors.qualitative_generation import QUALITATIVE_GENERATION_PATTERN
 from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor
 from tests.test_cmo_support_wire import contracts, scoped_request, wire_output

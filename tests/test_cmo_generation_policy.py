@@ -19,7 +19,7 @@ from app.module_execution.executors.cmo_support_wire import (
     support_selection_catalog, support_selection_wire_schema, decode_support_selection_wire,
 )
 from app.module_execution.executors.cmo_demo_plans import DEMO_FREE_PATTERN, DEMO_ITEMS_NOTE, DEMO_PLAN_NOTES, PLAN_NOTES
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from app.module_execution.executors.provider_schema import nodes
 from app.module_execution.executors.qualitative_generation import QUALITATIVE_GENERATION_PATTERN
 from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor

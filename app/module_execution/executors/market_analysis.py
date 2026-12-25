@@ -17,7 +17,7 @@ from .common import (LocalEvidence, SemanticRule, StatementSemanticsError, block
                      first_party_evidence, parent_claims, plain, scoped_facts, stable_id)
 from .intelligence_common import IntelligenceExecutor, require_supported_numbers
 from .intelligence_schemas import MarketOutput, SuppliedMarketSource
-from .numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
+from app.marketing_tools.numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
 from .provider_schema import has_enum_control_character
 from .support_schema import check_schema_bounds
 

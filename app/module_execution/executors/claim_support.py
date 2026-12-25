@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 
 from .schemas import StrictOutput, Text
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from .intelligence_schemas import NumericContext, ShortText
 
 

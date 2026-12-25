@@ -11,7 +11,7 @@ from .experiments_support_wire import (
     STATEMENT_NUMERIC_ASSERTION_DEFINITION, NUMERIC_ASSERTION_DEFINITION,
 )
 from .intelligence_schemas import ExperimentStatement
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from .qualitative_generation import QUALITATIVE_GENERATION_PATTERN
 from .provider_schema import nodes
 from .support_schema import MAX_SUPPORT_IDENTITIES, check_schema_bounds

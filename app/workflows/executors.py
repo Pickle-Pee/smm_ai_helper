@@ -8,7 +8,7 @@ from app.config import settings
 from app.llm.provider_admission import check_provider_admission
 from app.llm.openai_images import ImageGenerationOutcomeUnknown
 from app.llm.openai_text import chat
-from app.module_execution.executors.numeric_quantity import has_note_quantity
+from app.marketing_tools.numeric_quantity import has_note_quantity
 from app.module_registry import ModuleRegistry
 from app.services.expert_instruction_composer import ExpertInstructionComposer
 from app.services.image_orchestrator import ImageOrchestrator

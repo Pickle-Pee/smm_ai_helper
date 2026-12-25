@@ -1,7 +1,7 @@
 """An introductory modifier cannot hide a counted session or visit."""
 import pytest
 
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 
 @pytest.mark.parametrize("text", ["A single introductory session.",

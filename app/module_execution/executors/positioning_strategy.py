@@ -8,7 +8,7 @@ semantic acceptance must still assess relevance and distinctness separately.
 
 import re
 
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 
 STRATEGY_SOURCE_ROLES = {

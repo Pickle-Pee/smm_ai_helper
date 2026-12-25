@@ -10,7 +10,7 @@ from app.services.safe_http import UnsafeURL, validate_url
 
 from .common import BaseExecutor, LocalEvidence, blocked, facts_for, first_party_evidence, scoped_facts, stable_id
 from .common import SemanticRule, StatementSemanticsError
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from .schemas import CompetitorOutput
 
 

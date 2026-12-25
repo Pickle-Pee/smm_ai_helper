@@ -12,7 +12,7 @@ from app.module_registry import ModuleId
 
 from .common import ExecutorOutputError, OutputFailureStage, SemanticRule, StatementSemanticsError, WireRule
 from .common import BaseExecutor, blocked, facts_for, first_party_evidence, parent_claims, scoped_facts
-from .numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
+from app.marketing_tools.numeric_quantity import TRANSACTION_LABELS, has_numeric_quantity
 from .schemas import CreatorOutput, TextPost
 from .support_schema import check_schema_bounds
 

@@ -8,7 +8,7 @@ from .common import (
     StatementSemanticsError, plain,
 )
 from .claim_support import assertion_support
-from .numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 
 
 def supported_text(statement, local, parents):

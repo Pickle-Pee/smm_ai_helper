@@ -22,7 +22,7 @@ from app.module_execution.executors.cmo_support_wire import (
 )
 from app.module_execution.executors.common import ExecutorOutputError, OutputFailureStage
 from app.module_execution.executors.downstream_fidelity import validate_leaf
-from app.module_execution.executors.numeric_quantity import has_numeric_quantity
+from app.marketing_tools.numeric_quantity import has_numeric_quantity
 from app.module_execution.executors.qualitative_generation import QUALITATIVE_GENERATION_PATTERN
 from app.module_execution.executors.virtual_cmo import VirtualCMOExecutor
 from app.orchestration_runtime.serialization import result_from_json, result_to_json
