@@ -25,8 +25,8 @@ def test_audience_word_boundaries_and_safe_rejection(names, rule):
                   else f for f in facts_for_module(ModuleId.CREATOR)) + (fact(AUDIENCE_MESSAGE_COUNT, 2),)
 
     def variants(result, data):
-        result["post"]["body"] = [{"audience": name, "text": f"PRIVATE_COPY {i}"}
-                                  for i, name in enumerate(names)]
+        result["post"]["body"] = [{"audience": name, "text": f"PRIVATE_COPY {name}"}
+                                  for name in names]
 
     req = request(ModuleId.CREATOR, facts=facts)
     if not rule:

@@ -208,3 +208,25 @@ also prevents discovering extra handles embedded in a supplied URL's query.
 No migrations or ingress/worker integration are included. Next task: PlanCompiler /
 generic graph execution integration, including outer quality evaluation and explicit
 decisions about durable execution and eventual fixed-workflow migration.
+
+## Numerical checks on new executions (Wave 11.16)
+
+In the executable registry, COMPETITOR_ANALYSIS checks a detected quantity
+against a verbatim line of the cited external page excerpt. This cannot verify
+the original publication or any text outside the captured excerpt. CREATOR
+checks rationales against cited owner product assertions and checks each raw
+headline, body, variant, audience message and CTA before adding server labels.
+Supply complete numerical product terms as separate sentences. Explicit price
+labels, requested CTA text and the selected visit interval have narrow checks.
+A brief with a requested ratio must contain it once. A positive “exactly N
+subjects” or “ровно N предметов” clause with a recognized count requires the
+same count and subject phrase through the next punctuation mark. A digit and
+its recognized cardinal can represent the same count.
+
+This is conservative text validation. It can reject paraphrases and cannot
+prove unrestricted natural-language entailment, count objects in an image or
+validate real-world sales. The shared quantity detector covers decimal digits
+and bounded cardinal/unit patterns including sales and orders. Quality Gates
+still run after execution. Terminal artifacts remain unchanged. As for any
+prompt change, drain affected jobs on their original worker revision before
+a switch. Never resubmit a pending call to obtain a different response.

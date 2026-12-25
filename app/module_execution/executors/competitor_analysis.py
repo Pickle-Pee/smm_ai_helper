@@ -8,6 +8,8 @@ from app.module_registry import ModuleId, ToolCapability
 from app.services.safe_http import UnsafeURL, validate_url
 
 from .common import BaseExecutor, LocalEvidence, blocked, facts_for, first_party_evidence, scoped_facts, stable_id
+from .common import SemanticRule, StatementSemanticsError
+from .numeric_quantity import has_numeric_quantity
 from .schemas import CompetitorOutput
 
 
@@ -25,7 +27,9 @@ class CompetitorAnalysisExecutor(BaseExecutor):
 public competitor page. Evidence of a page statement is not proof that the statement
 is true. Strengths/weaknesses are communication inferences. Competitor sets,
 substitutes, market gaps and differentiation beyond the page are explicitly bounded
-hypotheses, never a market census. Explain missing coverage in limitations."""
+hypotheses, never a market census. Use qualitative wording. If quoting a
+quantity, copy a complete cited page line verbatim with its qualifiers.
+Explain missing coverage in limitations."""
     limitation = "One public page only; no market-wide coverage, independent proof of commercial success or customer research."
 
     def __init__(self, *, model_call, analyzer: SiteAnalyzer | None, composer=None):
@@ -75,6 +79,13 @@ hypotheses, never a market census. Explain missing coverage in limitations."""
     def validate_statement(self, statement, local, parents):
         if not any(local[e].record.source_class is EvidenceSourceClass.EXTERNAL_PRIMARY for e in statement.evidence_ids):
             raise ValueError("Competitor analysis requires local public-page support")
+        # A first-party URL, a parent or a digit shared with a page is not proof.
+        if has_numeric_quantity(statement.text) and not any(
+            statement.text == line.strip() for eid in statement.evidence_ids
+            if local[eid].record.source_class is EvidenceSourceClass.EXTERNAL_PRIMARY
+            for line in local[eid].value.splitlines()
+        ):
+            raise StatementSemanticsError(SemanticRule.NUMERICAL_SUPPORT_REQUIRED)
         if statement.output_name in ("direct_competitors", "indirect_competitors", "substitutes", "market_gaps",
                                      "differentiation_hypotheses.") and statement.kind not in ("HYPOTHESIS", "RECOMMENDATION"):
             raise ValueError("Single-page analysis cannot assert market-wide conclusions")

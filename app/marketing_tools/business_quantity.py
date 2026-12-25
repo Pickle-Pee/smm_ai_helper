@@ -166,6 +166,18 @@ _PRICE = re.compile(
 _PRICE_PREFIX = re.compile(r"\b(?:цена|стоимость|за|price|for)\s*[:—-]?\s*$", re.I)
 
 
+def item_count(word):
+    """Only a standalone positive integer or recognized cardinal."""
+    value = _number(_normalized(word))
+    return int(value) if value is not None and value > 0 and value == value.to_integral_value() else None
+
+
+def standalone_price(text):
+    """Match only a complete price label, never a second assertion beside it."""
+    amount = re.sub(r"^(?:цена|стоимость|price)\s*[:—-]?\s*", "", text.strip().rstrip(".!"), flags=re.I)
+    return quoted_prices(amount) if _PRICE.fullmatch(amount) else set()
+
+
 def quoted_prices(text, *, explicit=False):
     """Match literal offer prices without promoting an unrelated budget into ad copy."""
     values = set()
