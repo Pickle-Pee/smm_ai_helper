@@ -375,13 +375,13 @@ def comparable_weekday_checks(message: str) -> tuple[str, ...]:
     return baseline, f"Разница до цели {target} за то же окно — {metric_number(gap)} в среднем за день."
 
 
-def analyze_actual_funnel(text, requested, *, named=False):
+def analyze_actual_funnel(text, requested, *, named=False, places=None):
     # Observed costs and percentages round only once, at display precision.
     with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
-        return _analyze_actual_funnel(text, requested, named=named)
+        return _analyze_actual_funnel(text, requested, named=named, places=places)
 
 
-def _analyze_actual_funnel(text, requested, *, named):
+def _analyze_actual_funnel(text, requested, *, named, places):
     period, values, currency = _values(text, named=named)
     inconsistent = _inconsistent_stages(values)
     known = "; ".join(f"{_FIELDS[field]} — {metric_number(value)}" + (f" {currency}" if field == "spend" else "")
@@ -400,7 +400,9 @@ def _analyze_actual_funnel(text, requested, *, named):
             report.append(f"{label} — значение не определено: {_FIELDS[denominator]} — 0.")
         else:
             amount = values[numerator] / values[denominator]
-            result = metric_number(amount) + f" {currency}" if numerator == "spend" else metric_number(amount * 100) + "%"
+            value = amount if numerator == "spend" else amount * 100
+            result = metric_number(value) if places is None else format(value, f".{places}f")
+            result += f" {currency}" if numerator == "spend" else "%"
             units = f" {currency}" if numerator == "spend" else ""
             multiplier = "" if numerator == "spend" else " × 100%"
             report.append(f"{label} — {result} ({metric_number(values[numerator])}{units} ÷ "

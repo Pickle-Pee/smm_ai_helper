@@ -153,7 +153,7 @@ class OrchestratorAdapter:
             funnel_report = comparable_weekday_checks(message)
             cohorts = requested_cohorts(message)
             if cohorts is not None:
-                funnel_report += strategy_report(cohorts)
+                funnel_report += strategy_report(cohorts, message)
                 intent = intent.model_copy(update={"actual_funnel": cohorts[0].source if len(cohorts) == 1 else None})
             elif intent.funnel_metrics:
                 funnel_report += tuple(analyze_actual_funnel(intent.actual_funnel, dict.fromkeys(intent.funnel_metrics)))

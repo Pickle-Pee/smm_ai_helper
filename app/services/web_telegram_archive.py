@@ -131,13 +131,16 @@ def module_section(result: Findings | Post):
     return "Выводы анализа", text
 
 
+FUNNEL_HEADING = "Расчёт по воронке"
+
+
 def graph_sections(run):
     if run.strategy is not None:
         for key, heading in STRATEGY_HEADINGS.items():
             part = getattr(run.strategy, key)
             yield heading, "\n\n".join([part.text, *part.items, *part.numeric_context])
         if run.strategy.funnel_report:
-            yield "Расчёт по воронке", "\n".join(run.strategy.funnel_report)
+            yield FUNNEL_HEADING, "\n".join(run.strategy.funnel_report)
     if run.experiments is not None:
         for index, experiment in enumerate(run.experiments.designs, start=1):
             yield f"Эксперимент {index}", "\n".join((

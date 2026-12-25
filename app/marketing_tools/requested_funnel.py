@@ -26,7 +26,7 @@ _NEGATED = re.compile(r"\b(?:не (?:нужно |надо )?(?:счита|рас
 _HISTORY = re.compile(r"исходные метрики:|прошл\w* (?:месяц|квартал):|предыдущий поток:|факт,? период:")
 _UNSAFE = re.compile(
     r"\b(?:это|данные)\s+(?:пример|план|прогноз|гипотеза)\b|"
-    r"\b(?:(?:друг|разн)\w+ (?:канал|период|когорт|групп)\w*|гипотетическ\w*|предположительн\w*|"
+    r"\b(?:(?:друг|разн)\w+ (?:канал|период|когорт|групп|недел|месяц|год|квартал)\w*|гипотетическ\w*|предположительн\w*|"
     r"ошибочн\w*|вместо|исправ\w*|отмен\w*|примерн\w*|возможно|или|смешан\w*)\b|"
     r"\d+\s*(?:₽|usd|eur|запис|заяв|визит|регистраци|участник|покуп)"
 )
@@ -162,6 +162,12 @@ def requested_cohorts(message, *, direct=False):
         return () if _NEGATED.search(task) or rows and _COST.search(task) else None
     if not rows and not _HISTORY.search(task):
         return None
+    for constraint in re.findall(r"^Ограничения:\s*(.+)$", message, re.I | re.M):
+        prohibition = constraint.casefold()
+        if _NEGATED.search(prohibition) and any(
+            pattern.search(prohibition) and pattern.search(asks) for pattern in (_COST, _CONVERSION)
+        ):
+            raise ObservationsNeeded("historical_funnel")
     if _UNSAFE.search(task) or _HISTORY.search(task) or re.search(r"\b(?:неизвестн\w*|не задан\w*)\b", asks):
         raise ObservationsNeeded("historical_funnel")
     cohorts = tuple(Cohort(line, period, _metrics(asks, values))
@@ -171,14 +177,15 @@ def requested_cohorts(message, *, direct=False):
     return cohorts
 
 
-def strategy_report(cohorts):
+def strategy_report(cohorts, message):
+    places = requested_precision(message)
     if len(cohorts) == 1:
         row, = cohorts
-        return tuple(analyze_actual_funnel(row.source, row.metrics, named=True))
+        return tuple(analyze_actual_funnel(row.source, row.metrics, named=True, places=places))
     # Planning facts are canonicalized as a set. Keep the scope on each
     # equation, even if the numeric results for two channels are identical.
     return tuple(f"{row.period} · {line}" for row in cohorts
-                 for line in analyze_actual_funnel(row.source, row.metrics, named=True)[1:-1])
+                 for line in analyze_actual_funnel(row.source, row.metrics, named=True, places=places)[1:-1])
 
 
 def direct_report(cohorts, message):
